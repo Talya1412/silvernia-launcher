@@ -16,7 +16,7 @@ ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
 console.log('AST parse OK (preload + main + renderer)');
 
 // Verify preload & IPC bindings + AboutPage repo link
-for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp']) {
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLatency', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp']) {
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
@@ -93,7 +93,7 @@ const qa = {};
 const O = (zh, en) => ({ zh, en });
 
 const CoreCls = new Function(
-  'f', 'l', 'se', 'A', 'ne', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
+  'f', 'l', 'se', 'A', 'ne', 'Oe', 'pe', 'Fe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
   `return class MockCore {
     constructor(game, resourcesDir) {
       this.game = game;
@@ -105,7 +105,7 @@ const CoreCls = new Function(
     async status() { return this._mfgStatus(this.game.root, this.game.layout.binDir); }
     ${methodsSrc}
   };`
-)(fsp, path, crypto, A, ne, Oe, pe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
+)(fsp, path, crypto, A, ne, Oe, pe, Fe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
 
 (async () => {
   const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.4/resources/silver');
@@ -154,11 +154,23 @@ const CoreCls = new Function(
     assert(await A(path.join(binDir, 'MFGAdaUnlock.ini')));
     assert(await A(path.join(slDir, 'sl.dlss_g.dll')));
 
-    // Verify ReShade.ini preserved [GENERAL] & updated [RenoDX.MFGUnlock] + [RenoDX.DLSS5]
+    // Verify ReShade.ini preserved [GENERAL] & updated [RenoDX.MFGUnlock] + [RenoDX.DLSS5] + Low Latency
     const mergedIni = await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8');
     assert.strictEqual(Fe(mergedIni, 'GENERAL', 'ShowFPS'), '1');
-    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRPasses'), '2');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRPasses'), '1');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRResolutionScale'), '0.55');
     assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ForceMultiplier'), '6');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ReflexModeOverride'), '3');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ReflexPacingMethod'), '1');
+    assert.strictEqual(s1.lowLatency, true);
+
+    // Toggle Low Latency OFF and back ON (never touching GameUserSettings scalability/FrameRateLimit)
+    const sLL0 = await core.setLowLatency(false);
+    assert.strictEqual(sLL0.lowLatency, false);
+    const sLL1 = await core.setLowLatency(true);
+    assert.strictEqual(sLL1.lowLatency, true);
+    const gusAfter = await fsp.readFile(path.join(cfgDir, 'GameUserSettings.ini'), 'utf8');
+    assert(gusAfter.includes('sg.RayTracingQuality=3'), 'setLowLatency must not alter GameUserSettings.ini');
 
     // Verify sp-dlss5-install.json synced
     const meta = JSON.parse(await fsp.readFile(path.join(binDir, 'sp-dlss5-install.json'), 'utf8'));
