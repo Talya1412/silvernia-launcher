@@ -82,7 +82,8 @@ assert(cjs.includes('async installLocked(){await this._ensureQualityPack();'), '
 const methodsSrc = cjs.slice(mStart, mEnd);
 
 class MockR extends Error { constructor(code, zh, en) { super(en || zh); this.code = code; } }
-const A = async p => { try { await fsp.access(p); return true; } catch { return false; } };
+const A = async p => { try { return (await fsp.lstat(p)).isFile(); } catch { return false; } };
+const ne = async p => { try { const s = await fsp.lstat(p); return s.isDirectory() && !s.isSymbolicLink(); } catch { return false; } };
 const Oe = p => fsp.readFile(p, 'utf8');
 const pe = (p, s) => fsp.writeFile(p, s, 'utf8');
 const ht = async () => false;
@@ -90,7 +91,7 @@ const qa = {};
 const O = (zh, en) => ({ zh, en });
 
 const CoreCls = new Function(
-  'f', 'l', 'se', 'A', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
+  'f', 'l', 'se', 'A', 'ne', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
   `return class MockCore {
     constructor(game, resourcesDir) {
       this.game = game;
@@ -102,7 +103,7 @@ const CoreCls = new Function(
     async status() { return this._mfgStatus(this.game.root, this.game.layout.binDir); }
     ${methodsSrc}
   };`
-)(fsp, path, crypto, A, Oe, pe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
+)(fsp, path, crypto, A, ne, Oe, pe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
 
 (async () => {
   const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.4/resources/silver');
