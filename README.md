@@ -1,128 +1,100 @@
-# Silver Palace — MFG 6× & DLSS 5 Neural Rendering VRAM Bypass
+# Silver Palace Manager — Native Rust Launcher, MFG 6× & DLSS 5 VRAM Bypass
 
+[![Language](https://img.shields.io/badge/Written%20in-100%25%20Rust-DEA584?style=flat-square&logo=rust)](Cargo.toml)
+[![Binary](https://img.shields.io/badge/Single%20EXE-5.4%20MB-76B900?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
-[![Tested](https://img.shields.io/badge/Tested-RTX%204060%20Laptop%208GB-76B900?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![Streamline](https://img.shields.io/badge/Streamline-2.14.16-informational?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![DLSS](https://img.shields.io/badge/DLSS%20%2F%20DLSS--G-310.9.16-informational?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-All-in-one **Silver Palace Toolbox 1.7.4** build and reproducible binary patchers to run **NVIDIA DLSS Multi Frame Generation (up to 6×)** simultaneously with **DLSS 5 Neural Rendering (`NRPasses = 2/3`)** on **RTX 40-series 8 GB+ GPUs** — eliminating hardcoded VRAM budget lockouts and Streamline `sl::Result 39` (`eWarnOutOfVRAM`) shutdowns.
-
-Everything is bundled directly inside **`SilverPalaceToolbox.exe`** — download **one single ZIP** from [Releases](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest) and install, configure, or uninstall in one click.
+Ultra-fast, portable **single-file Rust `.exe` (~5.4 MB, zero Electron, zero external DLLs, ~40 ms startup)** to install, patch, configure, and fast-launch **Silver Palace** with **NVIDIA DLSS Multi Frame Generation (up to 6×)** + **DLSS 5 Neural Rendering (`NRPasses = 2/3`)** on **RTX 40-series 8 GB+ GPUs** — plus built-in **Ray Tracing toggle**, **native Win32 FastLaunch**, and **Vietnamese game translation (`silverpalacetools.com/vi/viet-hoa`)** integration.
 
 > Verified live in open-world gameplay on an **RTX 4060 Laptop GPU (8 GB, Driver 621.47, Windows 11 26200)** with sustained **MFG 6×** + **DLSS 5 NR Passes 2** and zero `sl::Result 39` errors.
 
 ---
 
-## Quick Start (Single-ZIP Install)
+## Quick Start (Single `.exe`)
 
-### Prerequisites
-- **NVIDIA RTX 40-series (or newer) GPU** with a recent Game Ready driver and **Hardware-Accelerated GPU Scheduling (HAGS)** enabled in Windows.
-
-### Steps
 1. **Close Silver Palace** completely.
-2. Download **`SilverPalace-Toolbox-1.7.4.zip`** from [**GitHub Releases**](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest), extract it into its own folder, and run **`SilverPalaceToolbox.exe`**.
-3. On the Home page, click **Auto-detect** or **Browse** to select your Silver Palace folder.
-4. Open the **DLSS5 & FG** tab:
-   - Install **ReShade DLSS5** first if you haven't already (provides ReShade `d3d12.dll` and the DLSS 5 NR runtime).
-   - Inside the **MFG 6× & VRAM Bypass** panel, click **Install MFG 6× + VRAM Bypass**.
-     - Automatically backs up existing files to `<GameDir>\_Backups\Before-MFG6x-*\`.
-     - Deploys **Streamline 2.14.16**, **DLSS / DLSS-G 310.9.16**, VRAM-patched **`dlss5-nr.addon64`**, VRAM-patched **`renodx-mfgunlock.addon64`**, and **`MFGAdaUnlock.ini`** from the bundled `resources\silver\mfg6x\` payload.
-     - Safely merges `[RenoDX.DLSS5]` & `[RenoDX.MFGUnlock]` into `ReShade.ini` and syncs SHA-256 hashes in `sp-dlss5-install.json`.
-   - Pick your **MFG multiplier (`2×–6×`)**, **Dynamic MFG**, and toggle **Ray Tracing** off right inside the same panel *(recommended on 8 GB GPUs for high base FPS and smooth camera pacing)*.
-5. Leave **Fast Launch** enabled on the Home page and click **Launch** — Toolbox automatically clicks Start on the official launcher, recovers from Detours startup deadlocks, boosts game CPU priority, minimizes the launcher, and clicks `CLICK TO START` straight into the 3D world. Enable **DLSS Frame Generation** in-game.
+2. Download **`SilverPalaceManager.exe`** (~5.4 MB) from [**GitHub Releases**](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest) and run it anywhere (no install required).
+3. Your Silver Palace folder & official `Launcher.exe` are auto-detected (or click **Browse...**).
+4. Open the **MFG 6× & DLSS 5** tab and click **Install MFG 6× + VRAM Bypass**:
+   - Automatically downloads and SHA-256 verifies `SilverPalace-MFG6x-Pack.zip` from GitHub Releases (cached locally for instant offline reuse).
+   - Creates a timestamped backup in `<GameDir>\_Backups\Before-MFG6x-*\`.
+   - Deploys **Streamline 2.14.16**, **DLSS / DLSS-G 310.9.16**, VRAM-bypass patched **`renodx-mfgunlock.addon64`** & **`dlss5-nr.addon64`**, ReShade `d3d12.dll` (if missing), and **`MFGAdaUnlock.ini`**.
+   - Non-destructively merges `[RenoDX.DLSS5]` & `[RenoDX.MFGUnlock]` into `ReShade.ini` and syncs `sp-dlss5-install.json`.
+5. Pick your multiplier (**2×–6×**), **Dynamic MFG**, toggle **Ray Tracing** off *(recommended on 8 GB GPUs)*, and click **⚡ FAST LAUNCH** on the Home tab!
 
-### Clean Uninstall
-Click **Uninstall & Restore** inside the **MFG 6×** panel at any time to restore your automatic backup and remove added MFG files cleanly.
+> To revert all MFG changes cleanly at any time, click **Uninstall & Restore**.
 
 ---
 
-## What This Fixes
+## Built-In Features (100% Native Rust)
 
-| Bottleneck on 8 GB GPUs | Stock Behavior | Fixed Behavior |
-| --- | --- | --- |
-| `dlss5-nr.addon64` VRAM Guard | Hardcoded `budget_guard=on` + `margin_mb=512` locks `NRPasses` at `1` (`event=pass_held`) and auto-downgrades NR quality. | Patched 4 bytes (`budget_guard=off`, `margin_mb=0`) so `NRPasses 1 / 2 / 3` switch freely without throttling. |
-| Streamline `sl::Result 39` (`eWarnOutOfVRAM`) | Crossing DXGI soft VRAM budget in open world causes `sl.dlss_g.dll` to return warning `39`. Both MFG Unlock and UE5 treat `39 != 0` as fatal → drops 6× to 2×, then kills DLSS-G. | ASLR-safe RIP-relative shims inside `renodx-mfgunlock.addon64` map `0x27 (39) → 0 (eOk)` for `slDLSSGSetOptions` & `slDLSSGGetState`. **`sl.dlss_g.dll` stays 100% NVIDIA-signed and untouched.** |
-| Multi-file manual setup | Requires manually hunting Streamline 2.14.16 DLLs, editing `ReShade.ini`, and running separate scripts. | Bundled natively inside `SilverPalaceToolbox.exe` (`resources\silver\mfg6x\`) with 1-click Install, Uninstall, Multiplier (`2×–6×`), Dynamic MFG, and Ray Tracing toggle. |
-| Slow launch / Detours startup deadlock | Official launcher requires manual Start click, wastes CEF GPU memory, occasionally deadlocks during ReShade/Detours init, and waits on the title screen. | Built-in **Fast Launch** toggle auto-clicks Start Game via Windows UIA, detects & retries startup deadlocks, sets `AboveNormal` CPU priority, minimizes the launcher, and auto-clicks `CLICK TO START` straight into 3D. |
+| Feature | Details |
+| --- | --- |
+| **Zero-Bloat Single `.exe`** | Built with `eframe/egui` + native Win32 APIs (`5.4 MB`, zero Chromium/Node/Python/PowerShell runtime, links only built-in Windows DLLs). |
+| **MFG 6× + VRAM Bypass Installer** | 1-click install, automatic timestamped backup, SHA-256 verification, and 1-click clean restore. |
+| **Native Rust Binary Patchers** | Built-in `src/patchers.rs` ports of both VRAM bypass patches (`dlss5-nr.addon64` 4-byte guard bypass + `renodx-mfgunlock.addon64` ASLR-safe RIP-relative `sl::Result 39 -> eOk` shim, keeping NVIDIA-signed `sl.dlss_g.dll` 100% untouched). |
+| **Native Win32 FastLaunch** | Pure Rust UIAutomation + GDI + `SendInput` (`src/fast_launch.rs`): auto-elevates via self-invocation if needed, clicks Start Game on the official Launcher, detects & auto-recovers from Detours startup deadlocks, raises CPU priority to `AboveNormal`, minimizes the Launcher, and auto-clicks `CLICK TO START` straight into 3D. |
+| **Live Config & Ray Tracing** | Instant `< 1 ms` updates to `ReShade.ini`, `MFGAdaUnlock.ini`, `GameUserSettings.ini`, and `GraphicsQuality.json`. |
+| **Vietnamese Mod Integration** | Integrates with [silverpalacetools.com/vi/viet-hoa](https://silverpalacetools.com/vi/viet-hoa) (`src/viet_hoa.rs`): checks live updates from `assets.silverpalacetools.com/vi-tools/manifest.json`, 1-click Enable/Disable `ViMod` (`pakchunk99999` + `xinput1_4.dll`), downloads/launches the official setup or installed `SilverPalaceTools` app for custom fonts, UID hiding, and OCR subtitles. |
 
 ---
 
-## Default Hotkeys
+## Default In-Game Hotkeys
 
 | Hotkey | Action |
 | --- | --- |
 | `Home` | Open / close ReShade overlay |
-| `Alt + Home` | Open / close **MFG Unlock** floating panel (`2×–6×`, Dynamic MFG) |
-| `Alt + F8` | Toggle MFG Unlock performance overlay |
+| `Alt + Home` | Open / close **MFG Unlock** panel (`2×–6×`, Dynamic MFG) |
+| `Alt + F8` | Toggle MFG performance overlay |
 | `F6` | Toggle DLSS 5 Neural Rendering |
-| `F9` / `F10` / `F11` | FreeCam / Anti-Dither / Camera Lock |
-| `Ctrl + [` / `Ctrl + ]` | Cycle ReShade filter presets |
+
+---
+
+## Build From Source (Rust)
+
+```powershell
+# Run unit tests (including byte-exact binary patcher & INI round-trip tests)
+cargo test --target x86_64-pc-windows-gnu
+
+# Build single standalone release executable (~5.4 MB)
+cargo build --release --target x86_64-pc-windows-gnu
+# Output: target\x86_64-pc-windows-gnu\release\SilverPalaceManager.exe
+```
 
 ---
 
 ## Repository Structure
 
-This repository stays lightweight and auditable — all source scripts, configs, and reproducible binary patchers live here, while the single all-in-one executable bundle (`SilverPalace-Toolbox-1.7.4.zip`) is published on [GitHub Releases](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest):
-
 ```text
 silverpalace-mfg6x/
-├── README.md                          # Overview, quick start, and technical notes
-├── LICENSE                            # MIT License
-├── SHA256SUMS.txt                     # SHA-256 checksums of all bundled payload binaries
-├── patchers/
-│   ├── patch_dlss5_nr_vram.py         # Reproducible 4-byte binary patcher for dlss5-nr.addon64 v15.2.0
-│   └── patch_mfgunlock_vram.py        # Reproducible ASLR-safe sl::Result 39 shim for renodx-mfgunlock.addon64 v1.13.0
-├── configs/
-│   ├── MFGAdaUnlock.ini               # Coexist config (DLSS 5 NR + MFG Unlock)
-│   └── ReShade-MFG6x-snippet.ini      # Reference [RenoDX.DLSS5] & [RenoDX.MFGUnlock] keys
-├── scripts/
-│   ├── Disable-Ray-Tracing.cmd        # Optional standalone CLI helper to disable in-game Ray Tracing
-│   └── FastLaunch-SilverPalace.ps1    # Automated fast-launch script (also bundled inside Toolbox)
-└── toolbox/                           # Build/patch/test scripts for the all-in-one Toolbox 1.7.4 package
+├── Cargo.toml                 # Release-optimized Rust manifest (opt-level="z", thin LTO, strip)
+├── src/
+│   ├── main.rs                # GUI entry point + headless --fast-launch CLI worker
+│   ├── app.rs                 # Dark-gold egui desktop interface (EN / VI toggle)
+│   ├── detect.rs              # Auto-detect game/launcher paths, process monitor, integrity checks
+│   ├── config.rs              # Non-destructive ReShade.ini, MFGAdaUnlock.ini & Ray Tracing config engine
+│   ├── patchers.rs            # Native Rust binary patchers (dlss5-nr.addon64 & renodx-mfgunlock.addon64)
+│   ├── installer.rs           # GitHub Release pack downloader, SHA-256 verifier, backup & restore
+│   ├── fast_launch.rs         # Pure Win32/COM UIA/GDI FastLaunch with Detours deadlock auto-recovery
+│   └── viet_hoa.rs            # silverpalacetools.com/vi/viet-hoa live manifest & ViMod manager
+├── patchers/                  # Standalone Python reference patchers (CLI --verify / --restore)
+├── configs/                   # Reference MFGAdaUnlock.ini & ReShade-MFG6x-snippet.ini
+├── scripts/                   # Standalone Windows CLI helpers
+├── toolbox/                   # Legacy Electron Toolbox 1.7.4 patch scripts
+└── SHA256SUMS.txt             # SHA-256 checksums for all payload binaries
 ```
-
----
-
-## DIY Binary Patching (Auditable / Reproducible)
-
-If you prefer patching your own original `.addon64` files manually instead of using the all-in-one Toolbox installer, both Python 3 patchers verify exact bytes, save `.orig` backups, and support `--verify` and `--restore`:
-
-```powershell
-# Apply patches
-python patchers/patch_dlss5_nr_vram.py "path\to\dlss5-nr.addon64"
-python patchers/patch_mfgunlock_vram.py "path\to\renodx-mfgunlock.addon64"
-
-# Verify patch state & SHA-256
-python patchers/patch_dlss5_nr_vram.py --verify "path\to\dlss5-nr.addon64"
-python patchers/patch_mfgunlock_vram.py --verify "path\to\renodx-mfgunlock.addon64"
-
-# Restore original bytes at any time
-python patchers/patch_dlss5_nr_vram.py --restore "path\to\dlss5-nr.addon64"
-python patchers/patch_mfgunlock_vram.py --restore "path\to\renodx-mfgunlock.addon64"
-```
-
-### Technical Summary
-
-1. **`patch_dlss5_nr_vram.py` (`dlss5-nr.addon64` v15.2.0.3000)**
-   - Patches 4 bytes at `RVA 0xeed65` (file offset `0xee165`) where `margin_mb = 512` and `budget_guard = 1` are hardcoded regardless of INI values.
-   - Sets `margin_mb = 0`, `budget_guard = 0`, updates the log string pointer `"on" → "off"`, and synchronizes `sp-dlss5-install.json`.
-   - Verified in `ReShade.log`: `NR-VRAM v2 budget_guard=off margin_mb=0`, sustained `NR-COST ... pass=2`.
-
-2. **`patch_mfgunlock_vram.py` (`renodx-mfgunlock.addon64` v1.13.0.0)**
-   - In Streamline 2.14.16, `sl.dlss_g.dll` returns `sl::Result::eWarnOutOfVRAM` (`39` / `0x27`) at the end of `slDLSSGSetOptions` and `slDLSSGGetState` whenever DXGI `CurrentUsage` exceeds the soft budget.
-   - Injects pure RIP-relative (ASLR-safe, `GUARD_CF=False`) wrapper shims into the zero-padded tail of `.text` (`VA 0x1803776e0..0x18037777b`) with real-pointer slots in `.detourd` (`VA 0x18072b020..0x18072b02f`).
-   - Each shim calls the untouched NVIDIA-signed `sl.dlss_g.dll` function and maps `eax == 0x27 → 0 (eOk)` while leaving all real error codes untouched.
-
-> **Note on Toolbox localization:** The custom Toolbox 1.7.4 build also includes an optional Vietnamese UI language toggle alongside Chinese (`toolbox/README.md`).
 
 ---
 
 ## Credits & Disclaimer
 
-- **Silver Palace Toolbox** by [modulus-dot](https://github.com/modulus-dot/silverpalace-toolbox)
 - **MFG Unlock (MFGAdaUnlock-RenoDx)** by [mavismmg](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) (MIT)
-- **ReShade** by crosire
+- **Silver Palace Tools (Vietnamese Localization)** by [silverpalacetools.com](https://silverpalacetools.com/vi/viet-hoa)
+- **Silver Palace Toolbox** by [modulus-dot](https://github.com/modulus-dot/silverpalace-toolbox)
+- **ReShade** by crosire (BSD 3-Clause)
 - **NVIDIA Streamline & DLSS** binaries belong to NVIDIA Corporation
 
-> Unofficial community project. Always keep backups before modifying game files and use third-party overlays/modifications at your own risk.
+> Unofficial community tool. Always keep backups before modifying game files and use third-party overlays/modifications at your own risk.
