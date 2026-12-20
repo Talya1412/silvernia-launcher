@@ -22,18 +22,20 @@ for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLat
 }
 assert(cjs.includes('mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"'), 'Missing Talya1412 repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
-for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey', 'workshopToggle', 'workshopUninstall', 'modSetPriority', 'extraModsList', 'extraModsToggle', 'extraModsDelete', 'extraModsImport', 'everlightConfig', 'modQueueGet', 'modQueueRemove', 'modQueueFlush', 'modQueueApplyRestart', 'onModQueueApplied']) {
+for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey', 'workshopToggle', 'workshopUninstall', 'modSetPriority', 'extraModsList', 'extraModsToggle', 'extraModsDelete', 'extraModsImport', 'everlightConfig', 'modQueueGet', 'modQueueRemove', 'modQueueFlush', 'modQueueApplyRestart', 'modConflicts', 'onModQueueApplied']) {
   assert(preload.includes(wsKey + ':'), `Missing preload workshop key: ${wsKey}`);
 }
-for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 'silver:workshop-install', 'silver:workshop-auto-download', 'silver:workshop-nexus-key', 'silver:workshop-has-nexus-key', 'silver:workshop-toggle', 'silver:workshop-uninstall', 'silver:mod-set-priority', 'silver:extra-mods-list', 'silver:extra-mods-toggle', 'silver:extra-mods-delete', 'silver:extra-mods-import', 'silver:everlight-config', 'silver:mod-queue-get', 'silver:mod-queue-remove', 'silver:mod-queue-flush', 'silver:mod-queue-apply-restart', 'silver:mod-queue-applied']) {
+for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 'silver:workshop-install', 'silver:workshop-auto-download', 'silver:workshop-nexus-key', 'silver:workshop-has-nexus-key', 'silver:workshop-toggle', 'silver:workshop-uninstall', 'silver:mod-set-priority', 'silver:extra-mods-list', 'silver:extra-mods-toggle', 'silver:extra-mods-delete', 'silver:extra-mods-import', 'silver:everlight-config', 'silver:mod-queue-get', 'silver:mod-queue-remove', 'silver:mod-queue-flush', 'silver:mod-queue-apply-restart', 'silver:mod-conflicts', 'silver:mod-queue-applied']) {
   assert(cjs.includes(`"${wsChan}"`), `Missing main workshop IPC channel: ${wsChan}`);
 }
 assert(cjs.includes('ws-fetch-extra') && cjs.includes('ws-download-nexus') && cjs.includes('installed-updates') && cjs.includes('_wsLiveInstalled') && cjs.includes('_wsInstallExtraFromPath') && cjs.includes('_wsEverlightCfg'), 'Missing GameBanana/Nexus + Auto-Update + Extra Mods logic in main process');
 assert(cjs.includes('_wsExtractPakToLib') && cjs.includes('_wsFlushQueue') && cjs.includes('_wsApplyAndRestart') && cjs.includes('_wsEnsureQueueWatcher') && cjs.includes('_wsFlushQueue("pre-launch")') && cjs.includes('installedInGame:!0'), 'Missing In-Game Mod Download & Auto-Apply Queue logic in main process');
+assert(cjs.includes('_wsScanModAssets') && cjs.includes('_wsComputeConflicts') && cjs.includes('_wsAssetConflictsFor'), 'Missing real .utoc/.pak asset-level conflict scanner in main process');
 assert(cjs.includes('_spLocalRoot=l.join(h,"Mods","SpLocalContent")') && cjs.includes('_spEnsurePlugin') && cjs.includes('_spCloseIdleLauncher') && cjs.includes('autoEnableErr'), 'Missing SpLocalContent + Idle Launcher auto-close + autoEnableErr in main process');
 assert(js.includes('v.autoEnableErr'), 'Missing autoEnableErr warning toast in renderer');
 assert(js.includes('const wsAutoTr = '), 'Missing wsAutoTr declaration in renderer (would crash VariantPicker!)');
 assert(js.includes('ModQueueBanner') && js.includes('refreshModQueue') && js.includes('flushModQueue') && js.includes('applyAndRestartModQueue') && js.includes('ensureModQueueListener') && js.includes('sp-mod-queue-applied') && js.includes('queuedOp'), 'Missing In-Game Mod Queue UI components in renderer');
+assert(js.includes('AssetConflictsBanner') && js.includes('refreshModConflicts') && js.includes('assetConflicts') && js.includes('keepOnlyConflictMod'), 'Missing AssetConflictsBanner UI in renderer');
 assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') && js.includes('setWorkshopAutoDownload') && js.includes('setWorkshopAutoUpdate') && js.includes('setWorkshopAutoEnable') && js.includes('runWorkshopUpdateInstalled'), 'Missing Workshop Auto-Translate, Auto-Update, Auto-Enable & Auto-Download UI components');
 assert(js.includes('toggleWorkshopMod') && js.includes('uninstallWorkshopMod') && js.includes('ModPrioSelect') && js.includes('sameCharConflicts') && js.includes('ExtraModsSection'), 'Missing Workshop Toggle/Uninstall, Priority, Conflict Banner & Extra Mods UI');
 assert(js.includes('setSourceFilter') && js.includes('"GameBanana"') && js.includes('"Nexus Mods"') && js.includes('saveNexusKey'), 'Missing Multi-Source GameBanana + Nexus Mods UI');
@@ -212,6 +214,38 @@ const CoreCls = new Function(
     assert.strictEqual(Fe(await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8'), 'RenoDX.DLSS5', 'NRPasses'), '1');
 
     console.log('End-to-end in-app MFG 6x install / Ray Tracing / uninstall tests PASSED!');
+
+    // 3. End-to-end .utoc/.pak real asset conflict scanner test (e.g. Bianxin_100_P vs Bentham_51_P across different folders)
+    const acStart = cjs.indexOf('_wsParsePrio=stem=>');
+    const acEnd = cjs.indexOf('let _wsQueueApplying=', acStart);
+    assert(acStart > 0 && acEnd > acStart, 'Could not locate asset conflict helpers');
+    const acFn = new Function('p', 'l', 'const ' + cjs.slice(acStart, acEnd) + '\nreturn { _wsComputeConflicts, _wsAssetConflictsFor };');
+    const { _wsComputeConflicts, _wsAssetConflictsFor } = acFn(fsp, path);
+
+    const mockLib = path.join(tmp, 'MockLib');
+    await fsp.mkdir(path.join(mockLib, 'Bianxin'), { recursive: true });
+    await fsp.mkdir(path.join(mockLib, 'Bentham', 'BenthamBraless'), { recursive: true });
+    await fsp.mkdir(path.join(mockLib, 'Munin', 'MuninV6'), { recursive: true });
+    await fsp.writeFile(path.join(mockLib, 'Bianxin', 'Bianxin_100_P.utoc'), 'hdr\0SK_BenthamDefault_C_Body01.uasset\0T_BenthamDefault_Skin01_A_D.uasset\0', 'latin1');
+    await fsp.writeFile(path.join(mockLib, 'Bentham', 'BenthamBraless', 'Bentham_51_P.utoc'), 'hdr\0WBP_BenthamMenu.uasset\0SK_BenthamDefault_C_Body01.uasset\0MM_PABP_Bentham.uasset\0', 'latin1');
+    await fsp.writeFile(path.join(mockLib, 'Munin', 'MuninV6', 'Munin_999_P.utoc'), 'hdr\0SK_MuninDefault_C_Body01.uasset\0', 'latin1');
+
+    const mockItems = [
+      { name: 'Bianxin', folder: '', stem: 'Bianxin_100_P', enabled: true },
+      { name: 'BenthamBraless', folder: 'Bentham', stem: 'Bentham_51_P', enabled: true },
+      { name: 'MuninV6', folder: 'Munin', stem: 'Munin_999_P', enabled: true },
+    ];
+    const conf = await _wsComputeConflicts(mockLib, mockItems);
+    assert.strictEqual(conf.groups.length, 1, 'Expected exactly 1 asset conflict group');
+    assert.strictEqual(conf.groups[0].mods[0].name, 'Bianxin');
+    assert.strictEqual(conf.groups[0].mods[0].priority, 100);
+    assert.strictEqual(conf.groups[0].mods[1].name, 'BenthamBraless');
+    assert.strictEqual(conf.groups[0].mods[1].priority, 51);
+    assert.deepStrictEqual(conf.groups[0].sharedAssets, ['SK_BenthamDefault_C_Body01.uasset']);
+    const one = await _wsAssetConflictsFor(mockLib, mockItems, 'BenthamBraless');
+    assert.deepStrictEqual(one.others, ['Bianxin (P:100)']);
+    assert.deepStrictEqual(one.sharedAssets, ['SK_BenthamDefault_C_Body01.uasset']);
+    console.log('End-to-end .utoc/.pak cross-folder asset conflict scanner test PASSED!');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
