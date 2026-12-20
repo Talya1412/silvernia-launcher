@@ -158,10 +158,13 @@ const CoreCls = new Function(
     const mergedIni = await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8');
     assert.strictEqual(Fe(mergedIni, 'GENERAL', 'ShowFPS'), '1');
     assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRPasses'), '1');
-    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRResolutionScale'), '0.55');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRFollowInputRes'), '0');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRResolutionScale'), '0.50');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRVramBuffering'), '2');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NROpticalFlowHalf'), '1');
     assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ForceMultiplier'), '6');
     assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ReflexModeOverride'), '3');
-    assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ReflexPacingMethod'), '1');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ReflexVrrHeadroomEnabled'), '1');
     assert.strictEqual(s1.lowLatency, true);
 
     // Toggle Low Latency OFF and back ON (never touching GameUserSettings scalability/FrameRateLimit)
