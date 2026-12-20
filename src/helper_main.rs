@@ -6,6 +6,7 @@ mod detect;
 mod fast_launch;
 mod patchers;
 mod viet_hoa;
+mod workshop;
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -125,6 +126,30 @@ fn run_cmd(args: &[String]) -> Result<String, String> {
         }
         "vi-setup" => viet_hoa::download_and_run_vitools_setup(),
         "vi-open-app" => viet_hoa::launch_vitools_app(),
+        "ws-translate" => {
+            let input = PathBuf::from(arg_val(args, "--input").ok_or("Missing --input")?);
+            let cache = PathBuf::from(arg_val(args, "--cache").ok_or("Missing --cache")?);
+            let force = args.iter().any(|a| a == "--force");
+            workshop::translate_workshop(&input, &cache, force)
+        }
+        "ws-download" => {
+            let url = arg_val(args, "--url").ok_or("Missing --url")?;
+            let title = arg_val(args, "--title").unwrap_or_else(|| "SilverPalaceMod".into());
+            let variant = arg_val(args, "--variant").unwrap_or_default();
+            let size: u64 = arg_val(args, "--size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let image = arg_val(args, "--image-url");
+            let out_dir = PathBuf::from(arg_val(args, "--out-dir").ok_or("Missing --out-dir")?);
+            workshop::download_workshop_mod(
+                &url,
+                &title,
+                &variant,
+                size,
+                image.as_deref(),
+                &out_dir,
+            )
+        }
         "patch-nr" => {
             let p = args.get(2).ok_or("Missing path")?;
             patchers::patch_dlss5_nr(Path::new(p))

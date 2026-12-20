@@ -26,6 +26,17 @@ new_pre_t = (
 assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
 pre = pre.replace(old_pre_t, new_pre_t, 1)
 
+old_pre_w = 'workshopOpen:(e,r)=>s("silver:workshop-open",e,r),'
+new_pre_w_ws = (
+    'workshopOpen:(e,r)=>s("silver:workshop-open",e,r),'
+    'workshopTranslate:e=>s("silver:workshop-translate",e),'
+    'workshopInstalled:()=>s("silver:workshop-installed"),'
+    'workshopInstall:e=>s("silver:workshop-install",e),'
+    'workshopAutoDownload:e=>s("silver:workshop-auto-download",e),'
+)
+assert pre.count(old_pre_w) == 1, f"preload workshopOpen anchor count: {pre.count(old_pre_w)}"
+pre = pre.replace(old_pre_w, new_pre_w_ws, 1)
+
 old_pre_w = 'setFreeCamDither:e=>s(t.setFreeCamDither,e),'
 new_pre_w = (
     'setFreeCamDither:e=>s(t.setFreeCamDither,e),'
@@ -244,8 +255,39 @@ else:
     assert cjs.count(method_anchor) == 1
     cjs = cjs.replace(method_anchor, mfg_methods + method_anchor, 1)
 
+# 1h. Workshop Auto-Translate (Vietnamese) + Direct Auto-Download & 1-Click Install via Rust sp-helper.exe + zg()
+ws_start_anchor = 's=new iy(l.resolve(L.app.getPath("userData"),"silver-workshop-cache.json"));'
+ws_end_anchor = 'let n;t(J.pickModLibrary,'
+assert ws_start_anchor in cjs and ws_end_anchor in cjs, "Workshop IPC anchors not found"
+i_wss = cjs.index(ws_start_anchor) + len(ws_start_anchor)
+i_wse = cjs.index(ws_end_anchor, i_wss)
+ws_ipc_block = (
+    'const _wsViFile=l.resolve(L.app.getPath("userData"),"silver-workshop-vi-cache.json"),'
+    '_wsInstFile=l.resolve(L.app.getPath("userData"),"silver-workshop-installed.json"),'
+    '_wsResDir=()=>l.resolve(L.app.isPackaged?process.resourcesPath:l.resolve(L.app.getAppPath(),"resources"),"silver"),'
+    '_wsHelper=()=>l.join(_wsResDir(),"bin","sp-helper.exe"),'
+    '_wsGbUrl=m=>{const txt=[m?.description,m?.descriptionEn].filter(Boolean).join(" "),mm=/https?:\\/\\/gamebanana\\.com\\/mods\\/\\d+/i.exec(txt);return mm?mm[0]:null},'
+    '_wsReadJson=async(fp,def)=>{try{return JSON.parse(await f.readFile(fp,"utf8"))}catch{return def}},'
+    '_wsWriteJson=async(fp,val)=>{await f.mkdir(l.dirname(fp),{recursive:!0});const tmp=fp+".tmp";await f.writeFile(tmp,JSON.stringify(val,null,2),"utf8"),await f.rename(tmp,fp)},'
+    '_wsSig=m=>`${m?.updatedAt??""}|${m?.name??""}|${m?.nameEn??""}`,'
+    '_wsOverlay=async snap=>{if(!snap||!Array.isArray(snap.items))return snap;const vc=await _wsReadJson(_wsViFile,{});return{...snap,items:snap.items.map(m=>{const tr=vc[String(m.id)],gb=_wsGbUrl(m);return{...m,...gb?{gbModUrl:gb}:{},...tr?{nameVi:tr.nameVi,descriptionVi:tr.descVi,variantVi:tr.variantVi,collectionVi:tr.collectionVi}:{}}})}},'
+    '_wsRunTr=async(items,force=!1)=>{if(!Array.isArray(items)||!items.length)return{};const vc=await _wsReadJson(_wsViFile,{});const need=force||items.some(m=>{const c=vc[String(m.id)];return!c||c.sig!==_wsSig(m)||!c.nameVi});if(!need)return vc;const hp=_wsHelper();if(!await A(hp).catch(()=>!1))return vc;const reqP=l.join(L.app.getPath("temp"),`sp-ws-tr-${process.pid}-${Date.now()}.json`);try{await f.writeFile(reqP,JSON.stringify(items.map(m=>({id:m.id,updated_at:m.updatedAt||"",name:m.name||"",name_en:m.nameEn||"",desc:m.description||"",desc_en:m.descriptionEn||"",variant:m.variantName||"",collection:m.collectionName||""}))),"utf8");const{stdout}=await vp(hp,["ws-translate","--input",reqP,"--cache",_wsViFile,...force?["--force"]:[]],{windowsHide:!0,maxBuffer:16*1024*1024,timeout:6e4});return JSON.parse(String(stdout||"{}"))}catch{return vc}finally{await f.rm(reqP,{force:!0}).catch(()=>{})}};'
+    't("silver:workshop",async o=>{const mode=p.z.enum(["cached","sync","full"]).parse(o);let snap=await s.load(mode);if(mode!=="cached"&&snap?.state==="ready"&&snap.items?.length){await _wsRunTr(snap.items,!1).catch(()=>{})}return _wsOverlay(snap)}),'
+    't("silver:workshop-dismiss",o=>s.dismiss(p.z.string().datetime().parse(o))),'
+    't("silver:workshop-open",async(o,r)=>{const c=s.link(p.z.number().int().positive().parse(o),p.z.string().optional().parse(r));await L.shell.openExternal(c)}),'
+    't("silver:workshop-translate",async o=>{let snap=s.snapshot??await s.load("cached")??await s.load("sync");if(snap?.state==="ready"&&snap.items?.length)await _wsRunTr(snap.items,!!o);return _wsOverlay(snap)}),'
+    't("silver:workshop-installed",async()=>_wsReadJson(_wsInstFile,{})),'
+    't(J.access,async()=>{const o=(await a.core.status()).game?.dir;return Ch(o?at(o).binDir:void 0)}),'
+    't(J.relaunchAdmin,()=>zh("silver"));'
+    'const i=new mg(l.resolve(L.app.getPath("userData"),"silver-mod-paths"));'
+    'const _wsInstallOne=async(mod,autoEnable=!1)=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod.");const gbUrl=_wsGbUrl(mod);if(!gbUrl)return{ok:!1,fallbackExternal:!0,modId:mod.id,message:"Mod này chỉ có trên Quark / PikPak (chưa có link tải trực tiếp GameBanana)."};const hp=_wsHelper();if(!await A(hp).catch(()=>!1))throw new Error("Thiếu sp-helper.exe.");const vc=await _wsReadJson(_wsViFile,{}),tr=vc[String(mod.id)],title=(tr?.nameVi||mod.nameEn||mod.name||`Mod_${mod.id}`).trim(),dlDir=l.join(process.env.LOCALAPPDATA||L.app.getPath("temp"),"SilverPalaceToolbox-Cache","ws-downloads");let dl;try{const{stdout}=await vp(hp,["ws-download","--url",gbUrl,"--title",title,"--variant",mod.variantName||"","--size",String(mod.fileSize||0),...mod.imageUrl?["--image-url",mod.imageUrl]:[],"--out-dir",dlDir],{windowsHide:!0,maxBuffer:4*1024*1024,timeout:18e4});dl=JSON.parse(String(stdout||"{}"))}catch(err){const msg=String(err?.stderr||err?.message||err).trim();throw new Error("Tải mod thất bại: "+msg)}if(!dl?.ok||!dl.filePath)throw new Error("Không nhận được tệp mod từ GameBanana.");const resDir=_wsResDir();try{const before=await zg(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),ly,m=>L.shell.trashItem(m),i);const beforeNames=new Set((before.items||[]).map(x=>x.name.toLowerCase()));const after=await zg(st.game.dir,resDir,{action:"archive",source:dl.filePath,onExists:"replace",accept:!0},dl.filePath,void 0,m=>L.shell.openPath(m),ly,m=>L.shell.trashItem(m),i);const stem=l.parse(dl.filePath).name;const added=(after.items||[]).find(x=>!beforeNames.has(x.name.toLowerCase()))||(after.items||[]).find(x=>x.name.toLowerCase()===stem.toLowerCase());const instName=added?.name||stem;if(dl.coverPath&&await A(dl.coverPath).catch(()=>!1)&&added){await zg(st.game.dir,resDir,{action:"preview",name:instName,path:dl.coverPath},void 0,void 0,m=>L.shell.openPath(m),ly,m=>L.shell.trashItem(m),i).catch(()=>{})}if(autoEnable&&added&&!added.enabled){await zg(st.game.dir,resDir,{action:"toggle",name:instName,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),ly,m=>L.shell.trashItem(m),i).catch(()=>{})}const instMap=await _wsReadJson(_wsInstFile,{});instMap[String(mod.id)]={version:mod.version||"1.0",updatedAt:mod.updatedAt||"",modName:instName,gbFile:dl.gbFile||"",installedAt:new Date().toISOString()};await _wsWriteJson(_wsInstFile,instMap);a.core.deps?.log?.(O(`已自动下载并安装工坊 Mod：${instName}`,`Đã tải & cài mod từ kho: ${instName}`));return{ok:!0,modId:mod.id,modName:instName,gbFile:dl.gbFile||"",installed:instMap}}finally{await f.rm(dl.filePath,{force:!0}).catch(()=>{});dl.coverPath&&await f.rm(dl.coverPath,{force:!0}).catch(()=>{})}};'
+    't("silver:workshop-install",async o=>{const req=p.z.object({modId:p.z.number().int().positive(),autoEnable:p.z.boolean().optional()}).parse(o);const snap=s.snapshot??await s.load("cached")??await s.load("sync");const mod=snap?.items?.find(x=>x.id===req.modId);if(!mod)throw new Error("Không tìm thấy mod trong kho. Hãy làm mới danh sách.");return _wsInstallOne(mod,!!req.autoEnable)}),'
+    't("silver:workshop-auto-download",async o=>{const req=p.z.object({mode:p.z.enum(["notice","updates","all"]).default("updates"),limit:p.z.number().int().min(1).max(60).optional()}).parse(o??{});const snap=s.snapshot??await s.load("sync");if(!snap||snap.state!=="ready"||!snap.items?.length)return{ok:!0,downloaded:0,skipped:0,failed:0,total:0,installed:await _wsReadJson(_wsInstFile,{})};const instMap=await _wsReadJson(_wsInstFile,{});const needs=m=>{if(!_wsGbUrl(m))return!1;const rec=instMap[String(m.id)];return!rec||rec.version!==(m.version||"1.0")||(m.updatedAt&&rec.updatedAt!==m.updatedAt)};let cands=[];if(req.mode==="notice"){const ids=new Set([...(snap.notice?.added||[]).map(x=>x.id),...(snap.notice?.updated||[]).map(x=>x.id)]);cands=snap.items.filter(m=>ids.has(m.id)&&needs(m))}else if(req.mode==="updates"){const ids=new Set([...(snap.notice?.added||[]).map(x=>x.id),...(snap.notice?.updated||[]).map(x=>x.id)]);cands=snap.items.filter(m=>ids.has(m.id)&&needs(m));if(!cands.length){const lim=req.limit??5;cands=snap.items.filter(needs).sort((x,y)=>(y.updatedAt||"").localeCompare(x.updatedAt||"")||y.id-x.id).slice(0,lim)}}else{cands=snap.items.filter(needs)}let downloaded=0,skipped=0,failed=0,lastInst=instMap;for(const mod of cands){try{const r=await _wsInstallOne(mod,!1);r.ok?(downloaded++,lastInst=r.installed):skipped++}catch(err){failed++,a.core.deps?.log?.(O(`自动下载 Mod 失败（${mod.id}）：${err?.message||err}`,`Tải mod #${mod.id} thất bại: ${err?.message||err}`))}}return{ok:!0,downloaded,skipped,failed,total:cands.length,installed:lastInst}});'
+)
+cjs = cjs[:i_wss] + ws_ipc_block + cjs[i_wse:]
+
 cjs_path.write_text(cjs, "utf8")
-print("Patched localized-index.cjs (Rust sp-helper.exe FastLaunch + Viet Hoa + About repo links)")
+print("Patched localized-index.cjs (Rust sp-helper.exe FastLaunch + Viet Hoa + About repo + Workshop Auto-Translate & Auto-Download)")
 
 # === 2. Patch localized-index-DVYq6viX.js (Renderer UI) ===
 js_path = Path("localized-index-DVYq6viX.js")
@@ -828,5 +870,224 @@ new_pick = '  const pickTier = async (tier) => {\n    const toastId = useStore.g
 if old_pick.replace("\n", nl) in js:
     js = js.replace(old_pick.replace("\n", nl), new_pick.replace("\n", nl), 1)
 
+# 2i. Workshop Auto-Translate (Vietnamese) + Direct 1-Click & Auto-Download UI (100% idempotent!)
+# 2i-1. workshopTitle helper respects autoTranslate + nameVi
+wt_old = 'const workshopTitle = (mod, lang) => lang === "en" && mod.nameEn ? viModName(mod.nameEn) : mod.name;'
+wt_new = 'const wsAutoTr = () => { try { return localStorage.getItem("sp_ws_auto_translate") !== "0"; } catch { return true; } }; const workshopTitle = (mod, lang) => lang === "en" ? (wsAutoTr() && mod.nameVi ? mod.nameVi : (mod.nameEn ? viModName(mod.nameEn) : mod.name)) : mod.name;'
+if wt_old in js:
+    js = js.replace(wt_old, wt_new, 1)
+
+# 2i-2. VariantPicker uses variantVi / collectionVi when Auto-Translate is ON
+vp_old = '    const text = m.variantName || m.name;'
+vp_new = '    const text = (wsAutoTr() && m.variantVi) || m.variantName || (wsAutoTr() && m.nameVi) || m.name;'
+if vp_old in js:
+    js = js.replace(vp_old, vp_new, 1)
+
+vp_col_old = '      name: splitVersion(mod.collectionName || mod.name).base || t2("合集", "Bộ sưu tập"),'
+vp_col_new = '      name: splitVersion((wsAutoTr() && mod.collectionVi) || mod.collectionName || (wsAutoTr() && mod.nameVi) || mod.name).base || t2("合集", "Bộ sưu tập"),'
+if vp_col_old in js:
+    js = js.replace(vp_col_old, vp_col_new, 1)
+
+# 2i-3. WorkshopDetail uses nameVi & descriptionVi + shows 1-click Direct Download button
+wd_t_old = '  const title = english && mod.nameEn || mod.name;\n  const desc = (english && mod.descriptionEn || mod.description || mod.descriptionEn || "").trim();'
+wd_t_new = '  const _wsAt = useWorkshop((s2) => s2.autoTranslate);\n  const title = english ? (_wsAt && mod.nameVi || mod.nameEn || mod.name) : mod.name;\n  const desc = (english ? (_wsAt && mod.descriptionVi || mod.descriptionEn || mod.description) : (mod.description || mod.descriptionEn) || "").trim();'
+if wd_t_old.replace("\n", nl) in js:
+    js = js.replace(wd_t_old.replace("\n", nl), wd_t_new.replace("\n", nl), 1)
+
+wd_sec_old = '            /* @__PURE__ */ jsxRuntimeExports.jsx("section", { children: mod.sources.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "data-service": s.id, onClick: () => open2(s), children: [\n              /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 16 }),\n              labels[s.id]\n            ] }, s.id)) }),'
+wd_sec_new = '''            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { children: [
+              mod.gameId === "silver-palace" && mod.gbModUrl && /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail: true }),
+              mod.sources.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { "data-service": s.id, onClick: () => open2(s), children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 16 }),
+                labels[s.id]
+              ] }, s.id))
+            ] }),'''
+if wd_sec_old.replace("\n", nl) in js:
+    js = js.replace(wd_sec_old.replace("\n", nl), wd_sec_new.replace("\n", nl), 1)
+
+# 2i-4. matchesWorkshopMod includes Vietnamese fields in search
+mwm_old = '    mod.descriptionEn,'
+mwm_new = '    mod.descriptionEn,\n    mod.nameVi,\n    mod.descriptionVi,\n    mod.variantVi,\n    mod.collectionVi,'
+if '    mod.nameVi,' not in js and mwm_old in js:
+    js = js.replace(mwm_old, mwm_new, 1)
+
+# 2i-5. Extend useWorkshop store + add auto-download/auto-translate helpers + hook syncWorkshop
+uw_old = 'const useWorkshop = create(() => ({ offline: false, refreshing: false }));'
+uw_new = '''const useWorkshop = create(() => ({
+  offline: false,
+  refreshing: false,
+  autoTranslate: (() => { try { return localStorage.getItem("sp_ws_auto_translate") !== "0"; } catch { return true; } })(),
+  autoDownload: (() => { try { return localStorage.getItem("sp_ws_auto_download") !== "0"; } catch { return true; } })(),
+  installed: {},
+  busyIds: {},
+  translating: false,
+  batchDownloading: false,
+  lastAutoNotice: ""
+}));
+function setWorkshopAutoTranslate(on) {
+  try { localStorage.setItem("sp_ws_auto_translate", on ? "1" : "0"); } catch {}
+  useWorkshop.setState({ autoTranslate: on });
+  if (on) void runWorkshopTranslate(false);
+}
+function setWorkshopAutoDownload(on) {
+  try { localStorage.setItem("sp_ws_auto_download", on ? "1" : "0"); } catch {}
+  useWorkshop.setState({ autoDownload: on });
+}
+async function refreshWorkshopInstalled() {
+  if (!window.silver?.workshopInstalled) return;
+  const r = await window.silver.workshopInstalled().catch(() => null);
+  if (r?.ok && r.value) useWorkshop.setState({ installed: r.value });
+}
+async function runWorkshopTranslate(force = false) {
+  if (!window.silver?.workshopTranslate || useWorkshop.getState().translating) return;
+  useWorkshop.setState({ translating: true });
+  const toastId = force ? useStore.getState().showToast("loading", "Đang dịch toàn bộ tên & mô tả kho mod sang tiếng Việt…") : null;
+  try {
+    const r = await window.silver.workshopTranslate(force);
+    if (r?.ok && r.value) {
+      useWorkshop.setState({ catalog: r.value });
+      if (force) useStore.getState().showToast("ok", "Đã dịch tự động toàn bộ kho mod sang tiếng Việt!", 2400);
+    } else if (toastId) {
+      useStore.getState().clearToast(toastId);
+    }
+  } finally {
+    useWorkshop.setState({ translating: false });
+  }
+}
+async function installWorkshopMod(mod, autoEnable = false) {
+  if (!window.silver?.workshopInstall) return;
+  const id = mod.id;
+  if (useWorkshop.getState().busyIds[id]) return;
+  useWorkshop.setState((st) => ({ busyIds: { ...st.busyIds, [id]: true } }));
+  const label = workshopTitle(mod, useStore.getState().lang);
+  const toastId = useStore.getState().showToast("loading", `Đang tải & cài mod «${label}»…`);
+  try {
+    const r = await window.silver.workshopInstall({ modId: id, autoEnable });
+    if (r?.ok && r.value?.ok) {
+      if (r.value.installed) useWorkshop.setState({ installed: r.value.installed });
+      useStore.getState().showToast("ok", `Đã tải & cài «${r.value.modName}» vào thư viện Mod!`, 3000);
+    } else if (r?.ok && r.value?.fallbackExternal) {
+      useStore.getState().showToast("warn", r.value.message || "Mod này chỉ có trên Quark / PikPak.", 2800);
+      void open(id);
+    } else {
+      useStore.getState().clearToast(toastId);
+      const errMsg = r?.error?.message?.en || r?.error?.message?.zh || "Tải mod thất bại.";
+      useStore.getState().showToast("warn", errMsg, 3500);
+    }
+  } finally {
+    useWorkshop.setState((st) => {
+      const next = { ...st.busyIds };
+      delete next[id];
+      return { busyIds: next };
+    });
+  }
+}
+async function runWorkshopBatchDownload(mode = "updates", silentEmpty = false) {
+  if (!window.silver?.workshopAutoDownload || useWorkshop.getState().batchDownloading) return;
+  useWorkshop.setState({ batchDownloading: true });
+  const toastId = silentEmpty ? null : useStore.getState().showToast("loading", mode === "all" ? "Đang tải tất cả mod từ kho vào thư viện…" : "Đang tự động tải các mod mới cập nhật…");
+  try {
+    const r = await window.silver.workshopAutoDownload({ mode });
+    if (r?.ok && r.value) {
+      const v = r.value;
+      if (v.installed) useWorkshop.setState({ installed: v.installed });
+      if (v.downloaded > 0) {
+        useStore.getState().showToast("ok", `Đã tự động tải & cài ${v.downloaded} mod vào thư viện Mod${v.failed ? ` (${v.failed} lỗi)` : ""}!`, 3500);
+      } else if (!silentEmpty) {
+        useStore.getState().showToast("info", v.failed ? `Không tải được ${v.failed} mod.` : "Tất cả mod tải trực tiếp mới nhất đã có trong thư viện Mod.", 2600);
+      }
+    } else if (toastId) {
+      useStore.getState().clearToast(toastId);
+      const errMsg = r?.error?.message?.en || r?.error?.message?.zh || "Tự động tải mod thất bại.";
+      useStore.getState().showToast("warn", errMsg, 3500);
+    }
+  } finally {
+    useWorkshop.setState({ batchDownloading: false });
+  }
+}
+function DirectModBtn({ mod, detail = false }) {
+  const t2 = useT();
+  const busy = useWorkshop((s2) => !!s2.busyIds[mod.id]);
+  const rec = useWorkshop((s2) => s2.installed[String(mod.id)]);
+  const isInstalled = !!rec;
+  const isOutdated = isInstalled && (rec.version !== (mod.version || "1.0") || (mod.updatedAt && rec.updatedAt !== mod.updatedAt));
+  if (!mod.gbModUrl) return null;
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+    type: "button",
+    "data-service": "direct",
+    disabled: busy,
+    style: {
+      background: isInstalled && !isOutdated ? "rgba(74, 173, 120, 0.22)" : "linear-gradient(180deg, rgba(216,179,106,0.34), rgba(182,141,70,0.22))",
+      borderColor: isInstalled && !isOutdated ? "rgba(104, 211, 152, 0.55)" : "rgba(216, 179, 106, 0.65)",
+      color: isInstalled && !isOutdated ? "#aef0c9" : "#f7e3b5",
+      fontWeight: 600
+    },
+    onClick: () => void installWorkshopMod(mod, false),
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(isInstalled && !isOutdated ? Check : Download, { size: detail ? 16 : 14 }),
+      busy
+        ? t2("下载安装中…", "Đang tải…")
+        : isOutdated
+          ? t2("更新安装", "Cập nhật")
+          : isInstalled
+            ? t2("已下载 · 重装", "Đã tải")
+            : t2("一键下载安装", "Tải & Cài")
+    ]
+  });
+}'''
+if uw_old in js:
+    js = js.replace(uw_old, uw_new.replace("\n", nl), 1)
+
+# 2i-6. Hook syncWorkshop to also refresh installed map + auto-download genuine new/updated mods when autoDownload is ON (self-healing idempotent slice)
+sw_h_start = '      const badges = next.state === "ready" ? next.notice ?? useWorkshop.getState().badges : void 0;'
+sw_h_end   = '    } else if (offline) useWorkshop.setState({ offline: false });'
+assert sw_h_start in js and sw_h_end in js, "syncWorkshop hook anchors not found"
+i_swhs = js.index(sw_h_start) + len(sw_h_start)
+i_swhe = js.index(sw_h_end, i_swhs)
+sw_hook_body = '''      useWorkshop.setState({ catalog: next, badges, offline: false });
+      void refreshWorkshopInstalled();
+      const _wsSt = useWorkshop.getState();
+      if (_wsSt.autoDownload && next.state === "ready" && next.notice && (next.notice.added?.length || next.notice.updated?.length) && _wsSt.lastAutoNotice !== next.notice.syncedAt) {
+        useWorkshop.setState({ lastAutoNotice: next.notice.syncedAt });
+        void runWorkshopBatchDownload("notice", true);
+      }'''
+js = js[:i_swhs] + nl + sw_hook_body.replace("\n", nl) + nl + js[i_swhe:]
+
+# 2i-7. Add DirectModBtn to card Downloads({ mod })
+dl_old = '  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [\n    sources2.map((s) =>'
+dl_new = '  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [\n    /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail }),\n    sources2.map((s) =>'
+if dl_old.replace("\n", nl) in js:
+    js = js.replace(dl_old.replace("\n", nl), dl_new.replace("\n", nl), 1)
+
+# 2i-8. Add Auto dịch / Auto tải mới / Tải mod mới / Dịch lại controls in Workshop header aside (idempotent!)
+ws_state_old = '  const { catalog: feed, offline, refreshing, badges } = useWorkshop();'
+ws_state_new = '  const { catalog: feed, offline, refreshing, badges, autoTranslate, autoDownload, translating, batchDownloading } = useWorkshop();\n  reactExports.useEffect(() => { void refreshWorkshopInstalled(); }, []);'
+if ws_state_old in js:
+    js = js.replace(ws_state_old, ws_state_new.replace("\n", nl), 1)
+
+ws_aside_start = '        refreshing ? t2("刷新中…", "Đang làm mới…") : t2("全部刷新", "Làm mới tất cả")\n      ] }),'
+ws_aside_end   = '      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", onClick: () => void window.silver.openLink("workshop"),'
+was_a = ws_aside_start.replace("\n", nl)
+wae_a = ws_aside_end.replace("\n", nl)
+assert was_a in js and wae_a in js, "Workshop header aside anchors not found"
+i_was = js.index(was_a) + len(was_a)
+i_wae = js.index(wae_a, i_was)
+ws_aside_extra = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: autoTranslate ? "gold" : "ghost", disabled: translating, onClick: () => setWorkshopAutoTranslate(!autoTranslate), title: t2("自动将所有新增 Mod 名称与简介翻译为越南语并缓存", "Tự động dịch toàn bộ tên & mô tả mod mới sang tiếng Việt và lưu cache"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 13 }),
+        translating ? t2("翻译中…", "Đang dịch…") : autoTranslate ? t2("自动翻译：开", "Auto dịch: Bật") : t2("自动翻译：关", "Auto dịch: Tắt")
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: autoDownload ? "gold" : "ghost", onClick: () => setWorkshopAutoDownload(!autoDownload), title: t2("检测到工坊新增或更新 Mod 时自动下载并导入 Mod 库", "Tự động tải & cài vào thư viện Mod mỗi khi kho mod có bản mới"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Download, { size: 13 }),
+        autoDownload ? t2("自动下载：开", "Auto tải: Bật") : t2("自动下载：关", "Auto tải: Tắt")
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: batchDownloading, onClick: () => void runWorkshopBatchDownload("updates", false), title: t2("立即下载最新或已更新的直连 Mod 到 Mod 库", "Tải ngay các mod mới / bản cập nhật hỗ trợ tải trực tiếp vào thư viện Mod"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 13 }),
+        batchDownloading ? t2("下载中…", "Đang tải mod…") : t2("下载新 Mod", "Tải mod mới")
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "ghost", disabled: translating, onClick: () => void runWorkshopTranslate(true), title: t2("立即重新翻译所有工坊 Mod", "Dịch lại toàn bộ tên & mô tả kho mod"), children: [
+        t2("立即翻译", "Dịch ngay")
+      ] }),'''
+js = js[:i_was] + nl + ws_aside_extra.replace("\n", nl) + nl + js[i_wae:]
+
 js_path.write_text(js, "utf8")
-print("Patched localized-index-DVYq6viX.js (AboutPage repo + Viet Hoa + Rust FastLaunch + MFG 6x UI)")
+print("Patched localized-index-DVYq6viX.js (AboutPage repo + Viet Hoa + Rust FastLaunch + MFG 6x + Workshop Auto-Translate & Auto-Download UI)")

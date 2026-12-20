@@ -22,6 +22,13 @@ for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLat
 }
 assert(cjs.includes('mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"'), 'Missing Talya1412 repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
+for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload']) {
+  assert(preload.includes(wsKey + ':'), `Missing preload workshop key: ${wsKey}`);
+}
+for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 'silver:workshop-install', 'silver:workshop-auto-download']) {
+  assert(cjs.includes(`"${wsChan}"`), `Missing main workshop IPC channel: ${wsChan}`);
+}
+assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') && js.includes('setWorkshopAutoDownload'), 'Missing Workshop Auto-Translate & Auto-Download UI components');
 assert(js.includes('Talya1412/silverpalace-mfg6x'), 'Missing Talya1412 repo button in AboutPage');
 assert(js.includes('silverpalacetools.com'), 'Missing silverpalacetools.com button in UI');
 
