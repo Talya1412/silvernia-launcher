@@ -957,11 +957,16 @@ if old_pick.replace("\n", nl) in js:
     js = js.replace(old_pick.replace("\n", nl), new_pick.replace("\n", nl), 1)
 
 # 2i. Workshop Auto-Translate (Vietnamese) + Direct 1-Click & Auto-Download UI (100% idempotent!)
-# 2i-1. workshopTitle helper respects autoTranslate + nameVi
-wt_old = 'const workshopTitle = (mod, lang) => lang === "en" && mod.nameEn ? viModName(mod.nameEn) : mod.name;'
-wt_new = 'const wsAutoTr = () => { try { return localStorage.getItem("sp_ws_auto_translate") !== "0"; } catch { return true; } }; const workshopTitle = (mod, lang) => lang === "en" ? (wsAutoTr() && mod.nameVi ? mod.nameVi : (mod.nameEn ? viModName(mod.nameEn) : mod.name)) : mod.name;'
-if wt_old in js:
-    js = js.replace(wt_old, wt_new, 1)
+# 2i-1. workshopTitle helper respects autoTranslate + nameVi (supports both finish.py viModName and plain upstream)
+wt_old_vi = 'const workshopTitle = (mod, lang) => lang === "en" && mod.nameEn ? viModName(mod.nameEn) : mod.name;'
+wt_old_raw = 'const workshopTitle = (mod, lang) => lang === "en" && mod.nameEn ? mod.nameEn : mod.name;'
+wt_new = 'const wsAutoTr = () => { try { return localStorage.getItem("sp_ws_auto_translate") !== "0"; } catch { return true; } }; const workshopTitle = (mod, lang) => lang === "en" ? (wsAutoTr() && mod.nameVi ? mod.nameVi : (mod.nameEn ? (typeof viModName === "function" ? viModName(mod.nameEn) : mod.nameEn) : mod.name)) : mod.name;'
+if 'const wsAutoTr = ' not in js:
+    if wt_old_vi in js:
+        js = js.replace(wt_old_vi, wt_new, 1)
+    elif wt_old_raw in js:
+        js = js.replace(wt_old_raw, wt_new, 1)
+assert 'const wsAutoTr = ' in js, "wsAutoTr injection anchor not found"
 
 # 2i-2. VariantPicker uses variantVi / collectionVi when Auto-Translate is ON
 vp_old = '    const text = m.variantName || m.name;'
