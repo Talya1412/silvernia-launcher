@@ -451,6 +451,12 @@ fn archive_ext(file_name: &str) -> Option<&'static str> {
         Some("rar")
     } else if lower.ends_with(".pak") {
         Some("pak")
+    } else if lower.ends_with(".asi") {
+        Some("asi")
+    } else if lower.ends_with(".lua") {
+        Some("lua")
+    } else if lower.ends_with(".ini") {
+        Some("ini")
     } else {
         None
     }

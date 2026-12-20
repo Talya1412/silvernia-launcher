@@ -22,14 +22,15 @@ for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLat
 }
 assert(cjs.includes('mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"'), 'Missing Talya1412 repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
-for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey']) {
+for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey', 'workshopToggle', 'workshopUninstall', 'modSetPriority', 'extraModsList', 'extraModsToggle', 'extraModsDelete', 'extraModsImport', 'everlightConfig']) {
   assert(preload.includes(wsKey + ':'), `Missing preload workshop key: ${wsKey}`);
 }
-for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 'silver:workshop-install', 'silver:workshop-auto-download', 'silver:workshop-nexus-key', 'silver:workshop-has-nexus-key']) {
+for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 'silver:workshop-install', 'silver:workshop-auto-download', 'silver:workshop-nexus-key', 'silver:workshop-has-nexus-key', 'silver:workshop-toggle', 'silver:workshop-uninstall', 'silver:mod-set-priority', 'silver:extra-mods-list', 'silver:extra-mods-toggle', 'silver:extra-mods-delete', 'silver:extra-mods-import', 'silver:everlight-config']) {
   assert(cjs.includes(`"${wsChan}"`), `Missing main workshop IPC channel: ${wsChan}`);
 }
-assert(cjs.includes('ws-fetch-extra') && cjs.includes('ws-download-nexus') && cjs.includes('installed-updates') && cjs.includes('_wsLiveInstalled'), 'Missing GameBanana/Nexus + Auto-Update logic in main process');
-assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') && js.includes('setWorkshopAutoDownload') && js.includes('setWorkshopAutoUpdate') && js.includes('runWorkshopUpdateInstalled'), 'Missing Workshop Auto-Translate, Auto-Update & Auto-Download UI components');
+assert(cjs.includes('ws-fetch-extra') && cjs.includes('ws-download-nexus') && cjs.includes('installed-updates') && cjs.includes('_wsLiveInstalled') && cjs.includes('_wsInstallExtraFromPath') && cjs.includes('_wsEverlightCfg'), 'Missing GameBanana/Nexus + Auto-Update + Extra Mods logic in main process');
+assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') && js.includes('setWorkshopAutoDownload') && js.includes('setWorkshopAutoUpdate') && js.includes('setWorkshopAutoEnable') && js.includes('runWorkshopUpdateInstalled'), 'Missing Workshop Auto-Translate, Auto-Update, Auto-Enable & Auto-Download UI components');
+assert(js.includes('toggleWorkshopMod') && js.includes('uninstallWorkshopMod') && js.includes('ModPrioSelect') && js.includes('sameCharConflicts') && js.includes('ExtraModsSection'), 'Missing Workshop Toggle/Uninstall, Priority, Conflict Banner & Extra Mods UI');
 assert(js.includes('setSourceFilter') && js.includes('"GameBanana"') && js.includes('"Nexus Mods"') && js.includes('saveNexusKey'), 'Missing Multi-Source GameBanana + Nexus Mods UI');
 assert(!js.includes('mod.nameEn, workshopTitle(mod, lang),'), 'Unfixed ReferenceError `lang` inside matchesWorkshopMod');
 assert(js.includes('Talya1412/silverpalace-mfg6x'), 'Missing Talya1412 repo button in AboutPage');
