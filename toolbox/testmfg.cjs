@@ -29,6 +29,8 @@ for (const wsChan of ['silver:workshop-translate', 'silver:workshop-installed', 
   assert(cjs.includes(`"${wsChan}"`), `Missing main workshop IPC channel: ${wsChan}`);
 }
 assert(cjs.includes('ws-fetch-extra') && cjs.includes('ws-download-nexus') && cjs.includes('installed-updates') && cjs.includes('_wsLiveInstalled') && cjs.includes('_wsInstallExtraFromPath') && cjs.includes('_wsEverlightCfg'), 'Missing GameBanana/Nexus + Auto-Update + Extra Mods logic in main process');
+assert(cjs.includes('_spLocalRoot=l.join(h,"Mods","SpLocalContent")') && cjs.includes('_spEnsurePlugin') && cjs.includes('_spCloseIdleLauncher') && cjs.includes('autoEnableErr'), 'Missing SpLocalContent + Idle Launcher auto-close + autoEnableErr in main process');
+assert(js.includes('v.autoEnableErr'), 'Missing autoEnableErr warning toast in renderer');
 assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') && js.includes('setWorkshopAutoDownload') && js.includes('setWorkshopAutoUpdate') && js.includes('setWorkshopAutoEnable') && js.includes('runWorkshopUpdateInstalled'), 'Missing Workshop Auto-Translate, Auto-Update, Auto-Enable & Auto-Download UI components');
 assert(js.includes('toggleWorkshopMod') && js.includes('uninstallWorkshopMod') && js.includes('ModPrioSelect') && js.includes('sameCharConflicts') && js.includes('ExtraModsSection'), 'Missing Workshop Toggle/Uninstall, Priority, Conflict Banner & Extra Mods UI');
 assert(js.includes('setSourceFilter') && js.includes('"GameBanana"') && js.includes('"Nexus Mods"') && js.includes('saveNexusKey'), 'Missing Multi-Source GameBanana + Nexus Mods UI');

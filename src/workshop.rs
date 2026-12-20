@@ -462,6 +462,81 @@ fn archive_ext(file_name: &str) -> Option<&'static str> {
     }
 }
 
+fn expand_variant_hints(raw: &str) -> (HashSet<String>, Vec<&'static str>) {
+    let mut toks = tokenize_ascii(raw);
+    let low = raw.to_ascii_lowercase();
+    let mut avoid: Vec<&'static str> = Vec::new();
+
+    let wants_no_toggle = low.contains("no toggle")
+        || low.contains("notoggle")
+        || raw.contains("无切换")
+        || low.contains("không chuyển đổi");
+    let wants_full_toggle = !wants_no_toggle
+        && (low.contains("full")
+            || low.contains("toggle")
+            || raw.contains("完整")
+            || raw.contains("切换")
+            || low.contains("đầy đủ")
+            || low.contains("chuyển đổi"));
+    if wants_full_toggle {
+        for k in ["full", "toggle"] {
+            toks.insert(k.to_string());
+        }
+        avoid.push("no toggle");
+        avoid.push("notoggle");
+    } else if wants_no_toggle {
+        toks.insert("notoggle".to_string());
+        toks.insert("simple".to_string());
+    }
+
+    let wants_thicc = low.contains("thicc")
+        || low.contains("curvy")
+        || low.contains("busty")
+        || raw.contains("丰满")
+        || low.contains("đầy đặn");
+    let wants_standard = !wants_thicc
+        && (low.contains("standard")
+            || low.contains("normal")
+            || raw.contains("标准")
+            || low.contains("chuẩn"));
+    if wants_thicc {
+        for k in ["thicc", "curvy", "busty"] {
+            toks.insert(k.to_string());
+        }
+    } else if wants_standard {
+        for k in ["standard", "normal"] {
+            toks.insert(k.to_string());
+        }
+        avoid.push("thicc");
+        avoid.push("curvy");
+    }
+
+    if raw.contains("已装框架") || low.contains("no splocal") {
+        avoid.push("firstmod");
+        avoid.push("withsplocalcontent");
+    }
+    if raw.contains("低配") || low.contains("200k") || low.contains("low") {
+        for k in ["low", "200k", "lite"] {
+            toks.insert(k.to_string());
+        }
+    }
+    if raw.contains("高品质") || low.contains("400k") {
+        for k in ["high", "400k"] {
+            toks.insert(k.to_string());
+        }
+    }
+    if raw.contains("120万") || low.contains("1.2m") {
+        for k in ["120", "1200k", "full", "ultra"] {
+            toks.insert(k.to_string());
+        }
+    }
+    if raw.contains("无裙") || low.contains("no skirt") || low.contains("không váy") {
+        toks.insert("noskirt".to_string());
+        toks.insert("skirtless".to_string());
+    }
+    (toks, avoid)
+}
+
 fn pick_best_gb_file<'a>(
     files: &'a [GbFile],
     expected_size: u64,
@@ -481,13 +556,14 @@ fn pick_best_gb_file<'a>(
         return Some(candidates[0]);
     }
 
-    let hint_tokens = tokenize_ascii(&format!("{} {}", title, variant));
+    let combined_hint = format!("{} {}", title, variant);
+    let (hint_tokens, avoid_phrases) = expand_variant_hints(&combined_hint);
     let mut best = candidates[0];
     let mut best_score: i64 = i64::MIN;
 
     for (idx, f) in candidates.iter().enumerate() {
         let mut score: i64 = 0;
-        // Prefer closest file size match to Modulus metadata
+        // Prefer closest file size match to Modulus metadata (plus smooth ratio proximity when repacked)
         if expected_size > 0 && f.size > 0 {
             let diff = f.size.abs_diff(expected_size) as f64;
             let ratio = diff / (expected_size.max(1) as f64);
@@ -498,11 +574,21 @@ fn pick_best_gb_file<'a>(
             } else if ratio <= 0.35 {
                 score += 30;
             }
+            let min_s = f.size.min(expected_size) as f64;
+            let max_s = f.size.max(expected_size).max(1) as f64;
+            score += ((min_s / max_s) * 25.0).round() as i64;
         }
         // Token overlap with filename + description
-        let f_toks = tokenize_ascii(&format!("{} {}", f.file, f.desc));
+        let meta_low = format!("{} {}", f.file, f.desc).to_ascii_lowercase();
+        let f_toks = tokenize_ascii(&meta_low);
         let overlap = hint_tokens.intersection(&f_toks).count() as i64;
-        score += overlap * 15;
+        score += overlap * 18;
+        // Explicit avoidance penalties (e.g. avoid "no toggle" when full/toggle requested, avoid "thicc" for standard)
+        for bad in &avoid_phrases {
+            if meta_low.contains(bad) {
+                score -= 60;
+            }
+        }
         // Slight tie-breaker toward first (primary) file
         if idx == 0 {
             score += 2;
@@ -1157,5 +1243,65 @@ mod tests {
         ];
         let picked = pick_best_gb_file(&files, 12_299_852, "Cinderella Gothic", "Thicc Body").unwrap();
         assert_eq!(picked.file, "gothic_thicc.zip");
+    }
+
+    #[test]
+    fn picks_full_toggle_and_standard_and_non_firstmod_variants() {
+        let munin_files = vec![
+            GbFile {
+                file: "munin_black_nohat.zip".into(),
+                size: 12_270_015,
+                url: "https://gamebanana.com/dl/1942941".into(),
+                desc: "no toggle".into(),
+                archived: false,
+            },
+            GbFile {
+                file: "muninv8_full.7z".into(),
+                size: 24_971_601,
+                url: "https://gamebanana.com/dl/1944904".into(),
+                desc: String::new(),
+                archived: false,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(
+                &munin_files,
+                87_921_195,
+                "Munin - Tóc ngắn không mũ - Phiên bản chuyển đổi đầy đủ",
+                "完整切换版"
+            )
+            .unwrap()
+            .file,
+            "muninv8_full.7z"
+        );
+        assert_eq!(
+            pick_best_gb_file(&munin_files, 13_297_587, "Munin - Không mũ", "")
+                .unwrap()
+                .file,
+            "munin_black_nohat.zip"
+        );
+
+        let aaa_files = vec![
+            GbFile {
+                file: "morelikeaaa_v1_0.zip".into(),
+                size: 44_337,
+                url: "https://gamebanana.com/dl/1944685".into(),
+                desc: "Unzip in SilverPalace\\Mods\\SpLocalContent\\Content\\Paks\\WindowsClient".into(),
+                archived: false,
+            },
+            GbFile {
+                file: "morelikeaaa_firstmod_withsplocalcontent_v1_0.zip".into(),
+                size: 44_717,
+                url: "https://gamebanana.com/dl/1944686".into(),
+                desc: "Unzip in SilverPalace".into(),
+                archived: false,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(&aaa_files, 4_467_773, "MoreLikeAAA", "已装框架版")
+                .unwrap()
+                .file,
+            "morelikeaaa_v1_0.zip"
+        );
     }
 }
