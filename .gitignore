@@ -1,0 +1,15 @@
+# Build artifacts & local archives
+*.asar
+*.zip
+*.7z
+*.addon64
+*.addon
+*.dll
+*.exe
+*.bin
+*.orig
+*.log
+__pycache__/
+node_modules/
+.DS_Store
+Thumbs.db

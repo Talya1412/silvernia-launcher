@@ -1,0 +1,176 @@
+﻿const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+const os = require('os');
+const assert = require('assert');
+const ac = require('acorn');
+
+const preload = fs.readFileSync('localized-preload.cjs', 'utf8');
+const cjs = fs.readFileSync('localized-index.cjs', 'utf8');
+const js = fs.readFileSync('localized-index-DVYq6viX.js', 'utf8');
+
+ac.parse(preload, { ecmaVersion: 'latest', sourceType: 'script' });
+ac.parse(cjs, { ecmaVersion: 'latest', sourceType: 'script' });
+ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
+console.log('AST parse OK (preload + main + renderer)');
+
+// Verify preload & IPC bindings
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing']) {
+  assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
+  assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
+}
+
+// 1. Test ReShade.ini mp() & yp() round-trip
+const ltStart = cjs.indexOf('Lt={frameGen:');
+const ltEnd = cjs.indexOf(',sd=p.z.enum', ltStart);
+const ltExpr = cjs.slice(ltStart, ltEnd);
+
+const feStart = cjs.indexOf('const or=/^');
+const ypEnd = cjs.indexOf('async function ai(', feStart);
+const iniSlice = cjs.slice(feStart, ypEnd);
+
+const fn = new Function('const ' + ltExpr + ';\n' + iniSlice + '\nreturn { Lt, mp, yp, Fe, _e, yd, _s };');
+const { Lt, mp, yp, Fe, _e, yd, _s } = fn();
+
+const sampleIni = [
+  '[GENERAL]',
+  'PresetPath=.\\reshade-shaders\\Realistic.ini',
+  '[RenoDX.DLSS5]',
+  'NeuralUplift=1',
+  'NRFrameGen=0',
+  'NRPasses=2',
+  '[RenoDX.MFGUnlock]',
+  'Enabled=1',
+  'ForceMultiplier=6',
+  'MaxCount=6',
+  'DynamicMaxMultiplier=6',
+  'DynamicMFG=1',
+  'BlackwellFrameworkKernels=1',
+  'TemporalFix=1',
+  ''
+].join('\r\n');
+
+const parsed = mp(sampleIni);
+assert.strictEqual(parsed.nr, true);
+assert.strictEqual(parsed.frameGen, false);
+assert.strictEqual(parsed.mfgUnlock, true);
+assert.strictEqual(parsed.mfgMultiplier, 6);
+assert.strictEqual(parsed.mfgDynamic, true);
+
+const out4x = yp(sampleIni, { ...parsed, mfgMultiplier: 4, mfgDynamic: false }, 'en', undefined, _s('rtx2040'));
+assert.strictEqual(Fe(out4x, 'RenoDX.MFGUnlock', 'Enabled'), '1');
+assert.strictEqual(Fe(out4x, 'RenoDX.MFGUnlock', 'ForceMultiplier'), '4');
+assert.strictEqual(Fe(out4x, 'RenoDX.MFGUnlock', 'DynamicMFG'), '0');
+assert(Fe(out4x, 'GENERAL', 'PresetPath').includes('Realistic.ini'));
+
+const outOff = yp(out4x, { ...mp(out4x), mfgUnlock: false }, 'en', undefined, _s('rtx2040'));
+assert.strictEqual(Fe(outOff, 'RenoDX.MFGUnlock', 'Enabled'), '0');
+assert.strictEqual(mp(outOff).mfgUnlock, false);
+console.log('ReShade.ini round-trip tests passed!');
+
+// 2. End-to-end execution test of _mfgStatus, installMfg6x, setRayTracing, uninstallMfg6x
+const mStart = cjs.indexOf('async _mfgSha256(e){');
+const mEnd = cjs.indexOf('async setFreeCamDither(e){', mStart);
+assert(mStart > 0 && mEnd > mStart, 'Could not locate injected MFG methods');
+const methodsSrc = cjs.slice(mStart, mEnd);
+
+class MockR extends Error { constructor(code, zh, en) { super(en || zh); this.code = code; } }
+const A = async p => { try { await fsp.access(p); return true; } catch { return false; } };
+const Oe = p => fsp.readFile(p, 'utf8');
+const pe = (p, s) => fsp.writeFile(p, s, 'utf8');
+const ht = async () => false;
+const qa = {};
+const O = (zh, en) => ({ zh, en });
+
+const CoreCls = new Function(
+  'f', 'l', 'se', 'A', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O',
+  `return class MockCore {
+    constructor(game, resourcesDir) {
+      this.game = game;
+      this.logs = [];
+      this.deps = { resourcesDir, processes: null, log: m => this.logs.push(m) };
+    }
+    requireGame() { return this.game; }
+    async status() { return this._mfgStatus(this.game.root, this.game.layout.binDir); }
+    ${methodsSrc}
+  };`
+)(fsp, path, crypto, A, Oe, pe, _e, yd, ht, qa, MockR, O);
+
+(async () => {
+  const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.4/resources/silver');
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'sp-mfg6x-test-'));
+  try {
+    const binDir = path.join(tmp, 'SilverPalace', 'Binaries', 'Win64');
+    const slDir = path.join(tmp, 'Engine', 'Plugins', 'SilverPalace', 'StreamlineCore', 'Binaries', 'ThirdParty', 'Win64');
+    const cfgDir = path.join(tmp, 'SilverPalace', 'Saved', 'Config', 'WindowsClient');
+    const cacheDir = path.join(tmp, 'SilverPalace', 'Saved', 'LocalCache');
+    await Promise.all([
+      fsp.mkdir(binDir, { recursive: true }),
+      fsp.mkdir(slDir, { recursive: true }),
+      fsp.mkdir(cfgDir, { recursive: true }),
+      fsp.mkdir(cacheDir, { recursive: true }),
+    ]);
+
+    // Seed stock files
+    await fsp.writeFile(path.join(binDir, 'nvngx_dlssnr.dll'), 'mock-nr');
+    await fsp.writeFile(path.join(binDir, 'dlss5-nr.addon64'), 'old-unpatched-addon');
+    await fsp.writeFile(path.join(binDir, 'ReShade.ini'), '[GENERAL]\r\nShowFPS=1\r\n[RenoDX.DLSS5]\r\nNRPasses=1\r\n');
+    await fsp.writeFile(path.join(binDir, 'sp-dlss5-install.json'), JSON.stringify({
+      schemaVersion: 3,
+      files: [
+        { scope: 'game', name: 'dlss5-nr.addon64', sha256: '0000' },
+        { scope: 'streamline', name: 'sl.dlss_g.dll', sha256: '0000' },
+      ]
+    }, null, 2));
+    await fsp.writeFile(path.join(cfgDir, 'GameUserSettings.ini'), '[ScalabilityGroups]\r\nsg.RayTracingQuality=3\r\n[RayTracing]\r\nr.RayTracing.EnableinGame=True\r\n');
+    await fsp.writeFile(path.join(cacheDir, 'GraphicsQuality.json'), '{"RayTracingEnabled":true}');
+
+    const core = new CoreCls({ root: tmp, layout: { binDir } }, resourcesSilver);
+
+    // Before install
+    const s0 = await core.status();
+    assert.strictEqual(s0.mfgAddon, false);
+    assert.strictEqual(s0.mfgPatched, false);
+    assert.strictEqual(s0.mfgBundled, true);
+    assert.strictEqual(s0.rayTracing, true);
+
+    // Install MFG 6x + VRAM bypass
+    const s1 = await core.installMfg6x();
+    assert.strictEqual(s1.mfgAddon, true);
+    assert.strictEqual(s1.mfgPatched, true);
+    assert.strictEqual(s1.mfgHasBackup, true);
+    assert(await A(path.join(binDir, 'MFGAdaUnlock.ini')));
+    assert(await A(path.join(slDir, 'sl.dlss_g.dll')));
+
+    // Verify ReShade.ini preserved [GENERAL] & updated [RenoDX.MFGUnlock] + [RenoDX.DLSS5]
+    const mergedIni = await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8');
+    assert.strictEqual(Fe(mergedIni, 'GENERAL', 'ShowFPS'), '1');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.DLSS5', 'NRPasses'), '2');
+    assert.strictEqual(Fe(mergedIni, 'RenoDX.MFGUnlock', 'ForceMultiplier'), '6');
+
+    // Verify sp-dlss5-install.json synced
+    const meta = JSON.parse(await fsp.readFile(path.join(binDir, 'sp-dlss5-install.json'), 'utf8'));
+    assert.strictEqual(meta.files[0].sha256, 'dfb4f167e9fb7e56a3fa9a9637e2469c1fc7fdb08fa06484f8857c7fde06360b');
+    assert.strictEqual(meta.files[1].sha256, '3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f');
+
+    // Toggle Ray Tracing OFF and back ON
+    const s2 = await core.setRayTracing(false);
+    assert.strictEqual(s2.rayTracing, false);
+    assert.strictEqual(JSON.parse(await fsp.readFile(path.join(cacheDir, 'GraphicsQuality.json'), 'utf8')).RayTracingEnabled, false);
+    const s3 = await core.setRayTracing(true);
+    assert.strictEqual(s3.rayTracing, true);
+
+    // Uninstall & verify full restore
+    const s4 = await core.uninstallMfg6x();
+    assert.strictEqual(s4.mfgAddon, false);
+    assert.strictEqual(s4.mfgPatched, false);
+    assert.strictEqual(await fsp.readFile(path.join(binDir, 'dlss5-nr.addon64'), 'utf8'), 'old-unpatched-addon');
+    assert.strictEqual(await A(path.join(binDir, 'MFGAdaUnlock.ini')), false);
+    assert.strictEqual(Fe(await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8'), 'RenoDX.DLSS5', 'NRPasses'), '1');
+
+    console.log('End-to-end in-app MFG 6x install / Ray Tracing / uninstall tests PASSED!');
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+})().catch(err => { console.error(err); process.exit(1); });

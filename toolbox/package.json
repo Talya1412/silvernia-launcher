@@ -1,0 +1,14 @@
+{
+  "name": "azur-frame-toolbox",
+  "version": "1.7.4",
+  "description": "蓝色星原画面工具箱 - Azur Promilia graphics toolbox (ReShade DLSS5 / OptiScaler)",
+  "productName": "蓝色星原画面工具箱",
+  "author": "MODULUS Team",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.cjs",
+  "dependencies": {
+    "zod": "^4.4.3"
+  }
+}
