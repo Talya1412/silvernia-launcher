@@ -133,13 +133,19 @@ ipc_extra = (
 )
 cjs = cjs[:i_is] + ipc_extra + cjs[i_ie:]
 
-# 1f-pre. Move modules dir (Ka) to persistent userData/modules so SFX cache updates never lose downloaded GPU packs
+# 1f-pre. Move modules dirs (Ka for Azur + jg() for Silver Palace) to persistent userData/modules so SFX cache updates never lose downloaded GPU/filter packs
 old_ka = 'const Ka=()=>l.join(l.dirname(L.app.getPath("exe")),"modules");'
 new_ka = 'const Ka=()=>l.join(L.app.getPath("userData"),"modules");'
 if old_ka in cjs:
     cjs = cjs.replace(old_ka, new_ka, 1)
 
-# Auto-download missing GPU quality pack inside installLocked() & setFrameSource()
+old_jg = 'function jg(){return{toolboxDir:L.app.isPackaged?l.join(l.dirname(L.app.getPath("exe")),"silver"):Lh(),...L.app.isPackaged?{modulesDir:l.join(l.dirname(L.app.getPath("exe")),"modules","silver")}:{},dataDir:l.join(L.app.getPath("userData"),"silver"),resourcesDir:l.join(L.app.isPackaged?process.resourcesPath:l.resolve(L.app.getAppPath(),"resources"),"silver")}}'
+new_jg = 'function jg(){return{toolboxDir:Lh(),modulesDir:l.join(L.app.getPath("userData"),"modules","silver"),dataDir:l.join(L.app.getPath("userData"),"silver"),resourcesDir:l.join(L.app.isPackaged?process.resourcesPath:l.resolve(L.app.getAppPath(),"resources"),"silver")}}'
+if new_jg not in cjs:
+    assert cjs.count(old_jg) == 1, f"jg anchor count: {cjs.count(old_jg)}"
+    cjs = cjs.replace(old_jg, new_jg, 1)
+
+# Auto-download missing GPU quality pack inside installLocked(), setFrameSource(), and selectGpuPack()
 old_il = 'async installLocked(){await this.activeTier();'
 new_il = 'async installLocked(){await this._ensureQualityPack();'
 if old_il in cjs:
@@ -150,6 +156,27 @@ new_sfs = 'if(ei(e)&&await this.dlss5.status(s)!=="installed"){await this._ensur
 if old_sfs in cjs:
     cjs = cjs.replace(old_sfs, new_sfs, 1)
 
+sgp_start = 'async selectGpuPack(e){'
+sgp_end = 'async launch(){'
+i_sgps = cjs.index(sgp_start)
+i_sgpe = cjs.index(sgp_end, i_sgps)
+new_sgp = (
+    'async selectGpuPack(e){'
+    'const t=this.game;'
+    'if(t&&await ht(this.deps.processes).catch(()=>!0))throw new R("game-running","游戏正在运行，请退出后再切换显卡画质包。","Hãy đóng game Silver Palace trước khi đổi gói đồ họa GPU.");'
+    'if(!(await this.tiers()).includes(e)){this.deps.log(O(`未检测到所选显卡画质包，正在自动下载（${Pn(e)}）…`,`Chưa có gói đồ họa đã chọn, đang tự động tải (${Pn(e)})…`));await this.downloadModule(Pn(e))}'
+    'if(!(await this.tiers()).includes(e))throw new R("missing-payload","还没有这个显卡的画质包，请先在「软件更新」页下载。","Chưa có gói đồ họa cho GPU này. Hãy kiểm tra kết nối mạng hoặc vào mục Cập nhật để tải.",{needs:Pn(e)});'
+    'const s=this.deps.config.value.gpuPack,k=!!t&&s===e&&!!(await this._mfgStatus(t.root,t.layout.binDir).catch(()=>({}))).mfgPatched;'
+    'if(await this.deps.config.setGpuPack(e),t&&!k)try{await De(t.layout.binDir,async()=>{await this.dlss5.status(t.layout.binDir)==="installed"&&await this.installLocked()},this.deps.processes)}catch(i){throw await this.deps.config.setGpuPack(s),i}'
+    'return this.deps.log(O(`显卡画质包：${zc(e).zh}`,("Gói đồ họa "+String(zc(e).en)+""))),this.status()}'
+)
+cjs = cjs[:i_sgps] + new_sgp + cjs[i_sgpe:]
+
+old_az_sgp = 'async selectGpuPack(e){if(!(await this.deps.modules.tiers()).includes(e))throw new v("missing-payload","还没有这个显卡的画质包，请先在「软件更新」页下载。","The quality pack for that card is not here yet. Download it on the Updates page first.",{needs:Nr(e)});'
+new_az_sgp = 'async selectGpuPack(e){if(!(await this.deps.modules.tiers()).includes(e)){await this.downloadModule(Nr(e))}if(!(await this.deps.modules.tiers()).includes(e))throw new v("missing-payload","还没有这个显卡的画质包，请先在「软件更新」页下载。","Chưa có gói đồ họa cho GPU này. Hãy kiểm tra kết nối mạng hoặc vào mục Cập nhật để tải.",{needs:Nr(e)});'
+if old_az_sgp in cjs:
+    cjs = cjs.replace(old_az_sgp, new_az_sgp, 1)
+
 # Localize fallback quality-pack error messages
 cjs = cjs.replace(
     '"No quality pack yet. Download the one for this card on the Updates page first."',
@@ -158,6 +185,10 @@ cjs = cjs.replace(
 cjs = cjs.replace(
     '"ReShade DLSS5 needs the quality pack for this card. Download it on the Updates page first."',
     '"ReShade DLSS5 cần gói đồ họa cho GPU này. Hãy kiểm tra kết nối mạng hoặc vào mục Cập nhật để tải."'
+)
+cjs = cjs.replace(
+    '"The quality pack for that card is not here yet. Download it on the Updates page first."',
+    '"Chưa có gói đồ họa cho GPU này. Hãy kiểm tra kết nối mạng hoặc vào mục Cập nhật để tải."'
 )
 
 # 1f. Extend status() defaults & return object
@@ -755,6 +786,12 @@ cred_extra  = '    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "butt
 if 'window.silver.openLink("mfg6x")' not in js:
     assert cred_anchor in js, "Home credits anchor not found"
     js = js.replace(cred_anchor, cred_anchor + nl + cred_extra, 1)
+
+# Show live loading toast when clicking a GPU quality pack card (may auto-download ~30 MB)
+old_pick = '  const pickTier = async (tier) => {\n    await run(t2("正在切换显卡画质包…", "Đang đổi gói GPU…"), () => window.silver.selectGpuPack(tier), { quiet: true });\n  };'
+new_pick = '  const pickTier = async (tier) => {\n    const toastId = useStore.getState().showToast("loading", t2("正在下载并切换显卡画质包…", "Đang tải / áp dụng gói đồ họa GPU…"));\n    const res = await run(t2("正在切换显卡画质包…", "Đang tải / đổi gói đồ họa GPU…"), () => window.silver.selectGpuPack(tier));\n    if (res) {\n      useStore.getState().showToast("ok", t2("已切换显卡画质包。", "Đã chọn gói đồ họa GPU."), 2200);\n    } else {\n      useStore.getState().clearToast(toastId);\n    }\n  };'
+if old_pick.replace("\n", nl) in js:
+    js = js.replace(old_pick.replace("\n", nl), new_pick.replace("\n", nl), 1)
 
 js_path.write_text(js, "utf8")
 print("Patched localized-index-DVYq6viX.js (AboutPage repo + Viet Hoa + Rust FastLaunch + MFG 6x UI)")

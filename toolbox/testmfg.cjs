@@ -78,6 +78,8 @@ const mStart = cjs.indexOf('async _ensureQualityPack(){');
 const mEnd = cjs.indexOf('async setFreeCamDither(e){', mStart);
 assert(mStart > 0 && mEnd > mStart, 'Could not locate injected MFG methods');
 assert(cjs.includes('const Ka=()=>l.join(L.app.getPath("userData"),"modules");'), 'Missing persistent userData/modules Ka patch');
+assert(cjs.includes('function jg(){return{toolboxDir:Lh(),modulesDir:l.join(L.app.getPath("userData"),"modules","silver"),'), 'Missing persistent userData/modules/silver jg() patch');
+assert(!cjs.includes('The quality pack for that card is not here yet.'), 'Leftover unpatched selectGpuPack error');
 assert(cjs.includes('async installLocked(){await this._ensureQualityPack();'), 'Missing auto-download hook in installLocked');
 const methodsSrc = cjs.slice(mStart, mEnd);
 
