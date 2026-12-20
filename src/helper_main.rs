@@ -150,6 +150,20 @@ fn run_cmd(args: &[String]) -> Result<String, String> {
                 &out_dir,
             )
         }
+        "ws-fetch-extra" => {
+            let cache = PathBuf::from(arg_val(args, "--cache").ok_or("Missing --cache")?);
+            workshop::fetch_extra_catalogs(&cache)
+        }
+        "ws-download-nexus" => {
+            let mod_id: u64 = arg_val(args, "--mod-id")
+                .and_then(|s| s.parse().ok())
+                .ok_or("Missing --mod-id")?;
+            let api_key = arg_val(args, "--api-key").unwrap_or_default();
+            let title = arg_val(args, "--title").unwrap_or_else(|| format!("NexusMod_{}", mod_id));
+            let image = arg_val(args, "--image-url");
+            let out_dir = PathBuf::from(arg_val(args, "--out-dir").ok_or("Missing --out-dir")?);
+            workshop::download_nexus_mod(mod_id, &api_key, &title, image.as_deref(), &out_dir)
+        }
         "patch-nr" => {
             let p = args.get(2).ok_or("Missing path")?;
             patchers::patch_dlss5_nr(Path::new(p))
