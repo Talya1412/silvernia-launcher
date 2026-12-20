@@ -74,9 +74,11 @@ assert.strictEqual(mp(outOff).mfgUnlock, false);
 console.log('ReShade.ini round-trip tests passed!');
 
 // 2. End-to-end execution test of _mfgStatus, installMfg6x, setRayTracing, uninstallMfg6x
-const mStart = cjs.indexOf('async _mfgSha256(e){');
+const mStart = cjs.indexOf('async _ensureQualityPack(){');
 const mEnd = cjs.indexOf('async setFreeCamDither(e){', mStart);
 assert(mStart > 0 && mEnd > mStart, 'Could not locate injected MFG methods');
+assert(cjs.includes('const Ka=()=>l.join(L.app.getPath("userData"),"modules");'), 'Missing persistent userData/modules Ka patch');
+assert(cjs.includes('async installLocked(){await this._ensureQualityPack();'), 'Missing auto-download hook in installLocked');
 const methodsSrc = cjs.slice(mStart, mEnd);
 
 class MockR extends Error { constructor(code, zh, en) { super(en || zh); this.code = code; } }
@@ -88,18 +90,19 @@ const qa = {};
 const O = (zh, en) => ({ zh, en });
 
 const CoreCls = new Function(
-  'f', 'l', 'se', 'A', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O',
+  'f', 'l', 'se', 'A', 'Oe', 'pe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
   `return class MockCore {
     constructor(game, resourcesDir) {
       this.game = game;
       this.logs = [];
+      this.dlss5 = { status: async () => "installed" };
       this.deps = { resourcesDir, processes: null, log: m => this.logs.push(m) };
     }
     requireGame() { return this.game; }
     async status() { return this._mfgStatus(this.game.root, this.game.layout.binDir); }
     ${methodsSrc}
   };`
-)(fsp, path, crypto, A, Oe, pe, _e, yd, ht, qa, MockR, O);
+)(fsp, path, crypto, A, Oe, pe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
 
 (async () => {
   const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.4/resources/silver');
