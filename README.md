@@ -1,15 +1,18 @@
-# Silver Palace Toolbox v1.7.4 — Single-EXE Launcher (MFG 6× · DLSS 5 VRAM Bypass · Rust FastLaunch)
+# Silver Palace Toolbox v1.7.5 — Single-EXE Launcher (MFG 6× · DLSS 5 VRAM Bypass · Rust FastLaunch)
 
-[![Version](https://img.shields.io/badge/Toolbox-v1.7.4-D8B36A?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest)
+[![Version](https://img.shields.io/badge/Toolbox-v1.7.5-D8B36A?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest)
 [![Rust](https://img.shields.io/badge/Core%20%26%20SFX-100%25%20Rust-DEA584?style=flat-square&logo=rust)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![Streamline](https://img.shields.io/badge/Streamline-2.14.16-informational?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![DLSS](https://img.shields.io/badge/DLSS%20%2F%20DLSS--G-310.9.16-informational?style=flat-square)](https://github.com/Talya1412/silverpalace-mfg6x)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-Single-file portable **Silver Palace Toolbox v1.7.4** (`SilverPalaceToolbox-1.7.4.exe`) keeping the **original Silver Palace Toolbox UI** while replacing script tooling with a **native Rust core** (`sp-helper.exe` + zstd SFX launcher `sp-sfx-stub.exe`) and bundling:
+Single-file portable **Silver Palace Toolbox v1.7.5** (`SilverPalaceToolbox-1.7.5.exe`) keeping the **original Silver Palace Toolbox UI** while replacing script tooling with a **native Rust core** (`sp-helper.exe` + zstd SFX launcher `sp-sfx-stub.exe`) and bundling:
 
 - **MFG 6× + DLSS 5 Neural Rendering VRAM Bypass** — 1-click install, backup & restore for Streamline `2.14.16`, DLSS / DLSS-G `310.9.16`, and both VRAM-patched add-ons (`dlss5-nr.addon64` + `renodx-mfgunlock.addon64`)
+- **Built-in Low-Latency Mode** — Reflex On+Boost, VRR Headroom, DXGI Waitable `MaxFrameLatency=1`, Minimal NR VRAM Buffering, Fast Half-Res Optical Flow, and UE5 low-latency CVars without lowering graphics quality or ReShade filters
+- **Multi-Source Mod Workshop (`Modulus` + `GameBanana` + `Nexus Mods`)** — source filter tabs, deduplication, persistent Vietnamese auto-translation, 1-click install / toggle / uninstall, Auto-Enable after download, and **full Auto-Update** for installed mods across all 3 sources
+- **Enhanced Mod Loader & Extra Mods Manager** — per-mod `_P` load-order priority (synchronized `.pak`/`.ucas`/`.utoc` rename), same-character skin conflict warnings, plus safe **ASI Plugin / Lua Script / UE5 INI / ReShade Preset** management with automatic original-file backup & restore
 - **Native Rust Win32 FastLaunch** — auto-clicks Start on the official Launcher via UIAutomation, detects & recovers from Detours startup deadlocks, raises CPU priority to `AboveNormal`, minimizes the Launcher, and auto-clicks `CLICK TO START` straight into 3D
 - **In-Game Ray Tracing Toggle** — updates `GameUserSettings.ini` and `GraphicsQuality.json` in one click
 - **Vietnamese Game Translation Integration** ([silverpalacetools.com/vi/viet-hoa](https://silverpalacetools.com/vi/viet-hoa)) — live manifest update checks, 1-click Enable/Disable `ViMod`, and direct launch/download of `SilverPalaceTools`
@@ -21,7 +24,7 @@ Single-file portable **Silver Palace Toolbox v1.7.4** (`SilverPalaceToolbox-1.7.
 ## Quick Start (Single `.exe`)
 
 1. **Close Silver Palace** completely.
-2. Download **`SilverPalaceToolbox-1.7.4.exe`** from [**GitHub Releases**](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest) and double-click it anywhere (no manual unzipping!).
+2. Download **`SilverPalaceToolbox-1.7.5.exe`** from [**GitHub Releases**](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest) and double-click it anywhere (no manual unzipping!).
    - First launch unpacks to `%LOCALAPPDATA%\SilverPalaceToolbox-Cache\` via multi-threaded zstd in ~1.5 seconds.
    - Every subsequent launch starts in **< 3 ms** directly from cache.
 3. Select your Silver Palace folder on the Home tab (**Auto-detect** or **Browse**).
@@ -42,7 +45,7 @@ Single-file portable **Silver Palace Toolbox v1.7.4** (`SilverPalaceToolbox-1.7.
 | **Native Rust Helper (`src/helper_main.rs`)** | `2.7 MB` zero-dependency Win32 binary (`resources\silver\bin\sp-helper.exe`) powering FastLaunch (COM `IUIAutomation` + GDI + `SendInput` + Detours deadlock recovery), binary patchers (`src/patchers.rs`), and `silverpalacetools.com` manifest/download verification (`src/viet_hoa.rs`) — zero PowerShell or Python needed at runtime. |
 | **`dlss5-nr.addon64` VRAM Guard Bypass** | 4-byte patch at `RVA 0xeed65` (`margin_mb = 0`, `budget_guard = off`) eliminating `event=pass_held` lockouts on 8 GB GPUs so `NRPasses 1 / 2 / 3` switch freely. |
 | **`renodx-mfgunlock.addon64` `sl::Result 39` Fix** | Pure RIP-relative (ASLR-safe, `GUARD_CF=False`) shims in `.text` cave + `.detourd` mapping `sl::Result::eWarnOutOfVRAM (39) → 0 (eOk)` for `slDLSSGSetOptions` & `slDLSSGGetState`, keeping NVIDIA-signed `sl.dlss_g.dll` 100% untouched. |
-| **Toolbox v1.7.4 UI Preserved** | Retains the full Silver Palace Toolbox `v1.7.4` interface, Workshop mod browser, ReShade filters, FreeCam/Anti-Dither, profiles, and About credits (including direct links to `Talya1412/silverpalace-mfg6x` and `silverpalacetools.com/vi/viet-hoa`). |
+| **Toolbox v1.7.5 UI Preserved** | Retains the full Silver Palace Toolbox `v1.7.5` interface (including download queue & improved dialogs), upgraded with Multi-Source Workshop (Modulus + GameBanana + Nexus), Auto-Translate/Auto-Update/Auto-Enable, Load Order `_P`, Conflict Warnings, ASI/Lua/INI Extra Mods, ReShade filters, FreeCam/Anti-Dither, profiles, and About credits. |
 
 ---
 
@@ -71,8 +74,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 #   target\x86_64-pc-windows-gnu\release\sp-helper.exe   (~2.7 MB)
 #   target\x86_64-pc-windows-gnu\release\sp-sfx-stub.exe (~716 KB)
 
-# Package a Toolbox 1.7.4 directory into a single portable .exe
-sp-helper.exe pack-sfx --stub sp-sfx-stub.exe --dir path\to\SilverPalace-Toolbox-1.7.4 --out SilverPalaceToolbox-1.7.4.exe
+# Package a Toolbox 1.7.5 directory into a single portable .exe
+sp-helper.exe pack-sfx --stub sp-sfx-stub.exe --dir path\to\SilverPalace-Toolbox-1.7.5 --out SilverPalaceToolbox-1.7.5.exe
 ```
 
 ---
@@ -81,12 +84,13 @@ sp-helper.exe pack-sfx --stub sp-sfx-stub.exe --dir path\to\SilverPalace-Toolbox
 
 ```text
 silverpalace-mfg6x/
-├── Cargo.toml                 # Rust crate v1.7.4 (sp-helper + sp-sfx-stub)
+├── Cargo.toml                 # Rust crate v1.7.5 (sp-helper + sp-sfx-stub)
 ├── build.rs                   # Embeds assets/icon.ico via windres
 ├── assets/icon.ico            # Silver Palace launcher icon
 ├── src/
 │   ├── helper_main.rs         # Headless Rust CLI helper + multi-threaded zstd SFX packer
 │   ├── sfx_stub.rs            # Native Win32 zstd single-EXE cached bootstrapper
+│   ├── workshop.rs            # Multi-source GameBanana/Nexus fetchers, translator & direct downloader
 │   ├── fast_launch.rs         # Pure Win32/COM UIA/GDI FastLaunch + Detours deadlock recovery
 │   ├── patchers.rs            # Native Rust binary patchers (dlss5-nr.addon64 & renodx-mfgunlock.addon64)
 │   ├── viet_hoa.rs            # silverpalacetools.com/vi/viet-hoa manifest & ViMod manager
@@ -95,7 +99,7 @@ silverpalace-mfg6x/
 ├── patchers/                  # Standalone Python reference patchers (--verify / --restore)
 ├── configs/                   # Reference MFGAdaUnlock.ini & ReShade-MFG6x-snippet.ini
 ├── scripts/                   # Standalone Windows CLI helpers
-├── toolbox/                   # Silver Palace Toolbox 1.7.4 UI patch/pack/test scripts
+├── toolbox/                   # Silver Palace Toolbox 1.7.5 UI patch/pack/test scripts
 └── SHA256SUMS.txt             # SHA-256 manifest for bundled payload binaries
 ```
 

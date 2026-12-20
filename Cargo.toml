@@ -1,8 +1,8 @@
 [package]
 name = "silverpalace-mfg6x"
-version = "1.7.4"
+version = "1.7.5"
 edition = "2021"
-description = "Native Rust helper and single-EXE SFX launcher for Silver Palace Toolbox 1.7.4 (MFG 6x, DLSS 5 NR VRAM Bypass, FastLaunch, Vietnamese localization)"
+description = "Native Rust helper and single-EXE SFX launcher for Silver Palace Toolbox 1.7.5 (MFG 6x, DLSS 5 NR VRAM Bypass, FastLaunch, Multi-Source Workshop, Vietnamese localization)"
 license = "MIT"
 
 [[bin]]

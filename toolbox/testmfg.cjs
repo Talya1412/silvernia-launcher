@@ -8,7 +8,7 @@ const ac = require('acorn');
 
 const preload = fs.readFileSync('localized-preload.cjs', 'utf8');
 const cjs = fs.readFileSync('localized-index.cjs', 'utf8');
-const js = fs.readFileSync('localized-index-DVYq6viX.js', 'utf8');
+const js = fs.readFileSync('localized-index-dbcWqAnE.js', 'utf8');
 
 ac.parse(preload, { ecmaVersion: 'latest', sourceType: 'script' });
 ac.parse(cjs, { ecmaVersion: 'latest', sourceType: 'script' });
@@ -36,16 +36,16 @@ assert(!js.includes('mod.nameEn, workshopTitle(mod, lang),'), 'Unfixed Reference
 assert(js.includes('Talya1412/silverpalace-mfg6x'), 'Missing Talya1412 repo button in AboutPage');
 assert(js.includes('silverpalacetools.com'), 'Missing silverpalacetools.com button in UI');
 
-// 1. Test ReShade.ini mp() & yp() round-trip
-const ltStart = cjs.indexOf('Lt={frameGen:');
-const ltEnd = cjs.indexOf(',sd=p.z.enum', ltStart);
+// 1. Test ReShade.ini Kp() & qp() round-trip (v1.7.5)
+const ltStart = cjs.indexOf('zt={frameGen:');
+const ltEnd = cjs.indexOf(',Nd=u.z.enum', ltStart);
 const ltExpr = cjs.slice(ltStart, ltEnd);
 
-const feStart = cjs.indexOf('const or=/^');
-const ypEnd = cjs.indexOf('async function ai(', feStart);
+const feStart = cjs.indexOf('const Rr=/^');
+const ypEnd = cjs.indexOf('async function pi(', feStart);
 const iniSlice = cjs.slice(feStart, ypEnd);
 
-const fn = new Function('const ' + ltExpr + ';\n' + iniSlice + '\nreturn { Lt, mp, yp, Fe, _e, yd, _s };');
+const fn = new Function('const ' + ltExpr + ';\n' + iniSlice + '\nreturn { Lt: zt, mp: Kp, yp: qp, Fe: je, _e: Be, yd: Xd, _s: qs };');
 const { Lt, mp, yp, Fe, _e, yd, _s } = fn();
 
 const sampleIni = [
@@ -88,8 +88,8 @@ console.log('ReShade.ini round-trip tests passed!');
 const mStart = cjs.indexOf('async _ensureQualityPack(){');
 const mEnd = cjs.indexOf('async setFreeCamDither(e){', mStart);
 assert(mStart > 0 && mEnd > mStart, 'Could not locate injected MFG methods');
-assert(cjs.includes('const Ka=()=>l.join(L.app.getPath("userData"),"modules");'), 'Missing persistent userData/modules Ka patch');
-assert(cjs.includes('function jg(){return{toolboxDir:Lh(),modulesDir:l.join(L.app.getPath("userData"),"modules","silver"),'), 'Missing persistent userData/modules/silver jg() patch');
+assert(cjs.includes('const ai=()=>l.join(L.app.getPath("userData"),"modules");'), 'Missing persistent userData/modules ai patch');
+assert(cjs.includes('function py(){return{toolboxDir:tu(),modulesDir:l.join(L.app.getPath("userData"),"modules","silver"),'), 'Missing persistent userData/modules/silver py() patch');
 assert(!cjs.includes('The quality pack for that card is not here yet.'), 'Leftover unpatched selectGpuPack error');
 assert(cjs.includes('async installLocked(){await this._ensureQualityPack();'), 'Missing auto-download hook in installLocked');
 const methodsSrc = cjs.slice(mStart, mEnd);
@@ -104,7 +104,7 @@ const qa = {};
 const O = (zh, en) => ({ zh, en });
 
 const CoreCls = new Function(
-  'f', 'l', 'se', 'A', 'ne', 'Oe', 'pe', 'Fe', '_e', 'yd', 'ht', 'qa', 'R', 'O', 'Pn',
+  'p', 'l', 'Q', 'F', 'ie', 'Ge', 'we', 'je', 'Be', 'Xd', 'wt', 'oi', 'R', 'U', 'Kn',
   `return class MockCore {
     constructor(game, resourcesDir) {
       this.game = game;
@@ -119,7 +119,7 @@ const CoreCls = new Function(
 )(fsp, path, crypto, A, ne, Oe, pe, Fe, _e, yd, ht, qa, MockR, O, t => t === 'rtx50' ? 'quality-rtx50' : 'quality-rtx2040');
 
 (async () => {
-  const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.4/resources/silver');
+  const resourcesSilver = path.resolve('../../outputs/SilverPalace-VI-1.7.5/resources/silver');
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'sp-mfg6x-test-'));
   try {
     const binDir = path.join(tmp, 'SilverPalace', 'Binaries', 'Win64');
