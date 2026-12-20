@@ -15,11 +15,15 @@ ac.parse(cjs, { ecmaVersion: 'latest', sourceType: 'script' });
 ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
 console.log('AST parse OK (preload + main + renderer)');
 
-// Verify preload & IPC bindings
-for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'fastLaunch']) {
+// Verify preload & IPC bindings + AboutPage repo link
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp']) {
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
+assert(cjs.includes('mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"'), 'Missing Talya1412 repo in openLink allowlist');
+assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
+assert(js.includes('Talya1412/silverpalace-mfg6x'), 'Missing Talya1412 repo button in AboutPage');
+assert(js.includes('silverpalacetools.com'), 'Missing silverpalacetools.com button in UI');
 
 // 1. Test ReShade.ini mp() & yp() round-trip
 const ltStart = cjs.indexOf('Lt={frameGen:');

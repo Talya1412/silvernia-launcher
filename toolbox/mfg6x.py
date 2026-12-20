@@ -1,11 +1,10 @@
 ﻿from pathlib import Path
 import re
 
-# Known SHA-256 hashes of the VRAM-bypass patched add-ons
 PATCHED_MFG_SHA256 = "87a6141ca3d2f95a734f30c585a32a61b66d0e21f380b413a73807f4a96bf060"
 PATCHED_NR_SHA256  = "dfb4f167e9fb7e56a3fa9a9637e2469c1fc7fdb08fa06484f8857c7fde06360b"
 
-# === 0. Patch out/preload/index.cjs -> localized-preload.cjs ===
+# === 0. Patch out/preload/index.cjs -> localized-preload.cjs (always from clean source) ===
 preload_src = Path("out/preload/index.cjs")
 preload_dst = Path("localized-preload.cjs")
 pre = preload_src.read_text("utf8")
@@ -17,13 +16,14 @@ new_pre_t = (
     'uninstallMfg6x:"sp:toolbox:uninstall-mfg6x",'
     'setRayTracing:"sp:toolbox:set-ray-tracing",'
     'fastLaunch:"sp:toolbox:fast-launch",'
+    'viManifest:"sp:toolbox:vi-manifest",'
+    'viEnable:"sp:toolbox:vi-enable",'
+    'viDisable:"sp:toolbox:vi-disable",'
+    'viSetup:"sp:toolbox:vi-setup",'
+    'viOpenApp:"sp:toolbox:vi-open-app",'
 )
-if 'fastLaunch:' not in pre:
-    if 'installMfg6x:' in pre:
-        pre = pre.replace('setRayTracing:"sp:toolbox:set-ray-tracing",', 'setRayTracing:"sp:toolbox:set-ray-tracing",fastLaunch:"sp:toolbox:fast-launch",', 1)
-    else:
-        assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
-        pre = pre.replace(old_pre_t, new_pre_t, 1)
+assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
+pre = pre.replace(old_pre_t, new_pre_t, 1)
 
 old_pre_w = 'setFreeCamDither:e=>s(t.setFreeCamDither,e),'
 new_pre_w = (
@@ -32,22 +32,23 @@ new_pre_w = (
     'uninstallMfg6x:()=>s(t.uninstallMfg6x),'
     'setRayTracing:e=>s(t.setRayTracing,e),'
     'fastLaunch:()=>s(t.fastLaunch),'
+    'viManifest:()=>s(t.viManifest),'
+    'viEnable:()=>s(t.viEnable),'
+    'viDisable:()=>s(t.viDisable),'
+    'viSetup:()=>s(t.viSetup),'
+    'viOpenApp:()=>s(t.viOpenApp),'
 )
-if 'fastLaunch:()=>' not in pre:
-    if 'installMfg6x:()=>' in pre:
-        pre = pre.replace('setRayTracing:e=>s(t.setRayTracing,e),', 'setRayTracing:e=>s(t.setRayTracing,e),fastLaunch:()=>s(t.fastLaunch),', 1)
-    else:
-        assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
-        pre = pre.replace(old_pre_w, new_pre_w, 1)
+assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
+pre = pre.replace(old_pre_w, new_pre_w, 1)
 
 preload_dst.write_text(pre, "utf8")
-print("Patched localized-preload.cjs with MFG 6x installer & Ray Tracing IPC bridges")
+print("Patched localized-preload.cjs (MFG 6x, Ray Tracing, Rust FastLaunch, Viet Hoa IPC)")
 
 # === 1. Patch localized-index.cjs (Main process) ===
 cjs_path = Path("localized-index.cjs")
 cjs = cjs_path.read_text("utf8")
 
-# 1a. Extend Ef schema & Lt defaults (Silver settings)
+# 1a. Extend Ef schema & Lt defaults
 old_ef = 'compatPanel:p.z.boolean()}).strict(),Lt={frameGen:!1,nr:!0,fgEngine:"xess",fgMultiplier:2,fgDynamic:!1,'
 new_ef = 'compatPanel:p.z.boolean(),mfgUnlock:p.z.boolean().optional(),mfgMultiplier:p.z.number().int().min(2).max(6).optional(),mfgDynamic:p.z.boolean().optional()}).strict(),Lt={frameGen:!1,nr:!0,fgEngine:"xess",fgMultiplier:2,fgDynamic:!1,mfgUnlock:!1,mfgMultiplier:6,mfgDynamic:!0,'
 if new_ef not in cjs:
@@ -61,7 +62,7 @@ if 'RenoDX.MFGUnlock","ForceMultiplier' not in cjs:
     assert cjs.count(old_mp) == 1, f"mp anchor count: {cjs.count(old_mp)}"
     cjs = cjs.replace(old_mp, new_mp, 1)
 
-# 1c. Extend yp() to update [RenoDX.MFGUnlock] when present in ReShade.ini or explicitly toggled
+# 1c. Extend yp() to write [RenoDX.MFGUnlock]
 old_yp = 'h=_e(h,"OVERLAY",{Language:t==="en"?"en-US":"zh-CN"}),yd(h)}'
 new_yp = (
     'h=_e(h,"OVERLAY",{Language:t==="en"?"en-US":"zh-CN"}),'
@@ -82,71 +83,73 @@ if 'RenoDX.MFGUnlock' not in cjs[cjs.index('function yp('):cjs.index('async func
 else:
     cjs = cjs.replace('RuntimeSelectionMode:"0"}:{})', 'RuntimeSelectionMode:"1"}:{})', 1)
 
-# 1d. Register new channel names in J and IPC handlers
-old_j = 'setFreeCamDither:"sp:toolbox:set-freecam-dither",'
-new_j = (
-    'setFreeCamDither:"sp:toolbox:set-freecam-dither",'
+# 1d. Allowlist custom repo & Viet Hoa links in both ry (window.silver.openLink) and X.openLink (window.toolbox.openLink)
+old_ry = 'const ry={github:"https://github.com/modulus-dot/silverpalace-toolbox",site:"https://modulus.top",workshop:"https://modulus.top/mods/"};'
+new_ry = 'const ry={github:"https://github.com/modulus-dot/silverpalace-toolbox",site:"https://modulus.top",workshop:"https://modulus.top/mods/",mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x",viethoa:"https://silverpalacetools.com/vi/viet-hoa"};'
+if 'mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"' not in cjs:
+    assert cjs.count(old_ry) == 1, f"ry anchor count: {cjs.count(old_ry)}"
+    cjs = cjs.replace(old_ry, new_ry, 1)
+
+old_xopen = 'site:"https://modulus.top"};return L.ipcMain.handle(X.openLink,async(o,r)=>{o.sender===e()?.webContents&&await L.shell.openExternal(n[p.z.enum(["github","site"]).parse(r)])})'
+new_xopen = 'site:"https://modulus.top",mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x",viethoa:"https://silverpalacetools.com/vi/viet-hoa"};return L.ipcMain.handle(X.openLink,async(o,r)=>{o.sender===e()?.webContents&&await L.shell.openExternal(n[p.z.enum(["github","site","mfg6x","viethoa"]).parse(r)])})'
+if 'p.z.enum(["github","site","mfg6x","viethoa"])' not in cjs:
+    assert cjs.count(old_xopen) == 1, f"X.openLink anchor count: {cjs.count(old_xopen)}"
+    cjs = cjs.replace(old_xopen, new_xopen, 1)
+
+# 1e. Register channels in J and IPC handlers (idempotent via regex replacement between fixed anchors)
+j_start = 'setFreeCamDither:"sp:toolbox:set-freecam-dither",'
+j_end = 'freeCamConfig:"sp:toolbox:freecam-config",'
+assert j_start in cjs and j_end in cjs, "J start/end anchors not found"
+i_js = cjs.index(j_start) + len(j_start)
+i_je = cjs.index(j_end, i_js)
+j_extra = (
     'installMfg6x:"sp:toolbox:install-mfg6x",'
     'uninstallMfg6x:"sp:toolbox:uninstall-mfg6x",'
     'setRayTracing:"sp:toolbox:set-ray-tracing",'
     'fastLaunch:"sp:toolbox:fast-launch",'
+    'viManifest:"sp:toolbox:vi-manifest",'
+    'viEnable:"sp:toolbox:vi-enable",'
+    'viDisable:"sp:toolbox:vi-disable",'
+    'viSetup:"sp:toolbox:vi-setup",'
+    'viOpenApp:"sp:toolbox:vi-open-app",'
 )
-if 'fastLaunch:"sp:toolbox:fast-launch"' not in cjs:
-    if 'installMfg6x:"sp:toolbox:install-mfg6x"' in cjs:
-        cjs = cjs.replace('setRayTracing:"sp:toolbox:set-ray-tracing",', 'setRayTracing:"sp:toolbox:set-ray-tracing",fastLaunch:"sp:toolbox:fast-launch",', 1)
-    else:
-        assert cjs.count(old_j) == 1, f"J anchor count: {cjs.count(old_j)}"
-        cjs = cjs.replace(old_j, new_j, 1)
+cjs = cjs[:i_js] + j_extra + cjs[i_je:]
 
-old_ipc = 't(J.setFreeCamDither,o=>a.core.setFreeCamDither(p.z.boolean().parse(o))),'
-new_ipc = (
-    't(J.setFreeCamDither,o=>a.core.setFreeCamDither(p.z.boolean().parse(o))),'
+ipc_start = 't(J.setFreeCamDither,o=>a.core.setFreeCamDither(p.z.boolean().parse(o))),'
+ipc_end = 't(J.freeCamConfig,()=>a.core.freeCamConfig()),'
+assert ipc_start in cjs and ipc_end in cjs, "IPC start/end anchors not found"
+i_is = cjs.index(ipc_start) + len(ipc_start)
+i_ie = cjs.index(ipc_end, i_is)
+ipc_extra = (
     't(J.installMfg6x,()=>a.core.installMfg6x()),'
     't(J.uninstallMfg6x,()=>a.core.uninstallMfg6x()),'
     't(J.setRayTracing,o=>a.core.setRayTracing(p.z.boolean().parse(o))),'
     't(J.fastLaunch,()=>a.core.fastLaunch()),'
+    't(J.viManifest,()=>a.core.viManifest()),'
+    't(J.viEnable,()=>a.core.viEnable()),'
+    't(J.viDisable,()=>a.core.viDisable()),'
+    't(J.viSetup,()=>a.core.viSetup()),'
+    't(J.viOpenApp,()=>a.core.viOpenApp()),'
 )
-if 't(J.fastLaunch,' not in cjs:
-    if 't(J.installMfg6x,' in cjs:
-        cjs = cjs.replace('t(J.setRayTracing,o=>a.core.setRayTracing(p.z.boolean().parse(o))),', 't(J.setRayTracing,o=>a.core.setRayTracing(p.z.boolean().parse(o))),t(J.fastLaunch,()=>a.core.fastLaunch()),', 1)
-    else:
-        assert cjs.count(old_ipc) == 1, f"IPC bind anchor count: {cjs.count(old_ipc)}"
-        cjs = cjs.replace(old_ipc, new_ipc, 1)
+cjs = cjs[:i_is] + ipc_extra + cjs[i_ie:]
 
-# 1e. Extend status() defaults & return object with mfgAddon, mfgPatched, mfgBundled, mfgHasBackup, rayTracing, fastLaunchBundled
-old_st_def_orig = 'dlss5Engine:s.engine,dlss5MaxMultiplier:s.maxMultiplier};'
-old_st_def_v1   = 'dlss5Engine:s.engine,dlss5MaxMultiplier:s.maxMultiplier,mfgAddon:!1};'
-old_st_def_v2   = 'dlss5Engine:s.engine,dlss5MaxMultiplier:s.maxMultiplier,mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null};'
+# 1f. Extend status() defaults & return object
+st_def_re = re.compile(r'dlss5Engine:s\.engine,dlss5MaxMultiplier:s\.maxMultiplier[^}]*\};')
 new_st_def = (
     'dlss5Engine:s.engine,dlss5MaxMultiplier:s.maxMultiplier,'
-    'mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,fastLaunchBundled:!1};'
+    'mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,'
+    'fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:""};'
 )
-if 'fastLaunchBundled:!1};' not in cjs:
-    if old_st_def_v2 in cjs:
-        cjs = cjs.replace(old_st_def_v2, new_st_def, 1)
-    elif old_st_def_v1 in cjs:
-        cjs = cjs.replace(old_st_def_v1, new_st_def, 1)
-    else:
-        assert cjs.count(old_st_def_orig) == 1, f"status def anchor count: {cjs.count(old_st_def_orig)}"
-        cjs = cjs.replace(old_st_def_orig, new_st_def, 1)
+assert st_def_re.search(cjs), "status def anchor not found"
+cjs = st_def_re.sub(new_st_def, cjs, count=1)
 
-# Inject `mfgInfo` computation right before `return{...o,game:` and suppress false `outdated` when mfgPatched
-old_st_body = (
-    'const{root:r,layout:c}=this.game,d=await ht(this.deps.processes??qa).catch(()=>!0),'
-    'h=await this.dlss5.status(c.binDir).catch(()=>"broken"),u=await bs(c.binDir).catch(()=>Lt);'
-    'return{...o,'
-)
-new_st_body = (
-    'const{root:r,layout:c}=this.game,d=await ht(this.deps.processes??qa).catch(()=>!0),'
-    'h=await this.dlss5.status(c.binDir).catch(()=>"broken"),u=await bs(c.binDir).catch(()=>Lt),'
-    '_mi=await this._mfgStatus(r,c.binDir).catch(()=>({mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,fastLaunchBundled:!1}));'
-    'return{...o,'
-)
-if '_mi=await this._mfgStatus(' not in cjs:
-    assert cjs.count(old_st_body) == 1, f"status body anchor count: {cjs.count(old_st_body)}"
-    cjs = cjs.replace(old_st_body, new_st_body, 1)
-elif 'rayTracing:null}));' in cjs:
-    cjs = cjs.replace('rayTracing:null}));', 'rayTracing:null,fastLaunchBundled:!1}));', 1)
+st_body_start = 'const{root:r,layout:c}=this.game,d=await ht(this.deps.processes??qa).catch(()=>!0),h=await this.dlss5.status(c.binDir).catch(()=>"broken"),u=await bs(c.binDir).catch(()=>Lt)'
+st_body_end = ';return{...o,'
+assert st_body_start in cjs and st_body_end in cjs, "status body anchors not found"
+i_bs = cjs.index(st_body_start) + len(st_body_start)
+i_be = cjs.index(st_body_end, i_bs)
+st_body_extra = ',_mi=await this._mfgStatus(r,c.binDir).catch(()=>({mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:""}))'
+cjs = cjs[:i_bs] + st_body_extra + cjs[i_be:]
 
 old_outdated = 'outdated:n.dlss5&&h==="installed"?await this.dlss5.outdated(this.paths()).catch(()=>!1):!1,'
 new_outdated = 'outdated:n.dlss5&&h==="installed"&&!_mi.mfgPatched?await this.dlss5.outdated(this.paths()).catch(()=>!1):!1,'
@@ -154,47 +157,44 @@ if '!_mi.mfgPatched?' not in cjs:
     assert cjs.count(old_outdated) == 1, f"outdated anchor count: {cjs.count(old_outdated)}"
     cjs = cjs.replace(old_outdated, new_outdated, 1)
 
-old_st_ret_v1   = 'freeCamDither:await dh(r).catch(()=>!1),mfgAddon:await A(l.join(c.binDir,"renodx-mfgunlock.addon64")).catch(()=>!1),'
-old_st_ret_orig = 'freeCamDither:await dh(r).catch(()=>!1),'
-new_st_ret = 'freeCamDither:await dh(r).catch(()=>!1),..._mi,'
 if ',..._mi,' not in cjs:
+    old_st_ret_v1 = 'freeCamDither:await dh(r).catch(()=>!1),mfgAddon:await A(l.join(c.binDir,"renodx-mfgunlock.addon64")).catch(()=>!1),'
+    old_st_ret_orig = 'freeCamDither:await dh(r).catch(()=>!1),'
     if old_st_ret_v1 in cjs:
-        cjs = cjs.replace(old_st_ret_v1, new_st_ret, 1)
+        cjs = cjs.replace(old_st_ret_v1, 'freeCamDither:await dh(r).catch(()=>!1),..._mi,', 1)
     else:
-        assert cjs.count(old_st_ret_orig) == 1, f"status ret anchor count: {cjs.count(old_st_ret_orig)}"
-        cjs = cjs.replace(old_st_ret_orig, new_st_ret, 1)
+        assert cjs.count(old_st_ret_orig) == 1
+        cjs = cjs.replace(old_st_ret_orig, 'freeCamDither:await dh(r).catch(()=>!1),..._mi,', 1)
 
-# 1f. Add core methods: _mfgSha256, _mfgWalk, _mfgStatus, installMfg6x, uninstallMfg6x, setRayTracing
-mfg_methods = f'''async _mfgSha256(e){{const t=await f.readFile(e);return se.createHash("sha256").update(t).digest("hex")}}async _mfgWalk(e,t=""){{const s=await f.readdir(e,{{withFileTypes:!0}}),i=[];for(const n of s){{const o=t?`${{t}}/${{n.name}}`:n.name,r=l.join(e,n.name);n.isDirectory()?i.push(...await this._mfgWalk(r,o)):n.isFile()&&i.push(o)}}return i}}async _mfgStatus(e,t){{const s=l.join(t,"renodx-mfgunlock.addon64"),i=l.join(t,"dlss5-nr.addon64"),n=await A(s).catch(()=>!1),o=!!this.deps.resourcesDir&&await A(l.join(this.deps.resourcesDir,"mfg6x","SilverPalace","Binaries","Win64","renodx-mfgunlock.addon64")).catch(()=>!1),r=await A(l.join(e,"_Backups","latest-mfg6x-backup.txt")).catch(()=>!1);let c=!1;if(n){{const h=await this._mfgSha256(s).catch(()=>"");if(h==="{PATCHED_MFG_SHA256}"){{if(await A(i).catch(()=>!1)){{const u=await this._mfgSha256(i).catch(()=>"");c=u==="{PATCHED_NR_SHA256}"}}else c=!0}}}}let d=null;const m=l.join(e,"SilverPalace","Saved","Config","WindowsClient","GameUserSettings.ini");if(await A(m).catch(()=>!1)){{const h=await f.readFile(m,"utf8").catch(()=>"");d=/^r\\.RayTracing\\.EnableinGame\\s*=\\s*True\\b/im.test(h)||/^sg\\.RayTracingQuality\\s*=\\s*[1-9]/im.test(h)}}return{{mfgAddon:n,mfgPatched:c,mfgBundled:o,mfgHasBackup:r,rayTracing:d,fastLaunchBundled:!!this.deps.resourcesDir&&await A(l.join(this.deps.resourcesDir,"scripts","FastLaunch-SilverPalace.ps1")).catch(()=>!1)}}}}async installMfg6x(){{const e=this.requireGame();if(!this.deps.resourcesDir)throw new R("missing-payload","缺少内置资源目录，无法安装 MFG 6×。","Bundled resources folder is unavailable.");const t=l.join(this.deps.resourcesDir,"mfg6x");if(!await A(t).catch(()=>!1))throw new R("missing-payload","未找到内置 MFG 6× 组件包（resources\\\\silver\\\\mfg6x）。","Bundled MFG 6x payload was not found in resources\\\\silver\\\\mfg6x.");if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再安装 MFG 6×。","Hãy đóng game Silver Palace trước khi cài MFG 6×.");const s=e.root,i=e.layout.binDir,n=await A(l.join(i,"nvngx_dlssnr.dll")).catch(()=>!1)||await A(l.join(i,"dlss5-nr.addon64")).catch(()=>!1),o=(await this._mfgWalk(t)).filter(v=>n||!v.toLowerCase().endsWith("dlss5-nr.addon64")),r=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14),c=l.join(s,"_Backups"),d=l.join(c,`Before-MFG6x-${{r}}`),h=[],u=[];await f.mkdir(d,{{recursive:!0}});for(const v of o){{const g=l.join(s,...v.split("/"));if(await A(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k),h.push(v)}}else u.push(v)}}for(const v of["SilverPalace/Binaries/Win64/ReShade.ini","SilverPalace/Binaries/Win64/sp-dlss5-install.json"]){{const g=l.join(s,...v.split("/"));if(await A(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k),h.push(v)}}}}await f.writeFile(l.join(d,"backup-manifest.json"),JSON.stringify({{timestamp:r,gameDir:s,backedUp:h,addedFiles:u}},null,2),"utf8"),await f.writeFile(l.join(c,"latest-mfg6x-backup.txt"),d,"utf8");for(const v of o){{const g=l.join(t,...v.split("/")),k=l.join(s,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k)}}const m=l.join(i,"ReShade.ini");let x=await A(m).catch(()=>!1)?await Oe(m):"";x=_e(x,"RenoDX.DLSS5",{{NeuralUplift:"1",NRFrameGen:"0",NRHookPoint:"0",NRPasses:"2",NRResolutionScale:"0.65",NRStyle:"1",NRIntensity:"1",NRVramBuffering:"0"}}),x=_e(x,"RenoDX.MFGUnlock",{{Enabled:"1",ForceMultiplier:"6",MaxCount:"6",DynamicMaxMultiplier:"6",DynamicMFG:"1",DynamicTargetFPS:"0",RuntimeSelectionMode:"1",BlackwellFrameworkKernels:"1",TemporalFix:"1",AdaptiveQualityProfile:"3",BoundaryArtifactMitigationMode:"1",DlssFrameGenerationPreset:"2",ExperimentalAdaptiveQuality:"1",LatencyGuardMode:"2"}}),await pe(m,yd(x));const y=l.join(i,"sp-dlss5-install.json");if(await A(y).catch(()=>!1)){{try{{const v=JSON.parse(await f.readFile(y,"utf8"));if(Array.isArray(v.files)){{const g=l.join(s,"Engine","Plugins","SilverPalace","StreamlineCore","Binaries","ThirdParty","Win64");let k=!1;for(const S of v.files){{const b=S.scope==="game"?l.join(i,S.name):S.scope==="streamline"?l.join(g,S.name):null;if(b&&await A(b).catch(()=>!1)){{const w=await this._mfgSha256(b);S.sha256!==w&&(S.sha256=w,k=!0)}}}}k&&await f.writeFile(y,JSON.stringify(v,null,4)+"\\n","utf8")}}}}catch{{}}}}return this.deps.log(O("已安装 MFG 6× + DLSS 5 NR 显存解锁补丁（Streamline 2.14.16 / DLSS 310.9.16），原文件已备份至 _Backups。","Đã cài MFG 6× + bỏ giới hạn VRAM DLSS 5 NR (Streamline 2.14.16 / DLSS 310.9.16). Tệp gốc đã được sao lưu trong _Backups.")),this.status()}}async uninstallMfg6x(){{const e=this.requireGame();if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再卸载 MFG 6×。","Hãy đóng game Silver Palace trước khi gỡ MFG 6×.");const t=e.root,s=e.layout.binDir,i=l.join(t,"_Backups"),n=l.join(i,"latest-mfg6x-backup.txt");let o="";if(await A(n).catch(()=>!1))o=(await f.readFile(n,"utf8")).trim();if(!o||!await A(o).catch(()=>!1)){{const d=await f.readdir(i,{{withFileTypes:!0}}).catch(()=>[]),h=d.filter(u=>u.isDirectory()&&u.name.startsWith("Before-MFG6x-")).map(u=>u.name).sort().reverse()[0];h&&(o=l.join(i,h))}}const r=o?l.join(o,"backup-manifest.json"):"";if(r&&await A(r).catch(()=>!1)){{const d=JSON.parse(await f.readFile(r,"utf8"));for(const h of d.backedUp??[]){{const u=l.join(o,...h.split("/")),m=l.join(t,...h.split("/"));await A(u).catch(()=>!1)&&(await f.mkdir(l.dirname(m),{{recursive:!0}}),await f.copyFile(u,m))}}for(const h of d.addedFiles??[]){{const u=l.join(t,...h.split("/"));await f.rm(u,{{force:!0}}).catch(()=>{{}})}}await f.rm(n,{{force:!0}}).catch(()=>{{}})}}else{{await f.rm(l.join(s,"renodx-mfgunlock.addon64"),{{force:!0}}).catch(()=>{{}}),await f.rm(l.join(s,"MFGAdaUnlock.ini"),{{force:!0}}).catch(()=>{{}});const d=l.join(s,"ReShade.ini");if(await A(d).catch(()=>!1)){{const h=_e(await Oe(d),"RenoDX.MFGUnlock",{{Enabled:"0"}});await pe(d,yd(h))}}}}return this.deps.log(O("已卸载 MFG 6× 并恢复原文件备份。","Đã gỡ MFG 6× và khôi phục tệp gốc từ bản sao lưu.")),this.status()}}async setRayTracing(e){{const t=this.requireGame();if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再修改光线追踪设置。","Hãy đóng game Silver Palace trước khi đổi cài đặt Ray Tracing.");const s=l.join(t.root,"SilverPalace","Saved"),i=l.join(s,"Config","WindowsClient","GameUserSettings.ini"),n=l.join(s,"LocalCache","GraphicsQuality.json");if(!await A(i).catch(()=>!1))throw new R("not-found","未找到 GameUserSettings.ini，请先启动一次游戏生成配置文件。","Không tìm thấy GameUserSettings.ini. Hãy mở game ít nhất một lần trước.");let o=await f.readFile(i,"utf8");o=/^sg\\.RayTracingQuality=\\d+/m.test(o)?o.replace(/^sg\\.RayTracingQuality=\\d+/m,`sg.RayTracingQuality=${{e?3:0}}`):o.replace(/^\\[ScalabilityGroups\\]\\r?\\n/m,`$&sg.RayTracingQuality=${{e?3:0}}\\r\\n`),o=/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im.test(o)?o.replace(/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im,`r.RayTracing.EnableinGame=${{e?"True":"False"}}`):`${{o.trimEnd()}}\\r\\n\\r\\n[RayTracing]\\r\\nr.RayTracing.EnableinGame=${{e?"True":"False"}}\\r\\n`,await f.writeFile(i,o,"utf8");if(await A(n).catch(()=>!1)){{let r=await f.readFile(n,"utf8");r=r.replace(/("RayTracingEnabled"\\s*:\\s*)(?:true|false)\\b/i,`$1${{e?"true":"false"}}`),await f.writeFile(n,r,"utf8")}}return this.deps.log(e?O("已开启游戏内光线追踪（Ray Tracing）。","Đã bật Ray Tracing trong cấu hình game."):O("已关闭游戏内光线追踪（推荐 8 GB 显存关闭以获得更高基础帧率）。","Đã tắt Ray Tracing trong cấu hình game (khuyến nghị trên GPU 8 GB để tăng FPS nền).")),this.status()}}async fastLaunch(){{const e=this.requireGame();if(await ht(this.deps.processes))throw new R("game-running","游戏已经在运行。","The game is already running.");const t=ta(e),s=await this.resolveLauncher(e);if(this.game!==e)throw new R("invalid-path","游戏已切换，请重新启动。","Game selection changed. Please try again.");if(t)return this.launch();if(!s)throw new R("invalid-path","未找到匹配的官方启动器，请在首页点击「选择启动器」，选择官方启动器目录里的 Launcher.exe。","On Home, choose the official Launcher.exe for this installation.");const i=this.deps.config.frameSource(e.root),n=e.layout.binDir,o=await this.dlss5.status(n)==="installed";if(ei(i)&&o){{try{{await this.activeTier(),await De(n,async()=>ai(n,await bs(n),this.lang,this.profile),this.deps.processes)}}catch(c){{this.deps.log(O(`启动前写入设置失败：${{c.message}}`,"Không lưu được thiết lập trước khi mở trò chơi. "+String(c.message)))}}await this.filters?.ensureAddon(n).catch(()=>{{}}),await De(n,()=>this.applyReShadeSignature(!1),this.deps.processes).catch(c=>this.deps.log(c instanceof R?c.text:O(String(c),String(c))))}}await this.checkModLoader(e.root);const r=this.deps.resourcesDir?l.join(this.deps.resourcesDir,"scripts","FastLaunch-SilverPalace.ps1"):"";if(!r||!await A(r).catch(()=>!1))return this.launch();const c=l.join(this.deps.dataDir,"FastLaunch.log"),d=me.spawn("powershell.exe",["-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Minimized","-File",r,"-GameDir",e.root,"-LauncherExe",s.exe,"-LogFile",c],{{detached:!0,stdio:"ignore",windowsHide:!0}});d.unref(),this.deps.log(O(`已启动快速直进模式（FastLaunch）：${{s.exe}}`,`Đang vào game siêu nhanh (FastLaunch): ${{s.exe}}`));const h=Va((await bs(n)).panelKey);return{{panelKey:ei(i)&&o?ji(h):"",fastLaunch:!0}}}}'''
+# 1g. Inject core methods backed by native Rust sp-helper.exe (100% idempotent replacement)
+mfg_methods = f'''async _mfgSha256(e){{const t=await f.readFile(e);return se.createHash("sha256").update(t).digest("hex")}}async _mfgWalk(e,t=""){{const s=await f.readdir(e,{{withFileTypes:!0}}),i=[];for(const n of s){{const o=t?`${{t}}/${{n.name}}`:n.name,r=l.join(e,n.name);n.isDirectory()?i.push(...await this._mfgWalk(r,o)):n.isFile()&&i.push(o)}}return i}}_helperExe(){{return this.deps.resourcesDir?l.join(this.deps.resourcesDir,"bin","sp-helper.exe"):""}}async _runHelper(e){{const t=this._helperExe();if(!t||!await A(t).catch(()=>!1))throw new R("missing-payload","未找到内置 Rust 核心助手（sp-helper.exe）。","Bundled Rust helper (sp-helper.exe) was not found.");try{{const{{stdout:s}}=await vp(t,e,{{windowsHide:!0,maxBuffer:4*1024*1024}});return String(s??"").trim()}}catch(s){{const i=String(s?.stderr||s?.message||s).trim();throw new R("helper-error",i||"Rust 助手执行失败。",i||"Rust helper execution failed.")}}}}async _mfgStatus(e,t){{const s=l.join(t,"renodx-mfgunlock.addon64"),i=l.join(t,"dlss5-nr.addon64"),n=await A(s).catch(()=>!1),o=!!this.deps.resourcesDir&&await A(l.join(this.deps.resourcesDir,"mfg6x","SilverPalace","Binaries","Win64","renodx-mfgunlock.addon64")).catch(()=>!1),r=await A(l.join(e,"_Backups","latest-mfg6x-backup.txt")).catch(()=>!1);let c=!1;if(n){{const g=await this._mfgSha256(s).catch(()=>"");if(g==="{PATCHED_MFG_SHA256}"){{if(await A(i).catch(()=>!1)){{const k=await this._mfgSha256(i).catch(()=>"");c=k==="{PATCHED_NR_SHA256}"}}else c=!0}}}}let d=null;const m=l.join(e,"SilverPalace","Saved","Config","WindowsClient","GameUserSettings.ini");if(await A(m).catch(()=>!1)){{const g=await f.readFile(m,"utf8").catch(()=>"");d=/^r\\.RayTracing\\.EnableinGame\\s*=\\s*True\\b/im.test(g)||/^sg\\.RayTracingQuality\\s*=\\s*[1-9]/im.test(g)}}const h=this._helperExe(),u=!!h&&await A(h).catch(()=>!1),v=await A(l.join(t,"pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)&&await A(l.join(t,"xinput1_4.dll")).catch(()=>!1),la=process.env.LOCALAPPDATA||"",vc=!!la&&(await A(l.join(la,"SilverPalaceViTools","mod_build","SilverPalace","Binaries","Win64","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)||await A(l.join(la,"SilverPalaceManager","vimod_stash","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)),va=!!la&&await A(l.join(la,"Programs","SilverPalaceTools Viet Hoa","silverpalace-vi-tools.exe")).catch(()=>!1);let vv="";if(la){{try{{const g=JSON.parse(await f.readFile(l.join(la,"SilverPalaceViTools","config.json"),"utf8"));vv=String(g?.update?.translation_version||"")}}catch{{}}}}return{{mfgAddon:n,mfgPatched:c,mfgBundled:o,mfgHasBackup:r,rayTracing:d,fastLaunchBundled:u,viInstalled:v,viHasCache:vc,viHasApp:va,viVersion:vv}}}}async installMfg6x(){{const e=this.requireGame();if(!this.deps.resourcesDir)throw new R("missing-payload","缺少内置资源目录，无法安装 MFG 6×。","Bundled resources folder is unavailable.");const t=l.join(this.deps.resourcesDir,"mfg6x");if(!await A(t).catch(()=>!1))throw new R("missing-payload","未找到内置 MFG 6× 组件包（resources\\\\silver\\\\mfg6x）。","Bundled MFG 6x payload was not found in resources\\\\silver\\\\mfg6x.");if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再安装 MFG 6×。","Hãy đóng game Silver Palace trước khi cài MFG 6×.");const s=e.root,i=e.layout.binDir,n=await A(l.join(i,"nvngx_dlssnr.dll")).catch(()=>!1)||await A(l.join(i,"dlss5-nr.addon64")).catch(()=>!1),o=(await this._mfgWalk(t)).filter(v=>n||!v.toLowerCase().endsWith("dlss5-nr.addon64")),r=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14),c=l.join(s,"_Backups"),d=l.join(c,`Before-MFG6x-${{r}}`),h=[],u=[];await f.mkdir(d,{{recursive:!0}});for(const v of o){{const g=l.join(s,...v.split("/"));if(await A(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k),h.push(v)}}else u.push(v)}}for(const v of["SilverPalace/Binaries/Win64/ReShade.ini","SilverPalace/Binaries/Win64/sp-dlss5-install.json"]){{const g=l.join(s,...v.split("/"));if(await A(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k),h.push(v)}}}}await f.writeFile(l.join(d,"backup-manifest.json"),JSON.stringify({{timestamp:r,gameDir:s,backedUp:h,addedFiles:u}},null,2),"utf8"),await f.writeFile(l.join(c,"latest-mfg6x-backup.txt"),d,"utf8");for(const v of o){{const g=l.join(t,...v.split("/")),k=l.join(s,...v.split("/"));await f.mkdir(l.dirname(k),{{recursive:!0}}),await f.copyFile(g,k)}}const m=l.join(i,"ReShade.ini");let x=await A(m).catch(()=>!1)?await Oe(m):"";x=_e(x,"RenoDX.DLSS5",{{NeuralUplift:"1",NRFrameGen:"0",NRHookPoint:"0",NRPasses:"2",NRResolutionScale:"0.65",NRStyle:"1",NRIntensity:"1",NRVramBuffering:"0"}}),x=_e(x,"RenoDX.MFGUnlock",{{Enabled:"1",ForceMultiplier:"6",MaxCount:"6",DynamicMaxMultiplier:"6",DynamicMFG:"1",DynamicTargetFPS:"0",RuntimeSelectionMode:"1",BlackwellFrameworkKernels:"1",TemporalFix:"1",AdaptiveQualityProfile:"3",BoundaryArtifactMitigationMode:"1",DlssFrameGenerationPreset:"2",ExperimentalAdaptiveQuality:"1",LatencyGuardMode:"2"}}),await pe(m,yd(x));const y=l.join(i,"sp-dlss5-install.json");if(await A(y).catch(()=>!1)){{try{{const v=JSON.parse(await f.readFile(y,"utf8"));if(Array.isArray(v.files)){{const g=l.join(s,"Engine","Plugins","SilverPalace","StreamlineCore","Binaries","ThirdParty","Win64");let k=!1;for(const S of v.files){{const b=S.scope==="game"?l.join(i,S.name):S.scope==="streamline"?l.join(g,S.name):null;if(b&&await A(b).catch(()=>!1)){{const w=await this._mfgSha256(b);S.sha256!==w&&(S.sha256=w,k=!0)}}}}k&&await f.writeFile(y,JSON.stringify(v,null,4)+"\\n","utf8")}}}}catch{{}}}}return this.deps.log(O("已安装 MFG 6× + DLSS 5 NR 显存解锁补丁（Streamline 2.14.16 / DLSS 310.9.16），原文件已备份至 _Backups。","Đã cài MFG 6× + bỏ giới hạn VRAM DLSS 5 NR (Streamline 2.14.16 / DLSS 310.9.16). Tệp gốc đã được sao lưu trong _Backups.")),this.status()}}async uninstallMfg6x(){{const e=this.requireGame();if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再卸载 MFG 6×。","Hãy đóng game Silver Palace trước khi gỡ MFG 6×.");const t=e.root,s=e.layout.binDir,i=l.join(t,"_Backups"),n=l.join(i,"latest-mfg6x-backup.txt");let o="";if(await A(n).catch(()=>!1))o=(await f.readFile(n,"utf8")).trim();if(!o||!await A(o).catch(()=>!1)){{const d=await f.readdir(i,{{withFileTypes:!0}}).catch(()=>[]),h=d.filter(u=>u.isDirectory()&&u.name.startsWith("Before-MFG6x-")).map(u=>u.name).sort().reverse()[0];h&&(o=l.join(i,h))}}const r=o?l.join(o,"backup-manifest.json"):"";if(r&&await A(r).catch(()=>!1)){{const d=JSON.parse(await f.readFile(r,"utf8"));for(const h of d.backedUp??[]){{const u=l.join(o,...h.split("/")),m=l.join(t,...h.split("/"));await A(u).catch(()=>!1)&&(await f.mkdir(l.dirname(m),{{recursive:!0}}),await f.copyFile(u,m))}}for(const h of d.addedFiles??[]){{const u=l.join(t,...h.split("/"));await f.rm(u,{{force:!0}}).catch(()=>{{}})}}await f.rm(n,{{force:!0}}).catch(()=>{{}})}}else{{await f.rm(l.join(s,"renodx-mfgunlock.addon64"),{{force:!0}}).catch(()=>{{}}),await f.rm(l.join(s,"MFGAdaUnlock.ini"),{{force:!0}}).catch(()=>{{}});const d=l.join(s,"ReShade.ini");if(await A(d).catch(()=>!1)){{const h=_e(await Oe(d),"RenoDX.MFGUnlock",{{Enabled:"0"}});await pe(d,yd(h))}}}}return this.deps.log(O("已卸载 MFG 6× 并恢复原文件备份。","Đã gỡ MFG 6× và khôi phục tệp gốc từ bản sao lưu.")),this.status()}}async setRayTracing(e){{const t=this.requireGame();if(await ht(this.deps.processes??qa).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再修改光线追踪设置。","Hãy đóng game Silver Palace trước khi đổi cài đặt Ray Tracing.");const s=l.join(t.root,"SilverPalace","Saved"),i=l.join(s,"Config","WindowsClient","GameUserSettings.ini"),n=l.join(s,"LocalCache","GraphicsQuality.json");if(!await A(i).catch(()=>!1))throw new R("not-found","未找到 GameUserSettings.ini，请先启动一次游戏生成配置文件。","Không tìm thấy GameUserSettings.ini. Hãy mở game ít nhất một lần trước.");let o=await f.readFile(i,"utf8");o=/^sg\\.RayTracingQuality=\\d+/m.test(o)?o.replace(/^sg\\.RayTracingQuality=\\d+/m,`sg.RayTracingQuality=${{e?3:0}}`):o.replace(/^\\[ScalabilityGroups\\]\\r?\\n/m,`$&sg.RayTracingQuality=${{e?3:0}}\\r\\n`),o=/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im.test(o)?o.replace(/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im,`r.RayTracing.EnableinGame=${{e?"True":"False"}}`):`${{o.trimEnd()}}\\r\\n\\r\\n[RayTracing]\\r\\nr.RayTracing.EnableinGame=${{e?"True":"False"}}\\r\\n`,await f.writeFile(i,o,"utf8");if(await A(n).catch(()=>!1)){{let r=await f.readFile(n,"utf8");r=r.replace(/("RayTracingEnabled"\\s*:\\s*)(?:true|false)\\b/i,`$1${{e?"true":"false"}}`),await f.writeFile(n,r,"utf8")}}return this.deps.log(e?O("已开启游戏内光线追踪（Ray Tracing）。","Đã bật Ray Tracing trong cấu hình game."):O("已关闭游戏内光线追踪（推荐 8 GB 显存关闭以获得更高基础帧率）。","Đã tắt Ray Tracing trong cấu hình game (khuyến nghị trên GPU 8 GB để tăng FPS nền).")),this.status()}}async fastLaunch(){{const e=this.requireGame();if(await ht(this.deps.processes))throw new R("game-running","游戏已经在运行。","The game is already running.");const t=ta(e),s=await this.resolveLauncher(e);if(this.game!==e)throw new R("invalid-path","游戏已切换，请重新启动。","Game selection changed. Please try again.");if(t)return this.launch();if(!s)throw new R("invalid-path","未找到匹配的官方启动器，请在首页点击「选择启动器」，选择官方启动器目录里的 Launcher.exe。","On Home, choose the official Launcher.exe for this installation.");const i=this.deps.config.frameSource(e.root),n=e.layout.binDir,o=await this.dlss5.status(n)==="installed";if(ei(i)&&o){{try{{await this.activeTier(),await De(n,async()=>ai(n,await bs(n),this.lang,this.profile),this.deps.processes)}}catch(c){{this.deps.log(O(`启动前写入设置失败：${{c.message}}`,"Không lưu được thiết lập trước khi mở trò chơi. "+String(c.message)))}}await this.filters?.ensureAddon(n).catch(()=>{{}}),await De(n,()=>this.applyReShadeSignature(!1),this.deps.processes).catch(c=>this.deps.log(c instanceof R?c.text:O(String(c),String(c))))}}await this.checkModLoader(e.root);const r=this._helperExe();if(!r||!await A(r).catch(()=>!1))return this.launch();const d=me.spawn(r,["fast-launch","--game-dir",e.root,"--launcher",s.exe],{{detached:!0,stdio:"ignore",windowsHide:!0}});d.unref(),this.deps.log(O(`已通过原生 Rust 快速直进游戏（FastLaunch）：${{s.exe}}`,`Đang vào game siêu nhanh bằng Rust (FastLaunch): ${{s.exe}}`));const h=Va((await bs(n)).panelKey);return{{panelKey:ei(i)&&o?ji(h):"",fastLaunch:!0}}}}async viManifest(){{const e=await this._runHelper(["vi-manifest"]);return JSON.parse(e)}}async viEnable(){{const e=this.requireGame(),t=await this._runHelper(["vi-enable","--game-dir",e.root]);return this.deps.log(O(`越南语汉化：${{t}}`,`Việt hóa game: ${{t}}`)),this.status()}}async viDisable(){{const e=this.requireGame(),t=await this._runHelper(["vi-disable","--game-dir",e.root]);return this.deps.log(O(`已关闭越南语汉化：${{t}}`,`Đã tắt Việt hóa game: ${{t}}`)),this.status()}}async viSetup(){{const e=await this._runHelper(["vi-setup"]);return this.deps.log(O(`已启动 SilverPalaceTools 越南语安装程序：${{e}}`,`Đã tải và mở bộ cài SilverPalaceTools Việt hóa: ${{e}}`)),this.status()}}async viOpenApp(){{const e=await this._runHelper(["vi-open-app"]);return this.deps.log(O(`已打开 SilverPalaceTools：${{e}}`,`Đã mở ứng dụng SilverPalaceTools Việt hóa.`)),{{ok:!0}}}}'''
 
 method_anchor = 'async setFreeCamDither(e){'
-if 'async installMfg6x(){' not in cjs:
-    assert cjs.count(method_anchor) == 1, f"setFreeCamDither anchor count: {cjs.count(method_anchor)}"
+if 'async _mfgSha256(e){' not in cjs:
+    assert cjs.count(method_anchor) == 1
     cjs = cjs.replace(method_anchor, mfg_methods + method_anchor, 1)
 else:
-    # Idempotent update if re-running on already-patched file
     start = cjs.index('async _mfgSha256(e){')
     end = cjs.index(method_anchor, start)
     cjs = cjs[:start] + mfg_methods + cjs[end:]
 
 cjs_path.write_text(cjs, "utf8")
-print("Patched localized-index.cjs with built-in MFG 6x installer, uninstaller, and Ray Tracing toggle")
+print("Patched localized-index.cjs (Rust sp-helper.exe FastLaunch + Viet Hoa + About repo links)")
 
 # === 2. Patch localized-index-DVYq6viX.js (Renderer UI) ===
 js_path = Path("localized-index-DVYq6viX.js")
 js = js_path.read_text("utf8")
+nl = "\r\n" if "\r\n" in js[:5000] else "\n"
 
-# 2a. Update renderer schema object
+# 2a. Renderer schema
 old_schema = '  compatPanel: boolean()\n}).strict();'
 new_schema = '  compatPanel: boolean(),\n  mfgUnlock: boolean().optional(),\n  mfgMultiplier: number().int().min(2).max(6).optional(),\n  mfgDynamic: boolean().optional()\n}).strict();'
 if 'mfgMultiplier: number().int().min(2).max(6)' not in js:
-    if old_schema.replace('\n', '\r\n') in js:
-        js = js.replace(old_schema.replace('\n', '\r\n'), new_schema.replace('\n', '\r\n'), 1)
-    else:
-        assert old_schema in js, "renderer schema anchor not found"
-        js = js.replace(old_schema, new_schema, 1)
+    t_old = old_schema.replace("\n", nl)
+    assert t_old in js, "renderer schema anchor not found"
+    js = js.replace(t_old, new_schema.replace("\n", nl), 1)
 
-# 2b. HomePage MFG 6x quick switch (replace previous v1 block or insert fresh)
+# 2b. HomePage MFG 6x quick switch (idempotent between handleFgToggle & ReShade filter)
 home_mfg_block = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
@@ -222,10 +222,8 @@ home_mfg_block = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__
         }
       ),'''
 
-# Find and replace cleanly between stock handleFgToggle and ReShade filter HomeSwitch (100% idempotent)
 home_start_anchor = '          onChange: (v) => void handleFgToggle(v)\n        }\n      ),'
 home_end_anchor   = '      /* @__PURE__ */ jsxRuntimeExports.jsx(\n        HomeSwitch,\n        {\n          label: t2("ReShade 画面滤镜",'
-nl = "\r\n" if "\r\n" in js[:5000] else "\n"
 hs = home_start_anchor.replace("\n", nl)
 he = home_end_anchor.replace("\n", nl)
 assert hs in js and he in js, "HomePage start/end anchors not found"
@@ -233,9 +231,23 @@ i_hs = js.index(hs) + len(hs)
 i_he = js.index(he, i_hs)
 js = js[:i_hs] + nl + home_mfg_block.replace("\n", nl) + nl + js[i_he:]
 
-# 2c. Add FramePage$1 action handlers (installMfg6xPack, uninstallMfg6xPack, toggleRayTracing) + upgraded MFG 6x Panel
-frame_handlers_anchor = '  const panelKey = keyLabel$1(parseKeySpec$1(s.panelKey), "Home");'
-frame_handlers_code = '''  const panelKey = keyLabel$1(parseKeySpec$1(s.panelKey), "Home");
+# 2c. FramePage$1 state + action handlers (idempotent between panelKey and switchSource)
+fp_start = '  const panelKey = keyLabel$1(parseKeySpec$1(s.panelKey), "Home");'
+fp_end   = '  const switchSource = async (next) => {'
+assert fp_start in js and fp_end in js, "FramePage handler start/end anchors not found"
+i_fps = js.index(fp_start) + len(fp_start)
+i_fpe = js.index(fp_end, i_fps)
+
+# Put viRemote React state right after `const setPage = useStore((s2) => s2.setPage);` inside FramePage$1
+fp_fn_pos = js.index('function FramePage$1()')
+fp_setpage = '  const setPage = useStore((s2) => s2.setPage);'
+fp_sp_pos = js.index(fp_setpage, fp_fn_pos)
+if 'const [viRemote, setViRemote] = reactExports.useState(null);' not in js[fp_fn_pos:fp_fn_pos + 600]:
+    js = js[:fp_sp_pos + len(fp_setpage)] + nl + '  const [viRemote, setViRemote] = reactExports.useState(null);' + js[fp_sp_pos + len(fp_setpage):]
+    i_fps = js.index(fp_start) + len(fp_start)
+    i_fpe = js.index(fp_end, i_fps)
+
+frame_handlers_extra = '''
   const installMfg6xPack = async () => {
     if (locked) return;
     const toastId = useStore.getState().showToast(
@@ -292,18 +304,60 @@ frame_handlers_code = '''  const panelKey = keyLabel$1(parseKeySpec$1(s.panelKey
       useStore.getState().setFooter(msg);
       useStore.getState().showToast("ok", msg, 2200);
     }
-  };'''
+  };
+  const toggleViMod = async (next) => {
+    if (locked) return;
+    const res = await run(
+      next
+        ? t2("正在启用越南语汉化 (ViMod)…", "Đang bật Việt hóa game (ViMod)…")
+        : t2("正在关闭越南语汉化 (ViMod)…", "Đang tắt Việt hóa game (ViMod)…"),
+      () => (next ? window.silver.viEnable() : window.silver.viDisable())
+    );
+    if (res) {
+      const msg = next
+        ? t2("已启用越南语汉化（请在游戏内将文字语言设为 English）。", "Đã bật Việt hóa game (đặt ngôn ngữ chữ trong game là English).")
+        : t2("已关闭越南语汉化（已本地缓存，可随时秒开）。", "Đã tắt Việt hóa game (đã lưu cache, bật lại tức thì).");
+      useStore.getState().setFooter(msg);
+      useStore.getState().showToast("ok", msg, 2600);
+    }
+  };
+  const checkViUpdate = async () => {
+    const res = await run(
+      t2("正在连接 silverpalacetools.com 检查汉化版本…", "Đang kiểm tra bản Việt hóa mới từ silverpalacetools.com…"),
+      () => window.silver.viManifest(),
+      { skipRefresh: true }
+    );
+    if (res) {
+      setViRemote(res);
+      useStore.getState().showToast(
+        "ok",
+        t2(`最新汉化：${res.translation?.version}（${res.translation?.string_count} 条）`, `Bản dịch mới nhất: ${res.translation?.version} (${res.translation?.string_count} chuỗi)`),
+        2800
+      );
+    }
+  };
+  const runViSetup = async () => {
+    if (locked) return;
+    const res = await run(
+      t2("正在下载并校验官方 SilverPalaceTools 安装程序…", "Đang tải & xác minh SHA-256 bộ cài SilverPalaceTools Việt hóa…"),
+      () => window.silver.viSetup()
+    );
+    if (res) {
+      useStore.getState().showToast("ok", t2("已启动官方越南语汉化安装程序。", "Đã mở bộ cài SilverPalaceTools Việt hóa chính thức."), 2600);
+    }
+  };
+  const openViApp = async () => {
+    await run(
+      t2("正在打开 SilverPalaceTools 越南语工具…", "Đang mở SilverPalaceTools Việt hóa…"),
+      () => window.silver.viOpenApp(),
+      { quiet: true, skipRefresh: true }
+    );
+  };
+'''
+js = js[:i_fps] + frame_handlers_extra.replace("\n", nl) + js[i_fpe:]
 
-nl = "\r\n" if "\r\n" in js[:5000] else "\n"
-if 'const installMfg6xPack =' not in js:
-    assert frame_handlers_anchor in js, "frame_handlers_anchor not found"
-    js = js.replace(frame_handlers_anchor, frame_handlers_code.replace("\n", nl), 1)
-else:
-    h_re = re.compile(r'  const panelKey = keyLabel\$1\(parseKeySpec\$1\(s\.panelKey\), "Home"\);.*?  const toggleRayTracing = async \(next\) => \{.*?\r?\n  \};', re.DOTALL)
-    assert h_re.search(js), "existing frame handlers block not found"
-    js = h_re.sub(frame_handlers_code.replace("\n", nl), js, count=1)
-
-frame_mfg_panel = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+# 2d. FramePage$1 panels: MFG 6x Panel + Viet Hoa (silverpalacetools.com) Panel (idempotent between start/end anchors)
+frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ */ jsxRuntimeExports.jsxs(
         Panel$1,
         {
           title: t2("MFG 6× 多帧生成 & 显存解锁（RTX 40 Ada）", "MFG 6× & Bỏ giới hạn VRAM (RTX 40 Ada)"),
@@ -438,24 +492,119 @@ frame_mfg_panel = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE_
             ] })
           ]
         }
+      ),
+      status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        Panel$1,
+        {
+          title: t2("越南语游戏汉化（silverpalacetools.com）", "Việt hóa Silver Palace (silverpalacetools.com)"),
+          en: "VIỆT HÓA",
+          icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
+          aside: /* @__PURE__ */ jsxRuntimeExports.jsx(
+            Pill$1,
+            {
+              tone: status.viInstalled ? "ok" : "idle",
+              children: status.viInstalled
+                ? (status.viVersion ? t2(`已开启 · ${status.viVersion}`, `Đang bật · ${status.viVersion}`) : t2("已开启", "Đang bật"))
+                : t2("未开启", "Đang tắt")
+            }
+          ),
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(
+              Row$1,
+              {
+                title: t2("一键切换越南语补丁（ViMod PAK + xinput1_4.dll）", "Bật / Tắt Việt hóa game (ViMod)"),
+                hint: status.viInstalled
+                  ? t2("已装载 pakchunk99999-ViMod 与 xinput1_4.dll。游戏内文字语言请设为 English（配音随意）。", "Đang nạp gói pakchunk99999-ViMod + xinput1_4.dll. Đặt Text Language trong game là English (giọng lồng tiếng tùy chọn).")
+                  : status.viHasCache
+                    ? t2("本地已缓存 ViMod 补丁，点击即可秒开。", "Đã có sẵn gói ViMod trong cache máy — bấm bật là chạy ngay lập tức.")
+                    : t2("尚未在本地构建 ViMod，点击将通过内置 Rust 助手下载官方 SilverPalaceTools 安装包并校验 SHA-256。", "Chưa có bản dựng trên máy — bấm sẽ tự tải & xác minh SHA-256 bộ cài SilverPalaceTools Việt hóa chính thức."),
+                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                  !status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "gold",
+                      disabled: locked,
+                      onClick: () => void toggleViMod(true),
+                      children: status.viHasCache
+                        ? t2("一键开启越南语", "Bật Việt hóa ngay")
+                        : t2("下载并安装越南语", "Tải & Cài Việt hóa")
+                    }
+                  ),
+                  status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "crimson",
+                      disabled: locked,
+                      onClick: () => void toggleViMod(false),
+                      children: t2("关闭越南语", "Tắt Việt hóa")
+                    }
+                  ),
+                  status.viHasApp && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "obsidian",
+                      onClick: () => void openViApp(),
+                      children: t2("打开 SilverPalaceTools（字体/UID/OCR）", "Mở SilverPalaceTools (Font/UID/OCR)")
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "ghost",
+                      disabled: locked,
+                      onClick: () => void runViSetup(),
+                      children: t2("下载官方最新版", "Tải bộ cài mới")
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "ghost",
+                      onClick: () => void checkViUpdate(),
+                      children: t2("检查更新", "Kiểm tra bản mới")
+                    }
+                  ),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "ghost",
+                      onClick: () => void window.silver.openLink("viethoa"),
+                      children: "silverpalacetools.com"
+                    }
+                  )
+                ] })
+              }
+            ),
+            viRemote && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "note info", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "note-title", children: `silverpalacetools.com · ${viRemote.translation?.version ?? ""} (${viRemote.translation?.string_count ?? ""} chuỗi · App v${viRemote.app?.version ?? ""})` }),
+              viRemote.translation?.notes ?? ""
+            ] })
+          ]
+        }
       ),'''
 
 frame_start_anchor = '    status.frameSource === "dlss5" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: ['
 frame_end_anchor   = '      /* @__PURE__ */ jsxRuntimeExports.jsxs(\n        Panel$1,\n        {\n          title: t2("ReShade DLSS5 参数调校",'
 fs_a = frame_start_anchor.replace("\n", nl)
 fe_a = frame_end_anchor.replace("\n", nl)
-assert fs_a in js and fe_a in js, "FramePage start/end anchors not found"
+assert fs_a in js and fe_a in js, "FramePage panel start/end anchors not found"
 i_fs = js.index(fs_a) + len(fs_a)
 i_fe = js.index(fe_a, i_fs)
-js = js[:i_fs] + nl + frame_mfg_panel.replace("\n", nl) + nl + js[i_fe:]
+js = js[:i_fs] + nl + frame_panels.replace("\n", nl) + nl + js[i_fe:]
 
-# 2d. Update OSD preview FPS number on FramePage
+# 2e. OSD preview FPS
 old_osd = 'jsxRuntimeExports.jsx("b", { children: s.frameGen ? 58 * s.fgMultiplier : 58 })'
 new_osd = 'jsxRuntimeExports.jsx("b", { children: (status.mfgAddon && s.mfgUnlock) ? 58 * (s.mfgMultiplier ?? 6) : s.frameGen ? 58 * s.fgMultiplier : 58 })'
 if old_osd in js:
     js = js.replace(old_osd, new_osd, 1)
 
-# 2e. Wire FastLaunch into launchGame() and QuickTuningHud (HomePage)
+# 2f. launchGame() FastLaunch wiring
 old_launch_fn = '''async function launchGame() {
   const res = await run(t("正在启动《白银之城》…", "Đang khởi chạy Silver Palace…"), () => window.silver.launch());
   if (res) {
@@ -473,7 +622,7 @@ new_launch_fn = '''async function launchGame() {
   );
   if (res) {
     if (res.fastLaunch) {
-      useStore.getState().setFooter(t("已启动快速直进模式：自动点击开始、死锁自恢复并自动进入 3D 世界。", "Đang vào game siêu nhanh: tự bấm Start, gỡ deadlock và tự vào thế giới 3D."));
+      useStore.getState().setFooter(t("已启动 Rust 快速直进模式：自动点击开始、死锁自恢复并自动进入 3D 世界。", "Đang vào game siêu nhanh (Rust): tự bấm Start, gỡ deadlock và tự vào thế giới 3D."));
       return;
     }
     if (useStore.getState().status?.game?.launchVia === "launcher") {
@@ -481,36 +630,39 @@ new_launch_fn = '''async function launchGame() {
       return;
     }'''
 if 'window.silver.fastLaunch()' not in js:
-    target_lf = old_launch_fn.replace("\n", nl)
-    assert target_lf in js, "launchGame anchor not found"
-    js = js.replace(target_lf, new_launch_fn.replace("\n", nl), 1)
+    t_lf = old_launch_fn.replace("\n", nl)
+    assert t_lf in js, "launchGame anchor not found"
+    js = js.replace(t_lf, new_launch_fn.replace("\n", nl), 1)
 
-# Add fastLaunchOn state hook inside QuickTuningHud
+# 2g. QuickTuningHud: fastLaunchOn state + FastLaunch & Viet Hoa HomeSwitch (idempotent between FreeCam & button)
 qth_anchor = '  const setPage = useStore((s2) => s2.setPage);\n  const dlssReady = usesReShade$1(status.frameSource) && status.dlss5 === "installed";'
 qth_new = '  const setPage = useStore((s2) => s2.setPage);\n  const [fastLaunchOn, setFastLaunchOn] = reactExports.useState(() => { try { return localStorage.getItem("sp_fast_launch") !== "0"; } catch { return true; } });\n  const dlssReady = usesReShade$1(status.frameSource) && status.dlss5 === "installed";'
 if 'const [fastLaunchOn, setFastLaunchOn]' not in js:
-    target_qth = qth_anchor.replace("\n", nl)
-    assert target_qth in js, "QuickTuningHud state anchor not found"
-    js = js.replace(target_qth, qth_new.replace("\n", nl), 1)
+    t_qth = qth_anchor.replace("\n", nl)
+    assert t_qth in js, "QuickTuningHud state anchor not found"
+    js = js.replace(t_qth, qth_new.replace("\n", nl), 1)
 
-# Add FastLaunch HomeSwitch right after FreeCam HomeSwitch
-fc_anchor = '          onChange: (enabled) => void handleFreeCamToggle(enabled)\n        }\n      ),'
-fast_switch = '''          onChange: (enabled) => void handleFreeCamToggle(enabled)
-        }
-      ),
-      status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+fc_start = '          onChange: (enabled) => void handleFreeCamToggle(enabled)\n        }\n      ),'
+fc_end   = '      /* @__PURE__ */ jsxRuntimeExports.jsxs(\n        "button",\n        {'
+fcs = fc_start.replace("\n", nl)
+fce = fc_end.replace("\n", nl)
+assert fcs in js and fce in js, "QuickTuningHud FreeCam end anchors not found"
+i_fcs = js.index(fcs) + len(fcs)
+i_fce = js.index(fce, i_fcs)
+
+quick_extra_switches = '''      status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
           label: t2("快速直进游戏", "Vào game siêu nhanh"),
-          hotkey: fastLaunchOn ? t2("自动进3D", "Tự vào 3D") : t2("关闭", "Tắt"),
+          hotkey: fastLaunchOn ? t2("Rust · 3D", "Rust · 3D") : t2("关闭", "Tắt"),
           hotkeyMuted: !fastLaunchOn,
-          hotkeyTitle: t2("自动点击官方启动器「开始游戏」、检测并恢复启动死锁、提升游戏优先级、最小化启动器并自动点击标题页进入 3D 世界", "Tự bấm Start trên Launcher, tự gỡ deadlock khi mở game, nâng ưu tiên CPU, thu nhỏ Launcher và tự bấm CLICK TO START vào thẳng thế giới 3D"),
+          hotkeyTitle: t2("基于原生 Rust Win32：自动点击开始、死锁自恢复、提升优先级并自动进入 3D 世界", "Lõi Rust Win32 thuần: tự bấm Start, gỡ deadlock Detours, nâng ưu tiên CPU và tự vào thẳng 3D"),
           onHotkeyClick: () => void ask({
             tone: "info",
-            title: t2("快速直进游戏 (FastLaunch)", "Vào game siêu nhanh (FastLaunch)"),
+            title: t2("快速直进游戏 (Rust FastLaunch)", "Vào game siêu nhanh (Rust FastLaunch)"),
             body: t2(
-              "开启后点击「启动白银之城」将自动执行：\\n1. 启动官方启动器并自动点击「开始游戏」\\n2. 自动检测并重试启动死锁（Detours deadlock）\\n3. 游戏窗口出现后自动提升 CPU 优先级并最小化启动器\\n4. 检测到蓝色标题页后自动点击进入 3D 世界",
-              "Khi bật, nhấn «Chơi Silver Palace» sẽ tự động:\\n1. Mở Launcher chính thức và tự bấm Start Game\\n2. Tự phát hiện & khởi động lại nếu gặp deadlock lúc mở game\\n3. Nâng ưu tiên CPU lên AboveNormal và thu nhỏ Launcher để giảm tải GPU/VRAM\\n4. Tự bấm CLICK TO START khi vào màn hình tiêu đề để vào thẳng thế giới 3D"
+              "开启后点击「启动白银之城」将由原生 Rust 核心自动执行：\\n1. 启动官方启动器并自动点击「开始游戏」\\n2. 自动检测并重试启动死锁（Detours deadlock）\\n3. 提升游戏 CPU 优先级并最小化启动器\\n4. 自动点击标题页直进 3D 世界",
+              "Khi bật, nhấn «Chơi Silver Palace» sẽ chạy lõi Rust thuần tự động:\\n1. Mở Launcher chính thức và tự bấm Start Game\\n2. Tự phát hiện & khởi động lại nếu kẹt deadlock Detours\\n3. Nâng ưu tiên CPU lên AboveNormal và thu nhỏ Launcher\\n4. Tự bấm CLICK TO START vào thẳng thế giới 3D"
             ),
             confirm: t2("知道了", "Đã hiểu")
           }),
@@ -521,11 +673,57 @@ fast_switch = '''          onChange: (enabled) => void handleFreeCamToggle(enabl
             setFastLaunchOn(enabled);
           }
         }
+      ),
+      status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+        HomeSwitch,
+        {
+          label: t2("越南语游戏汉化", "Việt hóa game (ViMod)"),
+          hotkey: status.viInstalled ? (status.viVersion || "ViMod") : t2("设置", "Cài đặt"),
+          hotkeyMuted: !status.viInstalled,
+          hotkeyTitle: t2("点击前往管理 silverpalacetools.com 越南语汉化", "Nhấp để quản lý Việt hóa silverpalacetools.com trong mục DLSS5 & FG"),
+          onHotkeyClick: () => setPage("frame"),
+          checked: !!status.viInstalled,
+          disabled: busyOrRunning || !status.game,
+          onChange: (enabled) => void run(
+            enabled ? t2("正在开启越南语汉化…", "Đang bật Việt hóa game…") : t2("正在关闭越南语汉化…", "Đang tắt Việt hóa game…"),
+            () => (enabled ? window.silver.viEnable() : window.silver.viDisable())
+          )
+        }
       ),'''
-if 'status.fastLaunchBundled &&' not in js:
-    target_fc = fc_anchor.replace("\n", nl)
-    assert target_fc in js, "FreeCam HomeSwitch anchor not found"
-    js = js.replace(target_fc, fast_switch.replace("\n", nl), 1)
+js = js[:i_fcs] + nl + quick_extra_switches.replace("\n", nl) + nl + js[i_fce:]
+
+# 2h. AboutPage (Giới thiệu) — add Talya1412/silverpalace-mfg6x repo & silverpalacetools.com right under modulus.top + Kho GitHub (idempotent!)
+about_start = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("github"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }),
+        " ",
+        t2("GitHub 开源地址", "Kho GitHub")
+      ] })'''
+about_end = '''    ] })
+  ] }) });
+}'''
+abs_a = about_start.replace("\n", nl)
+abe_a = about_end.replace("\n", nl)
+assert abs_a in js and abe_a in js, "AboutPage button-row anchors not found"
+i_as = js.index(abs_a) + len(abs_a)
+i_ae = js.index(abe_a, i_as)
+about_extra_btns = ''',
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("mfg6x"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }),
+        " Talya1412/silverpalace-mfg6x"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("viethoa"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
+        " ",
+        t2("越南语汉化 · silverpalacetools.com", "Việt hóa · silverpalacetools.com")
+      ] })'''
+js = js[:i_as] + about_extra_btns.replace("\n", nl) + nl + js[i_ae:]
+
+# Also add Talya1412 MFG 6x link in HomePage top-right credits bar (idempotent!)
+cred_anchor = '/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("github"), children: "GitHub" }),'
+cred_extra  = '    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("mfg6x"), children: "MFG 6×" }),'
+if 'window.silver.openLink("mfg6x")' not in js:
+    assert cred_anchor in js, "Home credits anchor not found"
+    js = js.replace(cred_anchor, cred_anchor + nl + cred_extra, 1)
 
 js_path.write_text(js, "utf8")
-print("Patched localized-index-DVYq6viX.js with built-in MFG 6x installer, uninstaller, Ray Tracing, and FastLaunch UI")
+print("Patched localized-index-DVYq6viX.js (AboutPage repo + Viet Hoa + Rust FastLaunch + MFG 6x UI)")

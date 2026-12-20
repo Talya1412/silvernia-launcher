@@ -1,44 +1,42 @@
 use crate::config::app_data_dir;
 use crate::detect::is_process_running;
-use crate::installer::download_file_with_progress;
 use crate::patchers::sha256_file;
-use serde::Deserialize;
-use std::fs;
+use serde::{Deserialize, Serialize};
+use sha2::Digest;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const VI_TOOLS_MANIFEST_URL: &str = "https://assets.silverpalacetools.com/vi-tools/manifest.json";
-pub const VI_TOOLS_WEB_URL: &str = "https://silverpalacetools.com/vi/viet-hoa";
-
 pub const VIMOD_PAK_NAME: &str = "pakchunk99999-ViMod-WindowsClient_99_P.pak";
 pub const VIMOD_DLL_NAME: &str = "xinput1_4.dll";
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ViModStatus {
     pub installed_in_game: bool,
     pub pak_sha256_short: String,
     pub local_version: String,
     pub local_strings: u64,
     pub has_cached_build: bool,
-    pub vitools_exe: Option<PathBuf>,
+    pub has_vitools_app: bool,
+    pub vitools_exe: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ViRemoteManifest {
     pub app: ViRemoteApp,
     pub translation: ViRemoteTranslation,
     pub installer: ViRemoteInstaller,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ViRemoteApp {
     pub version: String,
     pub notes: String,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ViRemoteTranslation {
     pub version: String,
     pub game_version: String,
@@ -46,8 +44,7 @@ pub struct ViRemoteTranslation {
     pub notes: String,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ViRemoteInstaller {
     pub name: String,
     pub url: String,
@@ -56,16 +53,11 @@ pub struct ViRemoteInstaller {
 }
 
 pub fn find_vitools_exe() -> Option<PathBuf> {
-    if let Some(local) = dirs::data_local_dir() {
-        let p = local
-            .join("Programs")
-            .join("SilverPalaceTools Viet Hoa")
-            .join("silverpalace-vi-tools.exe");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    let p = dirs::data_local_dir()?
+        .join("Programs")
+        .join("SilverPalaceTools Viet Hoa")
+        .join("silverpalace-vi-tools.exe");
+    if p.is_file() { Some(p) } else { None }
 }
 
 fn vitools_mod_build_win64() -> Option<PathBuf> {
@@ -139,13 +131,15 @@ pub fn detect_vimod_status(game_dir: &Path) -> ViModStatus {
         }
     }
 
+    let exe = find_vitools_exe();
     ViModStatus {
         installed_in_game,
         pak_sha256_short,
         local_version,
         local_strings,
         has_cached_build: cached_vimod_source_dir().is_some(),
-        vitools_exe: find_vitools_exe(),
+        has_vitools_app: exe.is_some(),
+        vitools_exe: exe.map(|p| p.to_string_lossy().to_string()),
     }
 }
 
@@ -153,7 +147,7 @@ pub fn fetch_remote_manifest() -> Result<ViRemoteManifest, String> {
     let agent = ureq::Agent::new_with_defaults();
     let mut resp = agent
         .get(VI_TOOLS_MANIFEST_URL)
-        .header("User-Agent", "SilverPalaceManager/2.0")
+        .header("User-Agent", "SilverPalaceToolbox/1.7.4")
         .call()
         .map_err(|e| format!("Failed to reach silverpalacetools.com: {}", e))?;
     resp.body_mut()
@@ -166,7 +160,7 @@ pub fn enable_or_install_vimod(game_dir: &Path) -> Result<String, String> {
         return Err("Silver Palace is currently running. Please close the game first.".into());
     }
     let Some(src_dir) = cached_vimod_source_dir() else {
-        return Err("NO_LOCAL_BUILD".into());
+        return download_and_run_vitools_setup();
     };
     let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
     fs::create_dir_all(&win64).map_err(|e| e.to_string())?;
@@ -174,7 +168,7 @@ pub fn enable_or_install_vimod(game_dir: &Path) -> Result<String, String> {
         .map_err(|e| format!("Failed copying ViMod PAK: {}", e))?;
     fs::copy(src_dir.join(VIMOD_DLL_NAME), win64.join(VIMOD_DLL_NAME))
         .map_err(|e| format!("Failed copying ViMod loader DLL: {}", e))?;
-    Ok("Vietnamese translation (ViMod) enabled in game!".into())
+    Ok("Vietnamese translation (ViMod) enabled in game.".into())
 }
 
 pub fn disable_vimod(game_dir: &Path) -> Result<String, String> {
@@ -213,13 +207,11 @@ pub fn launch_vitools_app() -> Result<String, String> {
     Ok("Launched SilverPalaceTools Viet Hoa.".into())
 }
 
-pub fn download_and_run_vitools_setup<F>(mut on_progress: F) -> Result<String, String>
-where
-    F: FnMut(f32, &str),
-{
-    on_progress(0.05, "Fetching manifest from assets.silverpalacetools.com...");
+pub fn download_and_run_vitools_setup() -> Result<String, String> {
     let manifest = fetch_remote_manifest()?;
-    let dst = app_data_dir().join("cache").join(&manifest.installer.name);
+    let cache = app_data_dir().join("cache");
+    fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let dst = cache.join(&manifest.installer.name);
 
     let need_dl = !dst.is_file()
         || sha256_file(&dst)
@@ -227,18 +219,42 @@ where
             .unwrap_or(true);
 
     if need_dl {
-        download_file_with_progress(
-            &manifest.installer.url,
-            &dst,
-            Some(&manifest.installer.sha256),
-            &mut on_progress,
-        )?;
+        let tmp = dst.with_extension("part");
+        let agent = ureq::Agent::new_with_defaults();
+        let resp = agent
+            .get(&manifest.installer.url)
+            .header("User-Agent", "SilverPalaceToolbox/1.7.4")
+            .call()
+            .map_err(|e| format!("Download failed: {}", e))?;
+        let mut reader = resp.into_body().into_reader();
+        let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            hasher.update(&buf[..n]);
+        }
+        drop(out);
+        let got_bytes = hasher.finalize();
+        let mut got = String::with_capacity(64);
+        for b in got_bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut got, "{:02x}", b);
+        }
+        if !got.eq_ignore_ascii_case(&manifest.installer.sha256) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("SHA-256 mismatch for {}", manifest.installer.name));
+        }
+        fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
     }
-    on_progress(0.95, "Launching official SilverPalaceTools installer...");
+
     Command::new(&dst)
         .spawn()
         .map_err(|e| format!("Failed to launch setup: {}", e))?;
-    on_progress(1.0, "Installer launched.");
     Ok(format!(
         "Launched {} (v{}, verified SHA-256).",
         manifest.installer.name, manifest.app.version

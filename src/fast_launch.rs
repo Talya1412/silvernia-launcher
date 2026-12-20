@@ -69,23 +69,13 @@ pub fn is_elevated() -> bool {
 pub fn spawn_self_fast_launch(game_dir: &Path, launcher_exe: &Path) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let args = format!(
-        "--fast-launch --elevated --game-dir \"{}\" --launcher \"{}\"",
+        "fast-launch --elevated --game-dir \"{}\" --launcher \"{}\"",
         game_dir.display(),
         launcher_exe.display()
     );
     if is_elevated() {
-        Command::new(&exe)
-            .args([
-                "--fast-launch",
-                "--elevated",
-                "--game-dir",
-                &game_dir.to_string_lossy(),
-                "--launcher",
-                &launcher_exe.to_string_lossy(),
-            ])
-            .spawn()
-            .map_err(|e| format!("Failed to start FastLaunch worker: {}", e))?;
-        return Ok("FastLaunch started (elevated).".into());
+        run_fast_launch_worker(game_dir, launcher_exe)?;
+        return Ok("FastLaunch completed.".into());
     }
 
     let verb = to_wide("runas");

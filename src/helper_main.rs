@@ -1,0 +1,169 @@
+#![windows_subsystem = "windows"]
+#![allow(dead_code)]
+
+mod config;
+mod detect;
+mod fast_launch;
+mod patchers;
+mod viet_hoa;
+
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+const SFX_MAGIC: &[u8; 8] = b"SP174SFX";
+
+fn arg_val(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn pack_sfx(stub_path: &Path, src_dir: &Path, out_exe: &Path, zstd_level: i32) -> Result<String, String> {
+    let stub = fs::read(stub_path).map_err(|e| format!("Failed to read stub: {}", e))?;
+    let archive_offset = stub.len() as u64;
+
+    if let Some(parent) = out_exe.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    // Stream TAR -> ZSTD into a temp archive file while hashing
+    let tmp_zst = out_exe.with_extension("tar.zst.tmp");
+    {
+        let f = File::create(&tmp_zst).map_err(|e| e.to_string())?;
+        let mut enc = zstd::stream::write::Encoder::new(f, zstd_level)
+            .map_err(|e| format!("zstd encoder init failed: {}", e))?;
+        let _ = enc.multithread(std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4));
+        {
+            let mut tar_builder = tar::Builder::new(&mut enc);
+            tar_builder
+                .append_dir_all(".", src_dir)
+                .map_err(|e| format!("tar append failed: {}", e))?;
+            tar_builder.finish().map_err(|e| e.to_string())?;
+        }
+        enc.finish().map_err(|e| e.to_string())?;
+    }
+
+    // Compute SHA-256 and length of compressed archive
+    let archive_len = fs::metadata(&tmp_zst).map_err(|e| e.to_string())?.len();
+    let mut hasher = Sha256::new();
+    {
+        let mut f = File::open(&tmp_zst).map_err(|e| e.to_string())?;
+        io::copy(&mut f, &mut hasher).map_err(|e| e.to_string())?;
+    }
+    let archive_hash: [u8; 32] = hasher.finalize().into();
+
+    // Concatenate: [stub] + [tar.zst] + [offset u64] + [len u64] + [sha256 32B] + [magic 8B]
+    let mut out = File::create(out_exe).map_err(|e| e.to_string())?;
+    out.write_all(&stub).map_err(|e| e.to_string())?;
+    {
+        let mut f = File::open(&tmp_zst).map_err(|e| e.to_string())?;
+        io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
+    }
+    out.write_all(&archive_offset.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&archive_len.to_le_bytes()).map_err(|e| e.to_string())?;
+    out.write_all(&archive_hash).map_err(|e| e.to_string())?;
+    out.write_all(SFX_MAGIC).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+    let _ = fs::remove_file(&tmp_zst);
+
+    let total_len = fs::metadata(out_exe).map_err(|e| e.to_string())?.len();
+    let final_sha = patchers::sha256_file(out_exe)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "output": out_exe.to_string_lossy(),
+        "stub_bytes": archive_offset,
+        "archive_bytes": archive_len,
+        "total_bytes": total_len,
+        "sha256": final_sha,
+    })
+    .to_string())
+}
+
+fn run_cmd(args: &[String]) -> Result<String, String> {
+    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    match cmd {
+        "fast-launch" => {
+            let game_dir = arg_val(args, "--game-dir")
+                .map(PathBuf::from)
+                .or_else(detect::auto_detect_game_dir)
+                .ok_or("Could not find Silver Palace folder")?;
+            let launcher = arg_val(args, "--launcher")
+                .map(PathBuf::from)
+                .or_else(|| detect::auto_detect_launcher_exe(&game_dir))
+                .ok_or("Could not find official Launcher.exe")?;
+            let elevated = args.iter().any(|a| a == "--elevated");
+            if elevated || fast_launch::is_elevated() {
+                fast_launch::run_fast_launch_worker(&game_dir, &launcher)?;
+                Ok("FastLaunch completed.".into())
+            } else {
+                fast_launch::spawn_self_fast_launch(&game_dir, &launcher)
+            }
+        }
+        "vi-status" => {
+            let game_dir = arg_val(args, "--game-dir")
+                .map(PathBuf::from)
+                .ok_or("Missing --game-dir")?;
+            let st = viet_hoa::detect_vimod_status(&game_dir);
+            serde_json::to_string(&st).map_err(|e| e.to_string())
+        }
+        "vi-manifest" => {
+            let m = viet_hoa::fetch_remote_manifest()?;
+            serde_json::to_string(&m).map_err(|e| e.to_string())
+        }
+        "vi-enable" => {
+            let game_dir = arg_val(args, "--game-dir")
+                .map(PathBuf::from)
+                .ok_or("Missing --game-dir")?;
+            viet_hoa::enable_or_install_vimod(&game_dir)
+        }
+        "vi-disable" => {
+            let game_dir = arg_val(args, "--game-dir")
+                .map(PathBuf::from)
+                .ok_or("Missing --game-dir")?;
+            viet_hoa::disable_vimod(&game_dir)
+        }
+        "vi-setup" => viet_hoa::download_and_run_vitools_setup(),
+        "vi-open-app" => viet_hoa::launch_vitools_app(),
+        "patch-nr" => {
+            let p = args.get(2).ok_or("Missing path")?;
+            patchers::patch_dlss5_nr(Path::new(p))
+        }
+        "restore-nr" => {
+            let p = args.get(2).ok_or("Missing path")?;
+            patchers::restore_dlss5_nr(Path::new(p))
+        }
+        "patch-mfg" => {
+            let p = args.get(2).ok_or("Missing path")?;
+            patchers::patch_mfgunlock(Path::new(p))
+        }
+        "restore-mfg" => {
+            let p = args.get(2).ok_or("Missing path")?;
+            patchers::restore_mfgunlock(Path::new(p))
+        }
+        "pack-sfx" => {
+            let stub = PathBuf::from(arg_val(args, "--stub").ok_or("Missing --stub")?);
+            let dir = PathBuf::from(arg_val(args, "--dir").ok_or("Missing --dir")?);
+            let out = PathBuf::from(arg_val(args, "--out").ok_or("Missing --out")?);
+            let level: i32 = arg_val(args, "--level")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(11);
+            pack_sfx(&stub, &dir, &out, level)
+        }
+        _ => Err(format!("Unknown command: {}", cmd)),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match run_cmd(&args) {
+        Ok(out) => {
+            let _ = writeln!(io::stdout(), "{}", out);
+            std::process::exit(0);
+        }
+        Err(err) => {
+            let _ = writeln!(io::stderr(), "{}", err);
+            std::process::exit(1);
+        }
+    }
+}

@@ -11,10 +11,10 @@ assert mfg_dir.is_dir(), f'Missing bundled payload directory: {mfg_dir}'
 mfg_files = sorted(f.relative_to(root).as_posix() for f in mfg_dir.rglob('*') if f.is_file())
 assert len(mfg_files) == 14, f'Expected 14 bundled MFG 6x payload files, found {len(mfg_files)}'
 
-fast_launch = 'resources/silver/scripts/FastLaunch-SilverPalace.ps1'
-assert (root / fast_launch).is_file(), f'Missing FastLaunch script: {root / fast_launch}'
+helper_bin = 'resources/silver/bin/sp-helper.exe'
+assert (root / helper_bin).is_file(), f'Missing Rust helper binary: {root / helper_bin}'
 
-files = [x['path'] for x in items] + ['locales/vi.pak', 'README.txt', fast_launch] + mfg_files
+files = [x['path'] for x in items] + ['locales/vi.pak', 'README.txt', helper_bin] + mfg_files
 
 assert all(
     hashlib.sha256((root / x['path']).read_bytes()).hexdigest() == x['sha256']
