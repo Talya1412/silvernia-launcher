@@ -101,9 +101,7 @@ pub fn launch_standard(launcher_exe: &Path) -> Result<String, String> {
     if !launcher_exe.is_file() {
         return Err(format!("Launcher not found: {}", launcher_exe.display()));
     }
-    Command::new(launcher_exe)
-        .current_dir(launcher_exe.parent().unwrap_or(Path::new(".")))
-        .spawn()
+    crate::viet_hoa::shell_launch(launcher_exe, launcher_exe.parent())
         .map_err(|e| format!("Failed to start Launcher: {}", e))?;
     Ok("Official Silver Palace Launcher started.".into())
 }

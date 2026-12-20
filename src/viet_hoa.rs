@@ -6,7 +6,58 @@ use sha2::Digest;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Launch a Windows executable via `ShellExecuteExW` so binaries requiring UAC
+/// elevation (e.g., `silverpalace-vi-tools.exe` or setup installers) trigger
+/// the standard UAC prompt instead of failing with `ERROR_ELEVATION_REQUIRED`
+/// (os error 740), and without inheriting stdout/stderr pipes.
+pub fn shell_launch(exe: &Path, work_dir: Option<&Path>) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb = to_wide("open");
+    let file = to_wide(&exe.to_string_lossy());
+    let dir_w = work_dir.map(|d| to_wide(&d.to_string_lossy()));
+    let dir_ptr = dir_w
+        .as_ref()
+        .map(|w| PCWSTR(w.as_ptr()))
+        .unwrap_or(PCWSTR::null());
+
+    unsafe {
+        let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI,
+            hwnd: HWND::default(),
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR::null(),
+            lpDirectory: dir_ptr,
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let res = ShellExecuteExW(&mut sei);
+        if com_init.is_ok() {
+            CoUninitialize();
+        }
+        res.map_err(|e| {
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                "UAC elevation was cancelled by user.".to_string()
+            } else {
+                format!("Failed to launch {}: {}", exe.display(), e)
+            }
+        })
+    }
+}
 
 pub const VI_TOOLS_MANIFEST_URL: &str = "https://assets.silverpalacetools.com/vi-tools/manifest.json";
 pub const VIMOD_PAK_NAME: &str = "pakchunk99999-ViMod-WindowsClient_99_P.pak";
@@ -200,9 +251,7 @@ pub fn launch_vitools_app() -> Result<String, String> {
     let Some(exe) = find_vitools_exe() else {
         return Err("SilverPalaceTools Viet Hoa is not installed yet.".into());
     };
-    Command::new(&exe)
-        .current_dir(exe.parent().unwrap_or(Path::new(".")))
-        .spawn()
+    shell_launch(&exe, exe.parent())
         .map_err(|e| format!("Failed to launch SilverPalaceTools: {}", e))?;
     Ok("Launched SilverPalaceTools Viet Hoa.".into())
 }
@@ -252,8 +301,7 @@ pub fn download_and_run_vitools_setup() -> Result<String, String> {
         fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
     }
 
-    Command::new(&dst)
-        .spawn()
+    shell_launch(&dst, dst.parent())
         .map_err(|e| format!("Failed to launch setup: {}", e))?;
     Ok(format!(
         "Launched {} (v{}, verified SHA-256).",
