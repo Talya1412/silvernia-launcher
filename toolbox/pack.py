@@ -1,18 +1,18 @@
-exec(open('ext.py').read().split('for n,v in walk(h):')[0])
+﻿exec(open('ext.py').read().split('for n,v in walk(h):')[0])
 import hashlib,shutil
 P=pathlib.Path
-dest=P('../../outputs/SilverPalace-VI-1.7.4')
+dest=P('../../outputs/SilverPalace-VI-1.7.5')
 sha=lambda x:hashlib.sha256(x).hexdigest()
 body=bytearray()
 for n,v in walk(h):
  if 'offset' not in v:continue
  i=off+int(v['offset']);data=b[i:i+v['size']]
  local=P('localized-'+P(n).name)
- if n in ('out/main/index.cjs','out/renderer/assets/index-DVYq6viX.js'):data=local.read_bytes()
+ if n in ('out/main/index.cjs','out/renderer/assets/index-dbcWqAnE.js'):data=local.read_bytes()
  if n=='out/preload/index.cjs' and P('localized-preload.cjs').exists():data=P('localized-preload.cjs').read_bytes()
  if n=='out/renderer/index.html':data=data.replace(b'zh-CN',b'vi-VN').replace('蓝色星原画面工具箱'.encode(),'Bộ công cụ đồ họa Silver Palace'.encode())
  if n.endswith('.css') and n.startswith('out/renderer'):
-  data+=b'\nhtml[lang="vi-VN"] body{font-family:"Segoe UI",Arial,sans-serif}html[lang="vi-VN"] :is(button,input,select,textarea){font-family:inherit}html[lang="vi-VN"] .h-sw-name{letter-spacing:0;font-size:12px}\n'
+  data+=b'\nhtml[lang="vi-VN"] body{font-family:"Segoe UI",Arial,sans-serif}html[lang="vi-VN"] :is(button,input,select,textarea){font-family:inherit}html[lang="vi-VN"] .h-sw-name{letter-spacing:0;font-size:12px}\n.silver-view .spw-links{flex-wrap:wrap!important;gap:6px!important}.silver-view .spw-links>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 9px!important;min-height:30px!important;font-size:11.5px!important;gap:5px!important}.silver-view .spw-links>button>svg{display:inline-block!important;flex-shrink:0!important}.wd-silver .wd-footer section{flex-wrap:wrap!important;gap:8px!important}.wd-silver .wd-footer section>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 14px!important}\n'
  v['offset']=str(len(body));v['size']=len(data)
  size=4194304
  v['integrity']=dict(algorithm='SHA256',hash=sha(data),blockSize=size,blocks=[sha(data[j:j+size]) for j in range(0,len(data),size)] or [sha(b'')])
@@ -33,3 +33,4 @@ for n,v in walk(h):
  if n.startswith('out/renderer/'):
   f=P('mock')/n;f.parent.mkdir(exist_ok=True,parents=True);f.write_bytes(data)
 print('ASAR verified',len(list(walk(h))),sha(b))
+

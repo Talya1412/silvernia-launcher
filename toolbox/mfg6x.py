@@ -943,6 +943,16 @@ wd_sec_new = '            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { ch
 if wd_sec_old.replace("\n", nl) in js:
     js = js.replace(wd_sec_old.replace("\n", nl), wd_sec_new.replace("\n", nl), 1)
 
+# Hide upstream paid-account DirectDownload ("trực tiếp" / "không áp dụng") on Silver Palace detail modals
+wd_dd_old = '              /* @__PURE__ */ jsxRuntimeExports.jsx(DirectDownload, { mod, close })'
+wd_dd_new = '              mod.gameId !== "silver-palace" && /* @__PURE__ */ jsxRuntimeExports.jsx(DirectDownload, { mod, close })'
+if wd_dd_old in js and wd_dd_new not in js:
+    js = js.replace(wd_dd_old, wd_dd_new, 1)
+
+# Fix Vietnamese badge mistranslations ("Đặt 2" -> "Bộ 2", raw "功能" -> "Chức năng")
+js = js.replace('mode === "badge" ? t2("合集", "Đặt") : current?.label', 'mode === "badge" ? t2("合集", "Bộ") : current?.label')
+js = js.replace('children: card?.name[loc] || mod.characterName', 'children: card?.name[loc] || (lang === "en" && mod.characterName === "功能" ? "Chức năng" : mod.characterName)')
+
 # 2i-4. matchesWorkshopMod includes Vietnamese fields in search + fixes unreferenced `lang`
 mwm_lang_bug = 'mod.nameEn, workshopTitle(mod, lang),'
 if mwm_lang_bug in js:
@@ -1463,16 +1473,31 @@ sw_hook_body = '''      useWorkshop.setState({ catalog: next, badges, offline: f
     }'''
 js = js[:i_swhs] + nl + sw_hook_body.replace("\n", nl) + nl + js[i_swhe:]
 
-# 2i-7. Add DirectModBtn + GameBanana/Nexus labels to card Downloads({ mod })
-dl_lbl_old = '  const labels2 = { quark: t2("夸克网盘", "Quark"), "quark-backup": t2("夸克备用", "Bản sao trên Quark"), pikpak: "PikPak" };'
-dl_lbl_new = '  const labels2 = { quark: t2("夸克网盘", "Quark"), "quark-backup": t2("夸克备用", "Bản sao trên Quark"), pikpak: "PikPak", gamebanana: "GameBanana", nexus: "Nexus Mods" };'
-if dl_lbl_old in js:
-    js = js.replace(dl_lbl_old, dl_lbl_new, 1)
-
-dl_old = '  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [\n    sources2.map((s) =>'
-dl_new = '  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [\n    /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail }),\n    sources2.map((s) =>'
-if dl_old.replace("\n", nl) in js:
-    js = js.replace(dl_old.replace("\n", nl), dl_new.replace("\n", nl), 1)
+# 2i-7. Replace Downloads({ mod, detail }) cleanly: hide redundant DirectDownload ("trực tiếp"/"không áp dụng") and hide cloud mirror buttons on already-installed cards so card buttons stay crisp & never clip (idempotent slice!)
+dl_fn_start = 'function Downloads({ mod, detail = false }) {'
+dl_fn_end   = 'function Workshop({ initialCharacter = "all", initialMod, updates = false }) {'
+assert dl_fn_start in js and dl_fn_end in js, "Downloads function slice anchors not found"
+i_dls = js.index(dl_fn_start)
+i_dle = js.index(dl_fn_end, i_dls)
+dl_fn_new = '''function Downloads({ mod, detail = false }) {
+  const t2 = useT();
+  const isInstalled = useWorkshop((s2) => !!s2.installed[String(mod.id)]);
+  const labels2 = { quark: t2("夸克网盘", "Quark"), "quark-backup": t2("夸克备用", "Sao lưu"), pikpak: "PikPak", gamebanana: "GameBanana", nexus: "Nexus" };
+  const sources2 = (!detail && isInstalled) ? [] : mod.sources.filter((s) => detail || s.id !== "quark-backup" || !mod.sources.some((other) => other.id === "quark"));
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail }),
+    sources2.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => void open(mod.id, s.id), children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 13 }),
+      labels2[s.id]
+    ] }, s.id)),
+    !detail && !isInstalled && !sources2.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => void open(mod.id), children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(ExternalLink, { size: 13 }),
+      t2("作品页", "Trang web")
+    ] })
+  ] });
+}
+'''
+js = js[:i_dls] + dl_fn_new.replace("\n", nl) + js[i_dle:]
 
 # 2i-8. Multi-Source Workshop state, source tabs (All / Modulus / GameBanana / Nexus), inline Nexus API Key bar, header controls & card source badge (100% idempotent slices!)
 ws_body_start = '  const loc = lang === "en" ? "en-US" : "zh-CN";'
