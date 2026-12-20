@@ -16,7 +16,7 @@ ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
 console.log('AST parse OK (preload + main + renderer)');
 
 // Verify preload & IPC bindings
-for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing']) {
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'fastLaunch']) {
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
@@ -134,6 +134,7 @@ const CoreCls = new Function(
     assert.strictEqual(s0.mfgPatched, false);
     assert.strictEqual(s0.mfgBundled, true);
     assert.strictEqual(s0.rayTracing, true);
+    assert.strictEqual(s0.fastLaunchBundled, true);
 
     // Install MFG 6x + VRAM bypass
     const s1 = await core.installMfg6x();

@@ -30,7 +30,7 @@ Everything is bundled directly inside **`SilverPalaceToolbox.exe`** — download
      - Deploys **Streamline 2.14.16**, **DLSS / DLSS-G 310.9.16**, VRAM-patched **`dlss5-nr.addon64`**, VRAM-patched **`renodx-mfgunlock.addon64`**, and **`MFGAdaUnlock.ini`** from the bundled `resources\silver\mfg6x\` payload.
      - Safely merges `[RenoDX.DLSS5]` & `[RenoDX.MFGUnlock]` into `ReShade.ini` and syncs SHA-256 hashes in `sp-dlss5-install.json`.
    - Pick your **MFG multiplier (`2×–6×`)**, **Dynamic MFG**, and toggle **Ray Tracing** off right inside the same panel *(recommended on 8 GB GPUs for high base FPS and smooth camera pacing)*.
-5. Launch **Silver Palace** and enable **DLSS Frame Generation** in-game.
+5. Leave **Fast Launch** enabled on the Home page and click **Launch** — Toolbox automatically clicks Start on the official launcher, recovers from Detours startup deadlocks, boosts game CPU priority, minimizes the launcher, and clicks `CLICK TO START` straight into the 3D world. Enable **DLSS Frame Generation** in-game.
 
 ### Clean Uninstall
 Click **Uninstall & Restore** inside the **MFG 6×** panel at any time to restore your automatic backup and remove added MFG files cleanly.
@@ -44,6 +44,7 @@ Click **Uninstall & Restore** inside the **MFG 6×** panel at any time to restor
 | `dlss5-nr.addon64` VRAM Guard | Hardcoded `budget_guard=on` + `margin_mb=512` locks `NRPasses` at `1` (`event=pass_held`) and auto-downgrades NR quality. | Patched 4 bytes (`budget_guard=off`, `margin_mb=0`) so `NRPasses 1 / 2 / 3` switch freely without throttling. |
 | Streamline `sl::Result 39` (`eWarnOutOfVRAM`) | Crossing DXGI soft VRAM budget in open world causes `sl.dlss_g.dll` to return warning `39`. Both MFG Unlock and UE5 treat `39 != 0` as fatal → drops 6× to 2×, then kills DLSS-G. | ASLR-safe RIP-relative shims inside `renodx-mfgunlock.addon64` map `0x27 (39) → 0 (eOk)` for `slDLSSGSetOptions` & `slDLSSGGetState`. **`sl.dlss_g.dll` stays 100% NVIDIA-signed and untouched.** |
 | Multi-file manual setup | Requires manually hunting Streamline 2.14.16 DLLs, editing `ReShade.ini`, and running separate scripts. | Bundled natively inside `SilverPalaceToolbox.exe` (`resources\silver\mfg6x\`) with 1-click Install, Uninstall, Multiplier (`2×–6×`), Dynamic MFG, and Ray Tracing toggle. |
+| Slow launch / Detours startup deadlock | Official launcher requires manual Start click, wastes CEF GPU memory, occasionally deadlocks during ReShade/Detours init, and waits on the title screen. | Built-in **Fast Launch** toggle auto-clicks Start Game via Windows UIA, detects & retries startup deadlocks, sets `AboveNormal` CPU priority, minimizes the launcher, and auto-clicks `CLICK TO START` straight into 3D. |
 
 ---
 
@@ -76,7 +77,8 @@ silverpalace-mfg6x/
 │   ├── MFGAdaUnlock.ini               # Coexist config (DLSS 5 NR + MFG Unlock)
 │   └── ReShade-MFG6x-snippet.ini      # Reference [RenoDX.DLSS5] & [RenoDX.MFGUnlock] keys
 ├── scripts/
-│   └── Disable-Ray-Tracing.cmd        # Optional standalone CLI helper to disable in-game Ray Tracing
+│   ├── Disable-Ray-Tracing.cmd        # Optional standalone CLI helper to disable in-game Ray Tracing
+│   └── FastLaunch-SilverPalace.ps1    # Automated fast-launch script (also bundled inside Toolbox)
 └── toolbox/                           # Build/patch/test scripts for the all-in-one Toolbox 1.7.4 package
 ```
 

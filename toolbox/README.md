@@ -6,7 +6,7 @@ This folder contains the patch, test, and packaging scripts that build the all-i
 
 | File | Purpose |
 | --- | --- |
-| `mfg6x.py` | Patches Electron preload, main, and renderer bundles to embed the 1-click **MFG 6× + VRAM Bypass** installer (`resources/silver/mfg6x/`), backup/restore uninstaller, `2×–6×` + Dynamic MFG controls, and in-game Ray Tracing toggle. |
+| `mfg6x.py` | Patches Electron preload, main, and renderer bundles to embed the 1-click **MFG 6× + VRAM Bypass** installer (`resources/silver/mfg6x/`), backup/restore uninstaller, `2×–6×` + Dynamic MFG controls, in-game Ray Tracing toggle, and **Fast Launch** automation (`resources/silver/scripts/FastLaunch-SilverPalace.ps1`). |
 | `testmfg.cjs` | Automated Node.js test suite (Acorn AST check, `ReShade.ini` round-trip, and end-to-end mock install / Ray Tracing toggle / uninstall verification). |
 | `fix2.py` / `testfix.cjs` | Adds Retry UX handling when the official Silver Palace Launcher is open during mod changes. |
 | `pack.py` / `verify.py` / `zip174.py` | Repacks `resources/app.asar`, verifies exact modified entries, and builds `SilverPalace-Toolbox-1.7.4.zip` with the bundled `resources/silver/mfg6x/` payload. |
