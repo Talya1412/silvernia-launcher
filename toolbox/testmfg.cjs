@@ -15,16 +15,18 @@ ac.parse(cjs, { ecmaVersion: 'latest', sourceType: 'script' });
 ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
 console.log('AST parse OK (preload + main + renderer)');
 
-// Verify preload & IPC bindings + AboutPage repo link
-for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLatency', 'setFastBoot', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp', 'viConfigGet', 'viConfigSet', 'consolidateInGame']) {
+// Verify preload & IPC bindings + embedded Vietnamese tools/wiki
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLatency', 'setFastBoot', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp', 'viConfigGet', 'viConfigSet', 'consolidateInGame', 'openWebUrl']) {
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
 assert(cjs.includes('github:"https://github.com/Talya1412/silvernia-launcher"'), 'Missing Talya1412/silvernia-launcher repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
-assert(cjs.includes('wiki:"https://sp.csxylic.com"'), 'Missing SilverPalaceWiki URL in openLink allowlist');
-assert(cjs.includes('toolkit:"https://github.com/Heluowen/SilverPalace-Toolkit"'), 'Missing SilverPalace-Toolkit URL in openLink allowlist');
-assert(cjs.includes('wallpaper:"https://hshhs910.github.io/silver-palace-loading/"'), 'Missing silver-palace-loading URL in openLink allowlist');
+assert(cjs.includes('sptools:"https://silverpalacetools.com/vi"'), 'Missing SilverPalaceTools URL in openLink allowlist');
+assert(cjs.includes('wikivn:"https://silverpalacewikivietnam.com/"'), 'Missing Wiki Viet Nam URL in openLink allowlist');
+assert(!cjs.includes('sp.csxylic.com') && !cjs.includes('SilverPalace-Toolkit') && !cjs.includes('silver-palace-loading'), 'Removed external Wiki/Gacha/4K links must not remain in main');
+assert(!js.includes('sp.csxylic.com') && !js.includes('SilverPalace-Toolkit') && !js.includes('silver-palace-loading') && !js.includes('Nền 4K'), 'Removed external Wiki/Gacha/4K links must not remain in renderer');
+assert(cjs.includes('webviewTag:!0') && cjs.includes('will-attach-webview') && cjs.includes('setDisplayMediaRequestHandler') && cjs.includes('persist:silvernia-web'), 'Missing secure Electron <webview> & Live-Map DisplayMedia setup in main');
 assert(cjs.includes('workshop:"https://gamebanana.com/games/24145"'), 'Missing GameBanana workshop URL');
 assert(cjs.includes('function T1(a,e,t,s){return"silver"}function I1(a,e){return"silver"}'), 'Main process must lock edition unconditionally to Silver Palace');
 assert(cjs.includes('appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"'), 'Main process must rebrand to SilverniaLauncher.exe while preserving SilverPalaceToolbox userData');
@@ -63,7 +65,7 @@ assert(cjs.includes('addon:""'), 'Redundant filter addon deployment must be disa
 assert(cjs.includes('NRUiRenderer:e.compatPanel?"0":"1",'), 'qp() must default NRUiRenderer to "1" (sleek native DLSS5 NR panel)');
 assert(cjs.includes('b3570b9b701048599c32c13667ca8a910e160bd256b1f25816714106d2d22115'), 'Zg must include v1.2 sp_pak_mount.asi hash for auto-upgrade to v1.3');
 assert(js.includes('viConfigSet') && js.includes('Be Vietnam Pro') && js.includes('Ẩn UID'), 'Renderer must expose integrated ViTools Font & UID controls');
-assert(js.includes('consolidateInGame') && js.includes('Alt+Home') && js.includes('setFastBoot') && js.includes('sp.csxylic.com'), 'Renderer must expose restored native overlay controls, UE5 FastBoot & community links');
+assert(js.includes('consolidateInGame') && js.includes('Alt+Home') && js.includes('setFastBoot') && js.includes('SilverWebPane') && js.includes('https://silverpalacetools.com/vi/pull-plan') && js.includes('https://silverpalacewikivietnam.com/cases'), 'Renderer must expose restored native overlay controls, UE5 FastBoot & embedded SilverPalaceTools + Wiki Viet Nam workspaces');
 
 // 1. Test ReShade.ini Kp() & qp() round-trip (v1.7.5)
 const ltStart = cjs.indexOf('zt={frameGen:');

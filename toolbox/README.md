@@ -1,13 +1,18 @@
-# Silver Palace Toolbox 1.7.4 — All-in-One Build Scripts
+# Silvernia Launcher — Electron Patch & Packaging Pipeline
 
-This folder contains the patch, test, and packaging scripts that build the all-in-one **Silver Palace Toolbox v1.7.4** archive (`SilverPalace-Toolbox-1.7.4.zip`) on [GitHub Releases](https://github.com/Talya1412/silverpalace-mfg6x/releases/latest).
+Thư mục này chứa 3 công cụ cốt lõi để vá, kiểm thử và đóng gói lớp giao diện Electron (`resources/app.asar`) của **Silvernia Launcher v1.7.5**:
 
-## Key Files
-
-| File | Purpose |
+| Tệp | Chức năng |
 | --- | --- |
-| `mfg6x.py` | Patches Electron preload, main, and renderer bundles to embed the 1-click **MFG 6× + VRAM Bypass** installer (`resources/silver/mfg6x/`), backup/restore uninstaller, `2×–6×` + Dynamic MFG controls, in-game Ray Tracing toggle, and **Fast Launch** automation (`resources/silver/scripts/FastLaunch-SilverPalace.ps1`). |
-| `testmfg.cjs` | Automated Node.js test suite (Acorn AST check, `ReShade.ini` round-trip, and end-to-end mock install / Ray Tracing toggle / uninstall verification). |
-| `fix2.py` / `testfix.cjs` | Adds Retry UX handling when the official Silver Palace Launcher is open during mod changes. |
-| `pack.py` / `verify.py` / `zip174.py` | Repacks `resources/app.asar`, verifies exact modified entries, and builds `SilverPalace-Toolbox-1.7.4.zip` with the bundled `resources/silver/mfg6x/` payload. |
-| `build.cjs`, `vi.json`, `characters.json`, `locales/vi-VN.json` | Optional community Vietnamese UI localization files and string QA helpers (`qa.cjs`, `scan.cjs`, `missing.cjs`). |
+| `mfg6x.py` | Vá idempotent 3 bundle (`preload`, `main`, `renderer`): MFG 6× + VRAM Bypass, Low-Latency, UE5 FastBoot, Rust FastLaunch v2, Multi-Source Workshop, hàng đợi mod khi đang chơi, quét xung đột `.utoc`/`.pak`, tích hợp Việt hóa/UID/Font, và nhúng `<webview>` an toàn cho **SilverPalaceTools** + **Wiki Việt Nam** (kèm hỗ trợ Live Map Position). |
+| `testmfg.cjs` | Bộ kiểm thử Node.js (Acorn AST check cho cả 3 bundle, round-trip `ReShade.ini`, test end-to-end MFG 6× / UE5 FastBoot / Overlay gốc / xung đột `.utoc` / Extra Mods / `sp_pak_mount.asi` / webview allowlist). |
+| `pack.py` | Đóng gói lại `resources/app.asar` độc lập (kèm CSS giao diện & CSP sạch) và xác minh SHA-256 toàn bộ mục bên trong. |
+
+## Quy trình chạy (trong thư mục work `v175`)
+
+```powershell
+python mfg6x.py
+python mfg6x.py   # kiểm tra idempotency lần 2
+node testmfg.cjs
+python pack.py
+```

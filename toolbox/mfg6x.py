@@ -26,6 +26,7 @@ new_pre_t = (
     'viConfigGet:"sp:toolbox:vi-config-get",'
     'viConfigSet:"sp:toolbox:vi-config-set",'
     'consolidateInGame:"sp:toolbox:consolidate-ingame",'
+    'openWebUrl:"sp:toolbox:open-web-url",'
 )
 assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
 pre = pre.replace(old_pre_t, new_pre_t, 1)
@@ -74,6 +75,7 @@ new_pre_w = (
     'viConfigGet:()=>s(a.viConfigGet),'
     'viConfigSet:e=>s(a.viConfigSet,e),'
     'consolidateInGame:()=>s(a.consolidateInGame),'
+    'openWebUrl:e=>s(a.openWebUrl,e),'
 )
 assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
 pre = pre.replace(old_pre_w, new_pre_w, 1)
@@ -121,13 +123,13 @@ if 'RenoDX.MFGUnlock' not in cjs[cjs.index('function qp('):cjs.index('async func
 else:
     cjs = cjs.replace('RuntimeSelectionMode:"0"}:{})', 'RuntimeSelectionMode:"1"}:{})', 1)
 
-# 1d. Allowlist Silvernia Launcher repo, GameBanana Workshop, Viet Hoa & safe community tools (Wiki, Gacha Toolkit, 4K Loading) in Fy, J.openLink & K.openLink (100% idempotent)
+# 1d. Allowlist Silvernia Launcher repo, GameBanana Workshop, SilverPalaceTools & Wiki Viet Nam links in Fy, J.openLink & K.openLink (100% idempotent)
 fy_start = 'const Fy={'
 fy_end = '};'
 assert fy_start in cjs, "Fy anchor not found"
 i_fys = cjs.index(fy_start)
 i_fye = cjs.index(fy_end, i_fys) + len(fy_end)
-new_ry = 'const Fy={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",workshop:"https://gamebanana.com/games/24145",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",wiki:"https://sp.csxylic.com",toolkit:"https://github.com/Heluowen/SilverPalace-Toolkit",wallpaper:"https://hshhs910.github.io/silver-palace-loading/",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};'
+new_ry = 'const Fy={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",workshop:"https://gamebanana.com/games/24145",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",sptools:"https://silverpalacetools.com/vi",wikivn:"https://silverpalacewikivietnam.com/",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};'
 cjs = cjs[:i_fys] + new_ry + cjs[i_fye:]
 
 j_open_start = 'L.ipcMain.handle(J.openLink,async(o,r)=>{const c=u.z.enum(['
@@ -135,13 +137,13 @@ j_open_end = ']).parse(r);await un(Fy[c],'
 assert j_open_start in cjs and j_open_end in cjs, "J.openLink anchor not found"
 i_jos = cjs.index(j_open_start) + len(j_open_start)
 i_joe = cjs.index(j_open_end, i_jos)
-cjs = cjs[:i_jos] + '"github","site","workshop","mfg6x","viethoa","wiki","toolkit","wallpaper","upstream"' + cjs[i_joe:]
+cjs = cjs[:i_jos] + '"github","site","workshop","mfg6x","viethoa","sptools","wikivn","upstream"' + cjs[i_joe:]
 
 ko_tail = ',s}const hv="AZP2"'
 assert ko_tail in cjs, "K.openLink tail anchor not found"
 i_koe = cjs.index(ko_tail)
 i_kos = cjs.rindex('const o={github:"https://github.com/', 0, i_koe)
-new_xopen = 'const o={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",wiki:"https://sp.csxylic.com",toolkit:"https://github.com/Heluowen/SilverPalace-Toolkit",wallpaper:"https://hshhs910.github.io/silver-palace-loading/",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};return L.ipcMain.handle(K.openLink,async(r,c)=>{r.sender===e()?.webContents&&await un(o[u.z.enum(["github","site","mfg6x","viethoa","wiki","toolkit","wallpaper","upstream"]).parse(c)],e(),a.lang)})'
+new_xopen = 'const o={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",sptools:"https://silverpalacetools.com/vi",wikivn:"https://silverpalacewikivietnam.com/",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};return L.ipcMain.handle(K.openLink,async(r,c)=>{r.sender===e()?.webContents&&await un(o[u.z.enum(["github","site","mfg6x","viethoa","sptools","wikivn","upstream"]).parse(c)],e(),a.lang)})'
 cjs = cjs[:i_kos] + new_xopen + cjs[i_koe:]
 
 # 1e. Register channels in J and IPC handlers (idempotent via fixed anchors)
@@ -165,6 +167,7 @@ j_extra = (
     'viConfigGet:"sp:toolbox:vi-config-get",'
     'viConfigSet:"sp:toolbox:vi-config-set",'
     'consolidateInGame:"sp:toolbox:consolidate-ingame",'
+    'openWebUrl:"sp:toolbox:open-web-url",'
 )
 cjs = cjs[:i_js] + j_extra + cjs[i_je:]
 
@@ -188,6 +191,7 @@ ipc_extra = (
     't(J.viConfigGet,()=>a.core.viConfigGet()),'
     't(J.viConfigSet,o=>a.core.viConfigSet(o)),'
     't(J.consolidateInGame,()=>a.core.consolidateInGame()),'
+    't(J.openWebUrl,async o=>{const u2=u.z.string().url().parse(o);const h=new URL(u2).hostname.toLowerCase();if(!/^https:$/i.test(new URL(u2).protocol)||!(h==="silverpalacetools.com"||h.endsWith(".silverpalacetools.com")||h==="silverpalacewikivietnam.com"||h.endsWith(".silverpalacewikivietnam.com")))throw new Error("Blocked external URL");await L.shell.openExternal(u2);return{ok:!0}}),'
 )
 cjs = cjs[:i_is] + ipc_extra + cjs[i_ie:]
 
@@ -514,6 +518,29 @@ cjs = cjs[:i_sss] + new_ss_block + cjs[i_sse:]
 
 cjs = cjs.replace('backgroundColor:"#fdf3dc",title:ss[_s].name.zh,', 'backgroundColor:"#14100d",title:ss[_s].name.en,', 1)
 cjs = cjs.replace('relaunchDisplayName:t.name.zh', 'relaunchDisplayName:t.name.en', 1)
+
+# 1m. Enable sandboxed <webview> for embedded SilverPalaceTools & Wiki Viet Nam workspaces + native Live-Map DisplayMedia capture (100% idempotent!)
+wp_old = 'contextIsolation:!0,sandbox:!0,nodeIntegration:!1,webSecurity:!0,spellcheck:!1,devTools:!L.app.isPackaged'
+wp_new = 'contextIsolation:!0,sandbox:!0,nodeIntegration:!1,webSecurity:!0,webviewTag:!0,spellcheck:!1,devTools:!L.app.isPackaged'
+if wp_old in cjs:
+    cjs = cjs.replace(wp_old, wp_new, 1)
+assert 'webviewTag:!0' in cjs, "BrowserWindow webviewTag patch failed"
+
+wv_hook_start = 'Dd&&a.webContents.once("did-finish-load",()=>{G1(a,Dd)}),'
+wv_hook_end   = 'a.webContents.setWindowOpenHandler(()=>({action:"deny"})),'
+assert wv_hook_start in cjs and wv_hook_end in cjs, "BrowserWindow webview hook anchors not found"
+i_wvs = cjs.index(wv_hook_start) + len(wv_hook_start)
+i_wve = cjs.index(wv_hook_end, i_wvs)
+wv_hook_code = (
+    '(()=>{const _ok=u2=>{try{const p2=new URL(u2),h=p2.hostname.toLowerCase();return p2.protocol==="https:"&&(h==="silverpalacetools.com"||h.endsWith(".silverpalacetools.com")||h==="silverpalacewikivietnam.com"||h.endsWith(".silverpalacewikivietnam.com"))}catch{return!1}},'
+    '_auth=u2=>{try{const p2=new URL(u2),h=p2.hostname.toLowerCase();return p2.protocol==="https:"&&/(?:^|\\.)(?:accounts\\.google\\.com|discord\\.com|discordapp\\.com|github\\.com|facebook\\.com)$/i.test(h)}catch{return!1}};'
+    'a.webContents.on("will-attach-webview",(ev,wp,pr)=>{delete wp.preload,wp.nodeIntegration=!1,wp.contextIsolation=!0,wp.sandbox=!0,wp.webSecurity=!0,_ok(pr.src)||ev.preventDefault()});'
+    'a.webContents.on("did-attach-webview",(ev,wc)=>{wc.setWindowOpenHandler(({url:u2})=>_ok(u2)?(wc.loadURL(u2),{action:"deny"}):_auth(u2)?{action:"allow"}:(/^https?:\\/\\//i.test(u2)&&L.shell.openExternal(u2).catch(()=>{}),{action:"deny"}))});'
+    'const _ses=L.session.fromPartition("persist:silvernia-web");'
+    'if(!_ses.__spWebInit){_ses.__spWebInit=!0;_ses.setPermissionRequestHandler((wc,perm,cb)=>cb(["clipboard-read","clipboard-sanitized-write","display-capture","media","fullscreen"].includes(perm)));'
+    'typeof _ses.setDisplayMediaRequestHandler==="function"&&_ses.setDisplayMediaRequestHandler((req,cb)=>{L.desktopCapturer.getSources({types:["window","screen"]}).then(srcs=>{const g=srcs.find(x=>/silver\\s*palace/i.test(x.name)&&!/silvernia|launcher/i.test(x.name))||srcs.find(x=>/silver\\s*palace/i.test(x.name))||srcs.find(x=>String(x.id||"").startsWith("screen:"))||srcs[0];cb(g?{video:g}:{})}).catch(()=>cb({}))})}})(),'
+)
+cjs = cjs[:i_wvs] + wv_hook_code + cjs[i_wve:]
 old_wr_lang = 'await a.load(),a.value.lang||await a.setLang(L.app.getLocale().toLowerCase().startsWith("zh")?"zh":"en");'
 new_wr_lang = 'await a.load(),a.value.lang!=="en"&&await a.setLang("en");'
 if old_wr_lang in cjs:
@@ -1274,21 +1301,13 @@ new_about_page = '''function AboutPage() {
         /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }),
         " Talya1412/silvernia-launcher"
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("viethoa"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
-        " Việt hóa · silverpalacetools.com"
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("sptools"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Wrench, { size: 15 }),
+        " SilverPalaceTools (Tiếng Việt)"
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("wiki"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
-        " Wiki · sp.csxylic.com"
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("toolkit"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Sparkles, { size: 15 }),
-        " Thống kê Gacha (Toolkit)"
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("wallpaper"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
-        " Nền 4K Loading (WebGL2)"
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("wikivn"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(MapPin, { size: 15 }),
+        " Silver Palace Wiki Việt Nam"
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("site"), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
@@ -1310,10 +1329,9 @@ i_hcs = js.index(hcs_a) + len(hcs_a)
 i_hce = js.index(hce_a, i_hcs)
 new_h_credits = '''
     /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: "Silvernia" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Silver Palace Community Wiki (sp.csxylic.com)", onClick: () => void window.silver.openLink("wiki"), children: "Wiki" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "SilverPalace-Toolkit (Thống kê Gacha & Hồ sơ thám tử)", onClick: () => void window.silver.openLink("toolkit"), children: "Gacha" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Cảnh nền Loading 4K WebGL2 (hshhs910)", onClick: () => void window.silver.openLink("wallpaper"), children: "Nền 4K" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("viethoa"), children: "Việt hóa" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở SilverPalaceTools ngay trong launcher", onClick: () => openInAppSite("sptools", "https://silverpalacetools.com/vi"), children: "SilverPalaceTools" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở Silver Palace Wiki Việt Nam ngay trong launcher", onClick: () => openInAppSite("wikivn", "https://silverpalacewikivietnam.com/"), children: "Wiki Việt Nam" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở Bản đồ tương tác (5.263 điểm + Vị trí trực tiếp)", onClick: () => openInAppSite("wikivn", "https://silverpalacewikivietnam.com/map"), children: "Bản đồ" }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("github"), children: "GitHub" }),
 '''
 js = js[:i_hcs] + new_h_credits.replace("\n", nl) + js[i_hce:]
@@ -2716,11 +2734,317 @@ if ens_a in js:
     i_ene = js.index(en_end, i_ens)
     js = js[:i_ens] + '}\n'.replace("\n", nl) + js[i_ene:]
 
-# 2k-3. Remove "Trò chơi khác" (games) tab from sidebar NAV
-nav_games = '  { page: "games", zh: "其他游戏", en: "Trò chơi khác", icon: Library },\n'.replace("\n", nl)
-if nav_games in js:
-    js = js.replace(nav_games, '', 1)
+# 2k-3. Update sidebar NAV, PRIMARY_NAV & SILVER_ICONS: remove Azur "games" tab, add embedded SilverPalaceTools & Wiki Viet Nam workspaces (100% idempotent!)
+nav_start = 'const NAV = ['
+nav_end   = '];'
+assert nav_start in js, "NAV anchor not found"
+i_nvs = js.index(nav_start)
+i_nve = js.index(nav_end, i_nvs) + len(nav_end)
+new_nav = '''const NAV = [
+  { page: "home", zh: "开始游戏", en: "Chơi", icon: Gamepad2 },
+  { page: "frame", zh: "DLSS5与帧生成", en: "DLSS5 và FG", icon: Sparkles },
+  { page: "filters", zh: "画面滤镜", en: "Bộ lọc", icon: Palette },
+  { page: "mods", zh: "Mod 管理", en: "Mod", icon: Puzzle },
+  { page: "presets", zh: "预设管理", en: "Cấu hình", icon: Bookmark },
+  { page: "sptools", zh: "SilverPalaceTools", en: "SilverPalaceTools", icon: Wrench },
+  { page: "wikivn", zh: "Wiki Việt Nam", en: "Wiki Việt Nam", icon: MapPin },
+  { page: "keys", zh: "快捷键", en: "Phím tắt", icon: Keyboard },
+  { page: "diag", zh: "诊断与日志", en: "Chẩn đoán", icon: HeartPulse },
+  { page: "restore", zh: "恢复与卸载", en: "Khôi phục", icon: LifeBuoy },
+  { page: "update", zh: "软件更新", en: "Cập nhật", icon: RefreshCw },
+  { page: "about", zh: "关于", en: "Giới thiệu", icon: Info }
+];'''
+js = js[:i_nvs] + new_nav.replace("\n", nl) + js[i_nve:]
 assert 'page: "games"' not in js[js.index('const NAV = ['):js.index('];', js.index('const NAV = ['))], "NAV still contains games tab"
+
+pnav_start = 'const PRIMARY_NAV = '
+pnav_end   = 'const SYSTEM_NAV = '
+assert pnav_start in js and pnav_end in js, "PRIMARY_NAV anchor not found"
+i_pns = js.index(pnav_start)
+i_pne = js.index(pnav_end, i_pns)
+js = js[:i_pns] + 'const PRIMARY_NAV = NAV.filter((item) => ["home", "frame", "filters", "mods", "presets", "sptools", "wikivn"].includes(item.page));' + nl + js[i_pne:]
+
+sicon_old = '  presets: Bookmark,\n  keys: HudKeyIcon,'.replace("\n", nl)
+sicon_new = '  presets: Bookmark,\n  sptools: Wrench,\n  wikivn: MapPin,\n  keys: HudKeyIcon,'.replace("\n", nl)
+if '  sptools: Wrench,' not in js:
+    assert sicon_old in js, "SILVER_ICONS anchor not found"
+    js = js.replace(sicon_old, sicon_new, 1)
+
+# 2l. Persistent keep-alive embedded workspaces for silverpalacetools.com/vi & silverpalacewikivietnam.com (100% idempotent!)
+sc_start = 'const SP_WEB_SITES = {' if 'const SP_WEB_SITES = {' in js else 'function SilverContent({ page }) {'
+sc_end   = 'function SilverMain({ page, busy: busy2 }) {'
+assert sc_start in js and sc_end in js, "SilverContent slice anchors not found"
+i_scs = js.index(sc_start)
+i_sce = js.index(sc_end, i_scs)
+embedded_web_code = r'''const SP_WEB_SITES = {
+  sptools: {
+    title: "SilverPalaceTools",
+    homeUrl: "https://silverpalacetools.com/vi",
+    quick: [
+      { label: "Trang chủ", url: "https://silverpalacetools.com/vi" },
+      { label: "Bản đồ", url: "https://silverpalacetools.com/vi/map" },
+      { label: "Tracker Gacha", url: "https://silverpalacetools.com/vi/tracker" },
+      { label: "Tier List", url: "https://silverpalacetools.com/vi/tier-list" },
+      { label: "Nhân vật", url: "https://silverpalacetools.com/vi/characters" },
+      { label: "Đội hình", url: "https://silverpalacetools.com/vi/team-comps" },
+      { label: "Pull Plan", url: "https://silverpalacetools.com/vi/pull-plan" },
+      { label: "Planner", url: "https://silverpalacetools.com/vi/planner" },
+      { label: "Quay thử", url: "https://silverpalacetools.com/vi/gacha-simulator" },
+      { label: "Giftcode", url: "https://silverpalacetools.com/vi/code" },
+      { label: "Hướng dẫn", url: "https://silverpalacetools.com/vi/guides" }
+    ],
+    more: [
+      { label: "Thống kê Gacha toàn cầu", url: "https://silverpalacetools.com/vi/tracker/overall" },
+      { label: "Thống kê sở hữu nhân vật", url: "https://silverpalacetools.com/vi/tracker/ownership" },
+      { label: "Build Card (Hồ sơ)", url: "https://silverpalacetools.com/vi/profile" },
+      { label: "Event Planner", url: "https://silverpalacetools.com/vi/event-planner" },
+      { label: "Tính lượt quay", url: "https://silverpalacetools.com/vi/pull-calculator" },
+      { label: "Motive", url: "https://silverpalacetools.com/vi/motives" },
+      { label: "Epiphany", url: "https://silverpalacetools.com/vi/epiphanies" },
+      { label: "Implement", url: "https://silverpalacetools.com/vi/implements" },
+      { label: "Catalyst", url: "https://silverpalacetools.com/vi/catalysts" },
+      { label: "Vật phẩm", url: "https://silverpalacetools.com/vi/items" },
+      { label: "Công thức", url: "https://silverpalacetools.com/vi/recipes" },
+      { label: "Thành tựu", url: "https://silverpalacetools.com/vi/achievements" },
+      { label: "Silvercraft", url: "https://silverpalacetools.com/vi/silvercrafts" },
+      { label: "Quái vật", url: "https://silverpalacetools.com/vi/monsters" },
+      { label: "Sự kiện", url: "https://silverpalacetools.com/vi/events" },
+      { label: "Tin tức", url: "https://silverpalacetools.com/vi/news" },
+      { label: "Việt hóa (Trang web)", url: "https://silverpalacetools.com/vi/viet-hoa" }
+    ]
+  },
+  wikivn: {
+    title: "Wiki Việt Nam",
+    homeUrl: "https://silverpalacewikivietnam.com/",
+    quick: [
+      { label: "Trang chủ", url: "https://silverpalacewikivietnam.com/" },
+      { label: "Bản đồ (5.263)", url: "https://silverpalacewikivietnam.com/map" },
+      { label: "Vụ án (27)", url: "https://silverpalacewikivietnam.com/cases" },
+      { label: "Tracker Gacha", url: "https://silverpalacewikivietnam.com/tracker" },
+      { label: "Tier List", url: "https://silverpalacewikivietnam.com/tier-list" },
+      { label: "Đội hình", url: "https://silverpalacewikivietnam.com/best-teams" },
+      { label: "Nhân vật", url: "https://silverpalacewikivietnam.com/characters" },
+      { label: "Build", url: "https://silverpalacewikivietnam.com/builds" },
+      { label: "Giftcode", url: "https://silverpalacewikivietnam.com/codes" },
+      { label: "Tra UID", url: "https://silverpalacewikivietnam.com/showcase" },
+      { label: "Quay thử", url: "https://silverpalacewikivietnam.com/gacha-simulator" }
+    ],
+    more: [
+      { label: "Cốt truyện", url: "https://silverpalacewikivietnam.com/story" },
+      { label: "Hồ sơ Silvernia", url: "https://silverpalacewikivietnam.com/silvernia-files" },
+      { label: "Lệnh truy nã (18 mục tiêu)", url: "https://silverpalacewikivietnam.com/bounties" },
+      { label: "Nhiệm vụ phụ", url: "https://silverpalacewikivietnam.com/quests" },
+      { label: "Motive", url: "https://silverpalacewikivietnam.com/motives" },
+      { label: "Epiphany", url: "https://silverpalacewikivietnam.com/epiphanies" },
+      { label: "Implement", url: "https://silverpalacewikivietnam.com/implements" },
+      { label: "Catalyst", url: "https://silverpalacewikivietnam.com/catalysts" },
+      { label: "Tính lượt quay", url: "https://silverpalacewikivietnam.com/pull-count" },
+      { label: "Kế hoạch nâng cấp (Planner)", url: "https://silverpalacewikivietnam.com/planner" },
+      { label: "Hướng dẫn tổng hợp", url: "https://silverpalacewikivietnam.com/guides" },
+      { label: "HD Vị trí trực tiếp (Live Map)", url: "https://silverpalacewikivietnam.com/guides/map-live-position" },
+      { label: "Lịch sự kiện", url: "https://silverpalacewikivietnam.com/events" },
+      { label: "Tin mới nhất", url: "https://silverpalacewikivietnam.com/news" },
+      { label: "Silvercraft", url: "https://silverpalacewikivietnam.com/silvercrafts" },
+      { label: "Nguyên liệu", url: "https://silverpalacewikivietnam.com/materials" },
+      { label: "Phần thưởng", url: "https://silverpalacewikivietnam.com/rewards" },
+      { label: "Kẻ địch", url: "https://silverpalacewikivietnam.com/enemies" },
+      { label: "Quà tặng nhân vật", url: "https://silverpalacewikivietnam.com/gifts" },
+      { label: "Món ăn", url: "https://silverpalacewikivietnam.com/food" },
+      { label: "Hilbert's Hotel", url: "https://silverpalacewikivietnam.com/hilberts-hotel" },
+      { label: "Scarlet Gambit", url: "https://silverpalacewikivietnam.com/scarlet-gambit" }
+    ]
+  }
+};
+const useWebNav = create(() => ({
+  urls: { sptools: SP_WEB_SITES.sptools.homeUrl, wikivn: SP_WEB_SITES.wikivn.homeUrl },
+  seq: { sptools: 0, wikivn: 0 },
+  visited: { sptools: false, wikivn: false }
+}));
+function openInAppSite(site, url) {
+  useWebNav.setState((st) => ({
+    urls: { ...st.urls, [site]: url || SP_WEB_SITES[site].homeUrl },
+    seq: { ...st.seq, [site]: (st.seq[site] || 0) + 1 },
+    visited: { ...st.visited, [site]: true }
+  }));
+  useStore$1.getState().setPage(site);
+}
+function SilverWebPane({ site, active }) {
+  const cfg = SP_WEB_SITES[site];
+  const reqUrl = useWebNav((s) => s.urls[site]);
+  const reqSeq = useWebNav((s) => s.seq[site]);
+  const wvRef = reactExports.useRef(null);
+  const initUrlRef = reactExports.useRef(reqUrl || cfg.homeUrl);
+  const lastSeqRef = reactExports.useRef(reqSeq);
+  const [curUrl, setCurUrl] = reactExports.useState(initUrlRef.current);
+  const [loading, setLoading] = reactExports.useState(true);
+  const [canBack, setCanBack] = reactExports.useState(false);
+  const [canFwd, setCanFwd] = reactExports.useState(false);
+  reactExports.useEffect(() => {
+    const el = wvRef.current;
+    if (!el) return;
+    const syncNav = () => {
+      try {
+        const u = el.getURL?.();
+        if (u) setCurUrl(u);
+        setCanBack(!!el.canGoBack?.());
+        setCanFwd(!!el.canGoForward?.());
+      } catch {}
+    };
+    const onStart = () => setLoading(true);
+    const onStop = () => { setLoading(false); syncNav(); };
+    const onNav = (e) => { if (e?.url) setCurUrl(e.url); syncNav(); };
+    el.addEventListener("did-start-loading", onStart);
+    el.addEventListener("did-stop-loading", onStop);
+    el.addEventListener("did-fail-load", onStop);
+    el.addEventListener("did-navigate", onNav);
+    el.addEventListener("did-navigate-in-page", onNav);
+    return () => {
+      el.removeEventListener("did-start-loading", onStart);
+      el.removeEventListener("did-stop-loading", onStop);
+      el.removeEventListener("did-fail-load", onStop);
+      el.removeEventListener("did-navigate", onNav);
+      el.removeEventListener("did-navigate-in-page", onNav);
+    };
+  }, []);
+  reactExports.useEffect(() => {
+    if (reqSeq === lastSeqRef.current) return;
+    lastSeqRef.current = reqSeq;
+    const el = wvRef.current;
+    if (el && reqUrl) {
+      setCurUrl(reqUrl);
+      try { el.loadURL(reqUrl); } catch { el.setAttribute("src", reqUrl); }
+    }
+  }, [reqSeq, reqUrl]);
+  const goTo = (url) => {
+    if (!url) return;
+    setCurUrl(url);
+    const el = wvRef.current;
+    if (el) {
+      try { el.loadURL(url); } catch { el.setAttribute("src", url); }
+    }
+  };
+  const norm = (u) => String(u || "").replace(/\/+$/, "");
+  const curNorm = norm(curUrl.split(/[?#]/)[0]);
+  const isMap = /\/map(?:$|[/?#])/i.test(curUrl);
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+    className: "sp-web-pane",
+    style: { display: active ? "flex" : "none" },
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+        className: "sp-web-bar",
+        children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+            className: "sp-web-nav",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "sp-web-navbtn",
+                disabled: !canBack,
+                title: "Quay lại",
+                onClick: () => { try { wvRef.current?.goBack?.(); } catch {} },
+                children: /* @__PURE__ */ jsxRuntimeExports.jsx(ArrowLeft, { size: 14 })
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "sp-web-navbtn",
+                disabled: !canFwd,
+                title: "Đi tiếp",
+                onClick: () => { try { wvRef.current?.goForward?.(); } catch {} },
+                children: /* @__PURE__ */ jsxRuntimeExports.jsx(ArrowRight, { size: 14 })
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "sp-web-navbtn",
+                title: "Tải lại trang",
+                onClick: () => { try { wvRef.current?.reload?.(); } catch {} },
+                children: /* @__PURE__ */ jsxRuntimeExports.jsx(RotateCw, { size: 14, className: loading ? "sp-spin" : "" })
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+            className: "sp-web-pills",
+            children: cfg.quick.map((item) => {
+              const on = curNorm === norm(item.url);
+              return /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: `sp-web-pill ${on ? "on" : ""}`,
+                onClick: () => goTo(item.url),
+                children: item.label
+              }, item.url);
+            })
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+            className: "sp-web-actions",
+            children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("select", {
+                className: "sp-web-select",
+                value: "",
+                "aria-label": "Tất cả mục " + cfg.title,
+                onChange: (e) => { if (e.target.value) goTo(e.target.value); },
+                children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "", children: "Thêm mục ▾" }),
+                  cfg.more.map((m) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: m.url, children: m.label }, m.url))
+                ]
+              }),
+              site === "sptools" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "sp-web-pill accent",
+                title: "Mở bảng tích hợp cài Việt hóa, Ẩn UID & đổi Font chữ ngay trong Silvernia Launcher",
+                onClick: () => useStore$1.getState().setPage("frame"),
+                children: "Việt hóa · UID · Font"
+              }),
+              site === "wikivn" && isMap && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+                className: "sp-web-badge",
+                title: "Hỗ trợ sẵn Vị trí trực tiếp trong Silvernia Launcher — tự chọn cửa sổ game Silver Palace khi bạn bấm Vị trí trực tiếp trên bản đồ",
+                children: "Live Map ✓"
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
+                type: "button",
+                className: "sp-web-navbtn",
+                title: "Mở trang hiện tại trên trình duyệt ngoài",
+                onClick: () => void window.silver?.openWebUrl?.(curUrl),
+                children: /* @__PURE__ */ jsxRuntimeExports.jsx(ExternalLink, { size: 14 })
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+        className: "sp-web-stage",
+        children: [
+          loading && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-web-progress" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("webview", {
+            ref: wvRef,
+            src: initUrlRef.current,
+            partition: "persist:silvernia-web",
+            allowpopups: "true",
+            style: { flex: 1, width: "100%", height: "100%", border: "none", background: "#0e0c0a" }
+          })
+        ]
+      })
+    ]
+  });
+}
+function SilverContent({ page }) {
+  const busy2 = useStore((s) => s.busy);
+  const toast = useStore((s) => s.toast);
+  const isWeb = page === "sptools" || page === "wikivn";
+  const visited = useWebNav((s) => s.visited);
+  reactExports.useEffect(() => {
+    if (isWeb && !visited[page]) {
+      useWebNav.setState((st) => ({ visited: { ...st.visited, [page]: true } }));
+    }
+  }, [isWeb, page, visited]);
+  if (!isWeb && !silverPages[page]) return null;
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "silver-view game-pane", children: [
+    !isWeb && /* @__PURE__ */ jsxRuntimeExports.jsx(SilverMain, { page, busy: !!busy2 }, page),
+    (visited.sptools || page === "sptools") && /* @__PURE__ */ jsxRuntimeExports.jsx(SilverWebPane, { site: "sptools", active: page === "sptools" }),
+    (visited.wikivn || page === "wikivn") && /* @__PURE__ */ jsxRuntimeExports.jsx(SilverWebPane, { site: "wikivn", active: page === "wikivn" }),
+    toast && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-toast", children: toast.text })
+  ] });
+}
+'''
+js = js[:i_scs] + embedded_web_code.replace("\n", nl) + js[i_sce:]
 
 # 2k-4. Rebrand NAMES$2 to Silvernia Launcher
 n2_start = 'const NAMES$2 = {'
