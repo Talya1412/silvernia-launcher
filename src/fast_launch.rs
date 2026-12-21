@@ -21,9 +21,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, SetPriorityClass,
-    TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    SetPriorityClass, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
 use windows::Win32::UI::HiDpi::{
@@ -35,11 +35,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, HWND_NOTOPMOST, HWND_TOPMOST,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindowAsync, HWND_NOTOPMOST,
+    HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
 };
+
+const STILL_ACTIVE_CODE: u32 = 259;
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -106,14 +108,16 @@ pub fn launch_standard(launcher_exe: &Path) -> Result<String, String> {
     Ok("Official Silver Palace Launcher started.".into())
 }
 
-fn find_pid_by_names(names_lower: &[&str]) -> Option<u32> {
+fn find_all_pids_by_names(names_lower: &[&str]) -> Vec<u32> {
+    let mut out = Vec::new();
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut found = None;
         if Process32FirstW(snap, &mut entry).is_ok() {
             loop {
                 let len = entry
@@ -123,8 +127,7 @@ fn find_pid_by_names(names_lower: &[&str]) -> Option<u32> {
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
                 if names_lower.iter().any(|&t| t == name) {
-                    found = Some(entry.th32ProcessID);
-                    break;
+                    out.push(entry.th32ProcessID);
                 }
                 if Process32NextW(snap, &mut entry).is_err() {
                     break;
@@ -132,12 +135,29 @@ fn find_pid_by_names(names_lower: &[&str]) -> Option<u32> {
             }
         }
         let _ = CloseHandle(snap);
-        found
+    }
+    out
+}
+
+fn find_pid_by_names(names_lower: &[&str]) -> Option<u32> {
+    find_all_pids_by_names(names_lower).into_iter().next()
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code).is_ok();
+        let _ = CloseHandle(handle);
+        ok && code == STILL_ACTIVE_CODE
     }
 }
 
 struct EnumCtx {
     target_pid: u32,
+    include_minimized: bool,
     found_hwnd: HWND,
 }
 
@@ -146,6 +166,10 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if pid == ctx.target_pid && IsWindowVisible(hwnd).as_bool() {
+        if ctx.include_minimized && IsIconic(hwnd).as_bool() {
+            ctx.found_hwnd = hwnd;
+            return BOOL(0);
+        }
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() && (r.right - r.left) > 200 && (r.bottom - r.top) > 120 {
             ctx.found_hwnd = hwnd;
@@ -155,9 +179,10 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-fn find_main_hwnd(pid: u32) -> Option<HWND> {
+fn find_main_hwnd_opt(pid: u32, include_minimized: bool) -> Option<HWND> {
     let mut ctx = EnumCtx {
         target_pid: pid,
+        include_minimized,
         found_hwnd: HWND::default(),
     };
     unsafe {
@@ -170,14 +195,18 @@ fn find_main_hwnd(pid: u32) -> Option<HWND> {
     }
 }
 
-fn find_launcher_pid_and_hwnd() -> Option<(u32, HWND)> {
+fn find_main_hwnd(pid: u32) -> Option<HWND> {
+    find_main_hwnd_opt(pid, false)
+}
+
+fn find_launcher_pid_and_hwnd(include_minimized: bool) -> Option<(u32, HWND)> {
     for name in [
         "silverpalacelauncherglobal.exe",
         "silverpalacelauncher.exe",
         "launcher.exe",
     ] {
-        if let Some(pid) = find_pid_by_names(&[name]) {
-            if let Some(hwnd) = find_main_hwnd(pid) {
+        for pid in find_all_pids_by_names(&[name]) {
+            if let Some(hwnd) = find_main_hwnd_opt(pid, include_minimized) {
                 return Some((pid, hwnd));
             }
         }
@@ -194,7 +223,7 @@ fn bring_to_front(hwnd: HWND) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         let _ = SetForegroundWindow(hwnd);
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(40));
         let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
     }
 }
@@ -222,9 +251,9 @@ fn click_screen(x: i32, y: i32) {
 
         let sz = std::mem::size_of::<INPUT>() as i32;
         SendInput(&[make(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)], sz);
-        thread::sleep(Duration::from_millis(45));
+        thread::sleep(Duration::from_millis(15));
         SendInput(&[make(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE)], sz);
-        thread::sleep(Duration::from_millis(55));
+        thread::sleep(Duration::from_millis(25));
         SendInput(&[make(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE)], sz);
     }
 }
@@ -267,16 +296,15 @@ fn boost_priority(pid: u32) -> bool {
     }
 }
 
-fn click_launcher_start(hwnd: HWND, log: &mut dyn FnMut(&str)) -> bool {
+fn click_launcher_start(hwnd: HWND, max_polls: u32, log: &mut dyn FnMut(&str)) -> bool {
     bring_to_front(hwnd);
-    thread::sleep(Duration::from_millis(250));
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut clicked = false;
 
         if let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
-            for _ in 0..20 {
+            for _ in 0..max_polls {
                 if let Ok(root) = uia.ElementFromHandle(hwnd) {
                     if let Ok(cond) = uia.CreateTrueCondition() {
                         if let Ok(arr) = root.FindAll(TreeScope_Descendants, &cond) {
@@ -292,6 +320,13 @@ fn click_launcher_start(hwnd: HWND, log: &mut dyn FnMut(&str)) -> bool {
                                         ) || trimmed.contains("Start Game")
                                             || trimmed.contains("开始游戏");
                                         if is_start {
+                                            let enabled = el
+                                                .CurrentIsEnabled()
+                                                .map(|b| b.as_bool())
+                                                .unwrap_or(true);
+                                            if !enabled {
+                                                continue;
+                                            }
                                             if let Ok(rect) = el.CurrentBoundingRectangle() {
                                                 let w = rect.right - rect.left;
                                                 let h = rect.bottom - rect.top;
@@ -317,7 +352,7 @@ fn click_launcher_start(hwnd: HWND, log: &mut dyn FnMut(&str)) -> bool {
                 if clicked {
                     break;
                 }
-                thread::sleep(Duration::from_millis(300));
+                thread::sleep(Duration::from_millis(80));
             }
         }
         CoUninitialize();
@@ -507,6 +542,106 @@ fn launch_enabled_extra_tools(log: &mut dyn FnMut(&str)) {
     }
 }
 
+/// Terminate any stalled windowless `SilverPalaceClient-Win64-Shipping.exe` ghost processes
+/// left over from an earlier session (UE5 + Ray Tracing + ACE exit hang).
+/// Returns `Some((pid, hwnd))` if a live, visible game window is already running.
+fn check_or_clean_existing_game(log: &mut dyn FnMut(&str)) -> Option<(u32, HWND)> {
+    let pids = find_all_pids_by_names(&["silverpalaceclient-win64-shipping.exe"]);
+    if pids.is_empty() {
+        return None;
+    }
+    for &pid in &pids {
+        if let Some(hwnd) = find_main_hwnd_opt(pid, true) {
+            return Some((pid, hwnd));
+        }
+    }
+    // Every running shipping process has NO window — check if CPU is stalled (ghost zombie)
+    let cpu0: Vec<(u32, f64)> = pids
+        .iter()
+        .filter_map(|&pid| process_cpu_seconds(pid).map(|c| (pid, c)))
+        .collect();
+    thread::sleep(Duration::from_millis(200));
+    let mut cleaned = false;
+    for (pid, c0) in cpu0 {
+        if find_main_hwnd_opt(pid, true).is_some() {
+            continue;
+        }
+        let c1 = process_cpu_seconds(pid).unwrap_or(c0);
+        if (c1 - c0) < 0.05 {
+            log(&format!(
+                "Pre-launch hygiene: terminating stalled windowless ghost PID {} (CPU {:.2}s -> {:.2}s)",
+                pid, c0, c1
+            ));
+            kill_pid(pid);
+            cleaned = true;
+        }
+    }
+    if cleaned {
+        for shell_pid in find_all_pids_by_names(&["silverpalaceclient.exe"]) {
+            if find_main_hwnd_opt(shell_pid, true).is_none() {
+                kill_pid(shell_pid);
+            }
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    None
+}
+
+/// Lightweight zero-CPU exit watchdog (inspired by SipaNoLauncher's OS exit cleanup):
+/// stays quiet while Silver Palace has a window; once the window closes, if the process lingers
+/// windowless with stalled CPU for 4s (or 25s max), terminates the zombie process so RAM is freed
+/// and the next launch starts immediately.
+fn watch_game_exit_and_clean_ghost(gpid: u32, log: &mut dyn FnMut(&str)) {
+    log(&format!(
+        "Exit watchdog armed for PID {} (monitors windowless hang after exit)",
+        gpid
+    ));
+    let mut windowless_since: Option<Instant> = None;
+    let mut last_cpu: f64 = -1.0;
+    let mut stall_secs: u32 = 0;
+
+    while process_is_alive(gpid) {
+        if find_main_hwnd_opt(gpid, true).is_some() {
+            windowless_since = None;
+            last_cpu = -1.0;
+            stall_secs = 0;
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+
+        let since = *windowless_since.get_or_insert_with(Instant::now);
+        if let Some(cur_cpu) = process_cpu_seconds(gpid) {
+            if last_cpu >= 0.0 && (cur_cpu - last_cpu) < 0.05 {
+                stall_secs += 1;
+            } else {
+                stall_secs = 0;
+            }
+            last_cpu = cur_cpu;
+        } else {
+            break;
+        }
+
+        if stall_secs >= 4 || since.elapsed() >= Duration::from_secs(25) {
+            log(&format!(
+                "Watchdog: game window closed but PID {} lingered windowless (stalled {}s, elapsed {:.1}s) -> terminating ghost process",
+                gpid,
+                stall_secs,
+                since.elapsed().as_secs_f64()
+            ));
+            kill_pid(gpid);
+            for shell_pid in find_all_pids_by_names(&["silverpalaceclient.exe"]) {
+                if find_main_hwnd_opt(shell_pid, true).is_none() {
+                    kill_pid(shell_pid);
+                }
+            }
+            return;
+        }
+
+        thread::sleep(Duration::from_secs(1));
+    }
+    log(&format!("Watchdog: game PID {} exited cleanly.", gpid));
+}
+
 pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -517,7 +652,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     let log_path = log_dir.join("FastLaunch.log");
     let _ = fs::write(
         &log_path,
-        format!("=== Native Rust FastLaunch ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
+        format!("=== Native Rust FastLaunch v2 ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
     );
 
     let start = Instant::now();
@@ -534,7 +669,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         is_elevated()
     ));
 
-    // Clean stale UE backup logs
+    // Clean stale UE backup logs (fast non-blocking sweep)
     let ue_logs = game_dir.join("SilverPalace").join("Saved").join("Logs");
     if let Ok(rd) = fs::read_dir(&ue_logs) {
         for e in rd.flatten() {
@@ -547,18 +682,16 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         }
     }
 
-    // Focus game immediately if already running
-    if let Some(pid) = find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]) {
-        if let Some(hwnd) = find_main_hwnd(pid) {
-            launch_enabled_extra_tools(&mut log);
-            bring_to_front(hwnd);
-            log(&format!("Game already running (PID {}); focused", pid));
-            return Ok(());
-        }
+    // Focus live game immediately, or clean stale windowless ghost process from prior session
+    if let Some((pid, hwnd)) = check_or_clean_existing_game(&mut log) {
+        launch_enabled_extra_tools(&mut log);
+        bring_to_front(hwnd);
+        log(&format!("Game already running (PID {}); focused", pid));
+        return Ok(());
     }
 
-    // Start or locate official Launcher
-    let mut launcher = find_launcher_pid_and_hwnd();
+    // Start or locate official Launcher (including minimized windows!)
+    let mut launcher = find_launcher_pid_and_hwnd(true);
     if launcher.is_none() {
         if launcher_exe.is_file() {
             log(&format!("Starting {}", launcher_exe.display()));
@@ -566,56 +699,70 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                 .current_dir(launcher_exe.parent().unwrap_or(Path::new(".")))
                 .spawn();
         }
-        for _ in 0..60 {
-            thread::sleep(Duration::from_millis(300));
-            launcher = find_launcher_pid_and_hwnd();
+        for _ in 0..360 {
+            thread::sleep(Duration::from_millis(50));
+            launcher = find_launcher_pid_and_hwnd(true);
             if launcher.is_some() {
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(900));
     }
 
     let Some((lpid, lhwnd)) = launcher else {
         log("ERROR: Official launcher window not found");
         return Err("Official launcher window not found.".into());
     };
-    log(&format!("Launcher window ready (PID {})", lpid));
+    let _ = boost_priority(lpid);
+    log(&format!("Launcher window ready (PID {}, priority boosted)", lpid));
 
-    // Launch with Detours startup-deadlock auto-recovery (up to 3 attempts)
+    // Launch with self-healing click retry + Detours startup-deadlock auto-recovery (up to 3 attempts)
     let mut game_pid_hwnd: Option<(u32, HWND)> = None;
+    let mut tools_started = false;
     for attempt in 1..=3 {
-        if !click_launcher_start(lhwnd, &mut log) {
+        if !click_launcher_start(lhwnd, 80, &mut log) {
             log(&format!("ERROR: Could not click Start Game (attempt {})", attempt));
             return Err("Could not click Start Game on official Launcher.".into());
         }
+        let mut last_click_at = Instant::now();
+        let mut reclicks = 0u32;
         let mut spawn_time: Option<Instant> = None;
         let mut last_cpu: f64 = -1.0;
         let mut stall_ticks = 0u32;
         let mut deadlocked = false;
 
-        for _ in 0..100 {
+        for _ in 0..350 {
             if let Some(pid) = find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]) {
                 if spawn_time.is_none() {
                     spawn_time = Some(Instant::now());
-                    log(&format!("Game spawned (PID {}, attempt {})", pid, attempt));
+                    let boosted = boost_priority(pid);
+                    unsafe {
+                        let _ = ShowWindowAsync(lhwnd, SW_MINIMIZE);
+                    }
+                    log(&format!(
+                        "Game spawned (PID {}, attempt {}, AboveNormal={}); Launcher minimized immediately",
+                        pid, attempt, boosted
+                    ));
+                    if !tools_started {
+                        launch_enabled_extra_tools(&mut log);
+                        tools_started = true;
+                    }
                 }
                 if let Some(hwnd) = find_main_hwnd(pid) {
                     log(&format!("Game window created (PID {})", pid));
                     game_pid_hwnd = Some((pid, hwnd));
                     break;
                 }
-                if spawn_time.unwrap().elapsed().as_secs_f64() >= 9.0 {
+                if spawn_time.unwrap().elapsed().as_secs_f64() >= 6.0 {
                     if let Some(cur_cpu) = process_cpu_seconds(pid) {
                         if last_cpu >= 0.0 && (cur_cpu - last_cpu) < 0.03 {
                             stall_ticks += 1;
-                            if stall_ticks >= 10 {
+                            if stall_ticks >= 12 {
                                 log(&format!(
                                     "WARN: Detected startup hook deadlock (PID {}, CPU stuck at {:.2}s) -> retrying!",
                                     pid, cur_cpu
                                 ));
                                 kill_pid(pid);
-                                thread::sleep(Duration::from_secs(2));
+                                thread::sleep(Duration::from_millis(600));
                                 deadlocked = true;
                                 break;
                             }
@@ -625,8 +772,16 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                         last_cpu = cur_cpu;
                     }
                 }
+            } else if reclicks < 4 && last_click_at.elapsed() >= Duration::from_millis(2200) {
+                reclicks += 1;
+                log(&format!(
+                    "Game not spawned after 2.2s -> re-clicking Launcher Start (retry {})",
+                    reclicks
+                ));
+                let _ = click_launcher_start(lhwnd, 15, &mut log);
+                last_click_at = Instant::now();
             }
-            thread::sleep(Duration::from_millis(350));
+            thread::sleep(Duration::from_millis(100));
         }
 
         if game_pid_hwnd.is_some() || !deadlocked {
@@ -639,19 +794,15 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         return Err("Game window did not appear.".into());
     };
 
-    if boost_priority(gpid) {
-        log("CPU priority set to AboveNormal");
+    if !tools_started {
+        launch_enabled_extra_tools(&mut log);
     }
-    unsafe {
-        let _ = ShowWindowAsync(lhwnd, SW_MINIMIZE);
-    }
-    launch_enabled_extra_tools(&mut log);
     bring_to_front(ghwnd);
 
     // Poll for title screen blue swirl -> auto-click CLICK TO START
     let mut blue_hits = 0u32;
-    for _ in 0..120 {
-        if find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]).is_none() {
+    for _ in 0..350 {
+        if !process_is_alive(gpid) {
             log("Game exited early");
             return Ok(());
         }
@@ -663,7 +814,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                         "Title screen ready (swirl B-R={:.1}, left B-R={:.1})",
                         swirl_br, left_br
                     ));
-                    thread::sleep(Duration::from_millis(1200));
+                    thread::sleep(Duration::from_millis(400));
                     bring_to_front(ghwnd);
 
                     let mut rect = RECT::default();
@@ -675,15 +826,15 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                     let tx = rect.left + (w as f64 * 0.50) as i32;
                     let ty = rect.top + (h as f64 * 0.687) as i32;
 
-                    for click_try in 1..=6 {
+                    for click_try in 1..=8 {
                         click_screen(tx, ty);
                         log(&format!(
                             "Auto-clicked CLICK TO START (attempt {}) at ({},{}) [{}x{}]",
                             click_try, tx, ty, w, h
                         ));
                         let mut left_title = false;
-                        for _ in 0..6 {
-                            thread::sleep(Duration::from_millis(350));
+                        for _ in 0..5 {
+                            thread::sleep(Duration::from_millis(180));
                             if let Some((still_blue, _, _)) = is_title_screen_blue(ghwnd) {
                                 if !still_blue {
                                     left_title = true;
@@ -693,7 +844,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                         }
                         if left_title {
                             log("Title screen transitioned -> loading 3D world! FastLaunch complete.");
-                            return Ok(());
+                            break;
                         }
                     }
                     break;
@@ -702,7 +853,12 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                 blue_hits = 0;
             }
         }
-        thread::sleep(Duration::from_millis(350));
+        thread::sleep(Duration::from_millis(120));
+    }
+
+    // Stay quietly in background (~0% CPU) to clean any windowless ghost process when the user closes the game
+    if process_is_alive(gpid) {
+        watch_game_exit_and_clean_ghost(gpid, &mut log);
     }
 
     Ok(())
@@ -711,3 +867,21 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
 // Keep PWSTR imported cleanly without unused warning if needed later
 #[allow(dead_code)]
 fn _unused_marker(_: PWSTR) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_wide_appends_null_terminator() {
+        let w = to_wide("AB");
+        assert_eq!(w, vec![65u16, 66u16, 0u16]);
+    }
+
+    #[test]
+    fn current_process_reports_alive() {
+        let pid = std::process::id();
+        assert!(process_is_alive(pid));
+        assert!(!process_is_alive(u32::MAX - 3));
+    }
+}

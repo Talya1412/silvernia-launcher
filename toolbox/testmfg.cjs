@@ -16,12 +16,15 @@ ac.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
 console.log('AST parse OK (preload + main + renderer)');
 
 // Verify preload & IPC bindings + AboutPage repo link
-for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLatency', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp', 'viConfigGet', 'viConfigSet', 'consolidateInGame']) {
+for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLatency', 'setFastBoot', 'fastLaunch', 'viManifest', 'viEnable', 'viDisable', 'viSetup', 'viOpenApp', 'viConfigGet', 'viConfigSet', 'consolidateInGame']) {
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
 assert(cjs.includes('github:"https://github.com/Talya1412/silvernia-launcher"'), 'Missing Talya1412/silvernia-launcher repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
+assert(cjs.includes('wiki:"https://sp.csxylic.com"'), 'Missing SilverPalaceWiki URL in openLink allowlist');
+assert(cjs.includes('toolkit:"https://github.com/Heluowen/SilverPalace-Toolkit"'), 'Missing SilverPalace-Toolkit URL in openLink allowlist');
+assert(cjs.includes('wallpaper:"https://hshhs910.github.io/silver-palace-loading/"'), 'Missing silver-palace-loading URL in openLink allowlist');
 assert(cjs.includes('workshop:"https://gamebanana.com/games/24145"'), 'Missing GameBanana workshop URL');
 assert(cjs.includes('function T1(a,e,t,s){return"silver"}function I1(a,e){return"silver"}'), 'Main process must lock edition unconditionally to Silver Palace');
 assert(cjs.includes('appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"'), 'Main process must rebrand to SilverniaLauncher.exe while preserving SilverPalaceToolbox userData');
@@ -56,11 +59,11 @@ assert(js.includes('!["quark", "quark-backup", "pikpak"].includes(s.id)'), 'Quar
 assert(js.includes('function isBiliPak() {\n  return false;') || js.includes('function isBiliPak() {\r\n  return false;'), 'Bilibili-only PAK hint must be disabled');
 assert(!js.includes('onClick: () => openFilterNetdisk()'), 'Silver FiltersPage/UpdatePage Quark buttons must be removed');
 assert(!js.includes('onClick: () => openModuleNetdisk('), 'Silver UpdatePage Quark module buttons must be removed');
-assert(cjs.includes('const nh="silvernia-hub.addon64";'), 'Filter addon must be switched to unified silvernia-hub.addon64');
-assert(cjs.includes('NRUiRenderer:"0",'), 'qp() must force NRUiRenderer="0" for unified ReShade Home overlay');
+assert(cjs.includes('addon:""'), 'Redundant filter addon deployment must be disabled');
+assert(cjs.includes('NRUiRenderer:e.compatPanel?"0":"1",'), 'qp() must default NRUiRenderer to "1" (sleek native DLSS5 NR panel)');
 assert(cjs.includes('b3570b9b701048599c32c13667ca8a910e160bd256b1f25816714106d2d22115'), 'Zg must include v1.2 sp_pak_mount.asi hash for auto-upgrade to v1.3');
 assert(js.includes('viConfigSet') && js.includes('Be Vietnam Pro') && js.includes('Ẩn UID'), 'Renderer must expose integrated ViTools Font & UID controls');
-assert(js.includes('consolidateInGame') && js.includes('Silvernia Hub'), 'Renderer must expose unified Silvernia Hub consolidation controls');
+assert(js.includes('consolidateInGame') && js.includes('Alt+Home') && js.includes('setFastBoot') && js.includes('sp.csxylic.com'), 'Renderer must expose restored native overlay controls, UE5 FastBoot & community links');
 
 // 1. Test ReShade.ini Kp() & qp() round-trip (v1.7.5)
 const ltStart = cjs.indexOf('zt={frameGen:');
@@ -224,28 +227,37 @@ const CoreCls = new Function(
     const s3 = await core.setRayTracing(true);
     assert.strictEqual(s3.rayTracing, true);
 
-    // Test unified in-game overlay consolidation (Silvernia Hub replaces sp-filters, removes fg-stats & ReShade2.ini, disables Window=1 & NRUiRenderer=1)
+    // Test UE5 FastBoot toggle (Engine.ini startup/streaming acceleration without breaking LowLatency)
+    const sFb1 = await core.setFastBoot(true);
+    assert.strictEqual(sFb1.fastBoot, true);
+    assert.strictEqual(sFb1.lowLatency, true, 'setFastBoot(true) must preserve lowLatency keys');
+    const engFbOn = await fsp.readFile(path.join(cfgDir, 'Engine.ini'), 'utf8');
+    assert.strictEqual(Fe(engFbOn, '/Script/Engine.RendererSettings', 'r.ShaderPipelineCache.StartupMode'), '3');
+    assert.strictEqual(Fe(engFbOn, '/Script/Engine.StreamingSettings', 's.AsyncLoadingThreadEnabled'), '1');
+    const sFb0 = await core.setFastBoot(false);
+    assert.strictEqual(sFb0.fastBoot, false);
+    assert.strictEqual(sFb0.lowLatency, true, 'setFastBoot(false) must preserve lowLatency keys');
+
+    // Test restored sleek native in-game overlays (removes silvernia-hub, sp-filters, fg-stats & ReShade2.ini; restores Window=1 & NRUiRenderer=1 while keeping PerfOverlay=0 & FGStats Show=0)
+    await fsp.writeFile(path.join(binDir, 'silvernia-hub.addon64'), 'old-hub');
     await fsp.writeFile(path.join(binDir, 'sp-filters.addon64'), 'old-azur-filter');
     await fsp.writeFile(path.join(binDir, 'fg-stats.addon64'), 'old-cn-fgstats');
     await fsp.writeFile(path.join(binDir, 'ReShade2.ini'), '[GENERAL]\r\n');
-    await fsp.writeFile(path.join(binDir, 'MFGAdaUnlock.ini'), '[Panel]\r\nWindow=1\r\n[Overlay]\r\nPerfOverlay=1\r\n');
-    await fsp.writeFile(path.join(binDir, 'ReShade.ini'), '[RenoDX.DLSS5]\r\nNRUiRenderer=1\r\n[FGStats]\r\nShow=1\r\n');
+    await fsp.writeFile(path.join(binDir, 'MFGAdaUnlock.ini'), '[Panel]\r\nWindow=0\r\n[Overlay]\r\nPerfOverlay=1\r\n');
+    await fsp.writeFile(path.join(binDir, 'ReShade.ini'), '[RenoDX.DLSS5]\r\nNRUiRenderer=0\r\n[FGStats]\r\nShow=1\r\n');
     const sCons = await core.consolidateInGame();
     assert.strictEqual(sCons.unifiedOverlay, true, 'consolidateInGame must result in unifiedOverlay=true');
-    assert.strictEqual(await A(path.join(binDir, 'silvernia-hub.addon64')), true, 'silvernia-hub.addon64 must be deployed');
+    assert.strictEqual(await A(path.join(binDir, 'silvernia-hub.addon64')), false, 'silvernia-hub.addon64 must be removed');
     assert.strictEqual(await A(path.join(binDir, 'sp-filters.addon64')), false, 'sp-filters.addon64 must be removed');
     assert.strictEqual(await A(path.join(binDir, 'fg-stats.addon64')), false, 'fg-stats.addon64 must be removed');
     assert.strictEqual(await A(path.join(binDir, 'ReShade2.ini')), false, 'ReShade2.ini must be removed');
     const mfgIniAfter = await fsp.readFile(path.join(binDir, 'MFGAdaUnlock.ini'), 'utf8');
-    assert.strictEqual(Fe(mfgIniAfter, 'Panel', 'Window'), '0');
+    assert.strictEqual(Fe(mfgIniAfter, 'Panel', 'Window'), '1');
     assert.strictEqual(Fe(mfgIniAfter, 'Overlay', 'PerfOverlay'), '0');
     const rsIniAfter = await fsp.readFile(path.join(binDir, 'ReShade.ini'), 'utf8');
-    assert.strictEqual(Fe(rsIniAfter, 'RenoDX.DLSS5', 'NRUiRenderer'), '0');
+    assert.strictEqual(Fe(rsIniAfter, 'RenoDX.DLSS5', 'NRUiRenderer'), '1');
     assert.strictEqual(Fe(rsIniAfter, 'FGStats', 'Show'), '0');
-    const hubPath = path.join(resourcesSilver, 'addons', 'silvernia-hub.addon64');
-    const hubBin = await fsp.readFile(hubPath);
-    assert(hubBin.length > 50_000 && hubBin[0] === 0x4d && hubBin[1] === 0x5a, 'Bundled silvernia-hub.addon64 must be a valid PE DLL');
-    console.log('Unified in-game Silvernia Hub consolidation tests PASSED!');
+    console.log('Native in-game overlay restore & UE5 FastBoot tests PASSED!');
 
     // Uninstall & verify full restore
     const s4 = await core.uninstallMfg6x();
