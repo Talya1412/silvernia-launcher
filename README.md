@@ -52,16 +52,15 @@ Single-file portable **Silvernia Launcher v1.7.5** (`SilverniaLauncher-1.7.5.exe
 
 ---
 
-## Default In-Game Hotkeys
+## Default In-Game Hotkeys (Unified Silvernia Hub)
 
 | Hotkey | Action |
 | --- | --- |
-| `Home` | Open / close ReShade overlay |
-| `Alt + Home` | Open / close **MFG Unlock** floating panel (`2×–6×`, Dynamic MFG) |
-| `Alt + F8` | Toggle MFG performance overlay |
-| `F6` | Toggle DLSS 5 Neural Rendering |
-| `F9` / `F10` / `F11` | FreeCam / Anti-Dither (`F10` also live-mounts newly added `.pak` mods via `sp_pak_mount.asi`) / Camera Lock |
-| `Ctrl + [` / `Ctrl + ]` | Cycle ReShade filter presets |
+| `Home` | Open / close **Silvernia Hub** (single unified menu: Graphics, MFG 6×, DLSS 5 NR, Single FPS HUD, Color Filters, FreeCam/Anti-Dither & Live Mod Mount) |
+| `F6` | Quick toggle DLSS 5 Neural Rendering |
+| `Ctrl + [` / `Ctrl + ]` | Cycle ReShade color filter presets |
+| `F9` / `F10` / `F11` | FreeCam / Anti-Dither / Camera Lock |
+| `Ctrl + Shift + F10` | Live-mount newly added `.pak` mods via `sp_pak_mount.asi` v1.3 (or click inside Silvernia Hub) |
 
 ---
 

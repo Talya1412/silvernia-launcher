@@ -126,6 +126,35 @@ fn run_cmd(args: &[String]) -> Result<String, String> {
         }
         "vi-setup" => viet_hoa::download_and_run_vitools_setup(),
         "vi-open-app" => viet_hoa::launch_vitools_app(),
+        "vi-config-get" => {
+            let game_dir = arg_val(args, "--game-dir").map(PathBuf::from);
+            let cfg = viet_hoa::read_vi_config(game_dir.as_deref());
+            serde_json::to_string(&cfg).map_err(|e| e.to_string())
+        }
+        "vi-config-set" => {
+            let game_dir = arg_val(args, "--game-dir")
+                .map(PathBuf::from)
+                .ok_or("Missing --game-dir")?;
+            let uid_hide = arg_val(args, "--uid-hide").as_deref() == Some("1");
+            let uid_replace = arg_val(args, "--uid-replace").as_deref() == Some("1");
+            let uid_text = arg_val(args, "--uid-text").unwrap_or_default();
+            let font_kind = arg_val(args, "--font-kind").unwrap_or_else(|| "stock".into());
+            let font_id = arg_val(args, "--font-id").unwrap_or_else(|| "be-vietnam-pro".into());
+            let font_path = arg_val(args, "--font-path").unwrap_or_default();
+            let font_size: u32 = arg_val(args, "--font-size")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(100);
+            viet_hoa::apply_vi_config(
+                &game_dir,
+                uid_hide,
+                uid_replace,
+                &uid_text,
+                &font_kind,
+                &font_id,
+                &font_path,
+                font_size,
+            )
+        }
         "ws-translate" => {
             let input = PathBuf::from(arg_val(args, "--input").ok_or("Missing --input")?);
             let cache = PathBuf::from(arg_val(args, "--cache").ok_or("Missing --cache")?);

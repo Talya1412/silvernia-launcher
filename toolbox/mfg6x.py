@@ -22,6 +22,9 @@ new_pre_t = (
     'viDisable:"sp:toolbox:vi-disable",'
     'viSetup:"sp:toolbox:vi-setup",'
     'viOpenApp:"sp:toolbox:vi-open-app",'
+    'viConfigGet:"sp:toolbox:vi-config-get",'
+    'viConfigSet:"sp:toolbox:vi-config-set",'
+    'consolidateInGame:"sp:toolbox:consolidate-ingame",'
 )
 assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
 pre = pre.replace(old_pre_t, new_pre_t, 1)
@@ -66,6 +69,9 @@ new_pre_w = (
     'viDisable:()=>s(a.viDisable),'
     'viSetup:()=>s(a.viSetup),'
     'viOpenApp:()=>s(a.viOpenApp),'
+    'viConfigGet:()=>s(a.viConfigGet),'
+    'viConfigSet:e=>s(a.viConfigSet,e),'
+    'consolidateInGame:()=>s(a.consolidateInGame),'
 )
 assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
 pre = pre.replace(old_pre_w, new_pre_w, 1)
@@ -91,7 +97,8 @@ if 'RenoDX.MFGUnlock","ForceMultiplier' not in cjs:
     assert cjs.count(old_mp) == 1, f"mp anchor count: {cjs.count(old_mp)}"
     cjs = cjs.replace(old_mp, new_mp, 1)
 
-# 1c. Extend qp() to write [RenoDX.MFGUnlock]
+# 1c. Extend qp() to write [RenoDX.MFGUnlock] + force unified ReShade Home overlay (NRUiRenderer=0, no duplicate DLSS5/FGStats popups)
+cjs = cjs.replace('NRUiRenderer:e.compatPanel?"0":"1",', 'NRUiRenderer:"0",', 1)
 old_yp = 'h=Be(h,"OVERLAY",{Language:t==="en"?"en-US":"zh-CN"}),Xd(h)}'
 new_yp = (
     'h=Be(h,"OVERLAY",{Language:t==="en"?"en-US":"zh-CN"}),'
@@ -152,6 +159,9 @@ j_extra = (
     'viDisable:"sp:toolbox:vi-disable",'
     'viSetup:"sp:toolbox:vi-setup",'
     'viOpenApp:"sp:toolbox:vi-open-app",'
+    'viConfigGet:"sp:toolbox:vi-config-get",'
+    'viConfigSet:"sp:toolbox:vi-config-set",'
+    'consolidateInGame:"sp:toolbox:consolidate-ingame",'
 )
 cjs = cjs[:i_js] + j_extra + cjs[i_je:]
 
@@ -171,6 +181,9 @@ ipc_extra = (
     't(J.viDisable,()=>a.core.viDisable()),'
     't(J.viSetup,()=>a.core.viSetup()),'
     't(J.viOpenApp,()=>a.core.viOpenApp()),'
+    't(J.viConfigGet,()=>a.core.viConfigGet()),'
+    't(J.viConfigSet,o=>a.core.viConfigSet(o)),'
+    't(J.consolidateInGame,()=>a.core.consolidateInGame()),'
 )
 cjs = cjs[:i_is] + ipc_extra + cjs[i_ie:]
 
@@ -237,7 +250,7 @@ st_def_re = re.compile(r'dlss5Engine:s\.engine,dlss5MaxMultiplier:s\.maxMultipli
 new_st_def = (
     'dlss5Engine:s.engine,dlss5MaxMultiplier:s.maxMultiplier,'
     'mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,lowLatency:!1,'
-    'fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:""};'
+    'fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:"",unifiedOverlay:!1};'
 )
 assert st_def_re.search(cjs), "status def anchor not found"
 cjs = st_def_re.sub(new_st_def, cjs, count=1)
@@ -247,7 +260,7 @@ st_body_end = ';return{...o,'
 assert st_body_start in cjs and st_body_end in cjs, "status body anchors not found"
 i_bs = cjs.index(st_body_start) + len(st_body_start)
 i_be = cjs.index(st_body_end, i_bs)
-st_body_extra = ',_mi=await this._mfgStatus(r,c.binDir).catch(()=>({mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,lowLatency:!1,fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:""}))'
+st_body_extra = ',_mi=await this._mfgStatus(r,c.binDir).catch(()=>({mfgAddon:!1,mfgPatched:!1,mfgBundled:!1,mfgHasBackup:!1,rayTracing:null,lowLatency:!1,fastLaunchBundled:!1,viInstalled:!1,viHasCache:!1,viHasApp:!1,viVersion:"",unifiedOverlay:!1}))'
 cjs = cjs[:i_bs] + st_body_extra + cjs[i_be:]
 
 old_outdated = 'outdated:n.dlss5&&h==="installed"?await this.dlss5.outdated(this.paths()).catch(()=>!1):!1,'
@@ -262,7 +275,7 @@ if ',..._mi,' not in cjs:
     cjs = cjs.replace(old_st_ret_orig, 'freeCamDither:await _h(r).catch(()=>!1),..._mi,', 1)
 
 # 1g. Inject core methods backed by native Rust sp-helper.exe (100% idempotent replacement, v1.7.5 symbols)
-mfg_methods = f'''async _ensureQualityPack(){{if(await this.activeTier())return this.tier;const e=(await this.deps.gpu().catch(()=>({{}}))).tier||"rtx2040",t=Kn(e);return this.deps.log(U(`未检测到本机画质包，正在自动下载（${{t}}）…`,`Chưa có gói đồ họa cho GPU này, đang tự động tải (${{t}})…`)),await this.downloadModule(t),this.activeTier()}}async _mfgSha256(e){{const t=await p.readFile(e);return Q.createHash("sha256").update(t).digest("hex")}}async _mfgWalk(e,t=""){{const s=await p.readdir(e,{{withFileTypes:!0}}),i=[];for(const n of s){{const o=t?`${{t}}/${{n.name}}`:n.name,r=l.join(e,n.name);n.isDirectory()?i.push(...await this._mfgWalk(r,o)):n.isFile()&&i.push(o)}}return i}}_helperExe(){{return this.deps.resourcesDir?l.join(this.deps.resourcesDir,"bin","sp-helper.exe"):""}}async _runHelper(e){{const t=this._helperExe();if(!t||!await F(t).catch(()=>!1))throw new R("missing-payload","未找到内置 Rust 核心助手（sp-helper.exe）。","Bundled Rust helper (sp-helper.exe) was not found.");try{{const{{stdout:s}}=await gp(t,e,{{windowsHide:!0,maxBuffer:4*1024*1024}});return String(s??"").trim()}}catch(s){{const i=String(s?.stderr||s?.message||s).trim();throw new R("helper-error",i||"Rust 助手执行失败。",i||"Rust helper execution failed.")}}}}async _mfgStatus(e,t){{const s=l.join(t,"renodx-mfgunlock.addon64"),i=l.join(t,"dlss5-nr.addon64"),n=await F(s).catch(()=>!1),o=!!this.deps.resourcesDir&&await F(l.join(this.deps.resourcesDir,"mfg6x","SilverPalace","Binaries","Win64","renodx-mfgunlock.addon64")).catch(()=>!1),r=await F(l.join(e,"_Backups","latest-mfg6x-backup.txt")).catch(()=>!1);let c=!1;if(n){{const g=await this._mfgSha256(s).catch(()=>"");if(g==="{PATCHED_MFG_SHA256}"){{if(await F(i).catch(()=>!1)){{const k=await this._mfgSha256(i).catch(()=>"");c=k==="{PATCHED_NR_SHA256}"}}else c=!0}}}}let d=null;const m=l.join(e,"SilverPalace","Saved","Config","WindowsClient","GameUserSettings.ini");if(await F(m).catch(()=>!1)){{const g=await p.readFile(m,"utf8").catch(()=>"");d=/^r\\.RayTracing\\.EnableinGame\\s*=\\s*True\\b/im.test(g)||/^sg\\.RayTracingQuality\\s*=\\s*[1-9]/im.test(g)}}let ll=!1;const ri=l.join(t,"ReShade.ini"),ei2=l.join(e,"SilverPalace","Saved","Config","WindowsClient","Engine.ini");if(await F(ri).catch(()=>!1)&&await F(ei2).catch(()=>!1)){{const g1=await p.readFile(ri,"utf8").catch(()=>""),g2=await p.readFile(ei2,"utf8").catch(()=>"");ll=je(g1,"RenoDX.MFGUnlock","ReflexModeOverride")==="3"&&je(g1,"RenoDX.MFGUnlock","ReflexVrrHeadroomEnabled")==="1"&&je(g1,"RenoDX.DLSS5","NRVramBuffering")==="2"&&/^r\\.D3D12\\.MaxFrameLatency\\s*=\\s*1\\b/im.test(g2)&&/^r\\.OneFrameThreadLag\\s*=\\s*0\\b/im.test(g2)}}const h=this._helperExe(),flb=!!h&&await F(h).catch(()=>!1),v=await F(l.join(t,"pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)&&await F(l.join(t,"xinput1_4.dll")).catch(()=>!1),la=process.env.LOCALAPPDATA||"",vc=!!la&&(await F(l.join(la,"SilverPalaceViTools","mod_build","SilverPalace","Binaries","Win64","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)||await F(l.join(la,"SilverPalaceManager","vimod_stash","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)),va=!!la&&await F(l.join(la,"Programs","SilverPalaceTools Viet Hoa","silverpalace-vi-tools.exe")).catch(()=>!1);let vv="";if(la){{try{{const g=JSON.parse(await p.readFile(l.join(la,"SilverPalaceViTools","config.json"),"utf8"));vv=String(g?.update?.translation_version||"")}}catch{{}}}}return{{mfgAddon:n,mfgPatched:c,mfgBundled:o,mfgHasBackup:r,rayTracing:d,lowLatency:ll,fastLaunchBundled:flb,viInstalled:v,viHasCache:vc,viHasApp:va,viVersion:vv}}}}async _applyLowLatencyFiles(e,t,s){{const i=l.join(t,"ReShade.ini");if(await F(i).catch(()=>!1)){{let n=await Ge(i);if(s){{n=Be(n,"RenoDX.DLSS5",{{NRPasses:"1",NRFollowInputRes:"0",NRResolutionScale:"0.50",NRVramBuffering:"2",NROpticalFlowLevel:"0",NROpticalFlowGrid:"0",NROpticalFlowHalf:"1"}});const curT=je(n,"RenoDX.MFGUnlock","DynamicTargetFPS");n=Be(n,"RenoDX.MFGUnlock",{{ReflexModeOverride:"3",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"1",ReflexVrrHeadroomBasisPoints:"300",...(curT&&curT!=="0"?{{}}:{{DynamicTargetFPS:"0"}})}})}}else{{n=Be(n,"RenoDX.DLSS5",{{NRVramBuffering:"0",NROpticalFlowLevel:"1",NROpticalFlowGrid:"1",NROpticalFlowHalf:"0"}}),n=Be(n,"RenoDX.MFGUnlock",{{ReflexModeOverride:"0",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"0"}})}}await we(i,Xd(n))}}const n=l.join(e,"SilverPalace","Saved","Config","WindowsClient","Engine.ini");if(await F(n).catch(()=>!1)||s){{await p.mkdir(l.dirname(n),{{recursive:!0}});let o=await F(n).catch(()=>!1)?await p.readFile(n,"utf8"):"[/Script/Engine.RendererSettings]\\r\\n";if(s){{o=Be(o,"/Script/Engine.RendererSettings",{{"r.Streamline.Reflex.Enable":"1","r.Streamline.Reflex.Mode":"3","r.D3D12.MaxFrameLatency":"1","r.D3D12.AllowTearing":"1","r.VSync":"0","r.OneFrameThreadLag":"0","r.GTSyncType":"1","r.Streaming.LimitPoolSizeToVRAM":"1","r.Streaming.PoolSize":"2400","r.MotionBlurQuality":"0","r.SceneColorFringeQuality":"0"}})}}else{{o=o.split(/\\r?\\n/).filter(r=>!/^r\\.(?:Streamline\\.Reflex\\.(?:Enable|Mode)|D3D12\\.(?:MaxFrameLatency|AllowTearing)|VSync|OneFrameThreadLag|GTSyncType|Streaming\\.(?:LimitPoolSizeToVRAM|PoolSize)|MotionBlurQuality|SceneColorFringeQuality)\\s*=/i.test(r.trim())).join("\\r\\n")}}await p.writeFile(n,Xd(o),"utf8")}}}}async setLowLatency(e){{const t=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再切换低延迟优化。","Hãy đóng game Silver Palace trước khi đổi chế độ giảm độ trễ.");return await this._applyLowLatencyFiles(t.root,t.layout.binDir,!!e),this.deps.log(e?U("已开启低延迟优化（Reflex On+Boost、DXGI Waitable MaxFrameLatency=1、VRR Headroom、UE5 低延迟 CVar、DLSS5 NR 1 Pass 0.55×）。","Đã bật chế độ Giảm độ trễ tối đa (Reflex On+Boost, DXGI Waitable MaxFrameLatency=1, VRR Headroom, UE5 low-latency CVars & DLSS5 NR 1 pass 0.55×)."):U("已恢复默认延迟/同步设置。","Đã tắt chế độ giảm độ trễ tùy chỉnh và khôi phục mặc định.")),this.status()}}async installMfg6x(){{const e=this.requireGame();if(!this.deps.resourcesDir)throw new R("missing-payload","缺少内置资源目录，无法安装 MFG 6×。","Bundled resources folder is unavailable.");const t=l.join(this.deps.resourcesDir,"mfg6x");if(!await ie(t).catch(()=>!1))throw new R("missing-payload","未找到内置 MFG 6× 组件包（resources\\\\silver\\\\mfg6x）。","Bundled MFG 6x payload was not found in resources\\\\silver\\\\mfg6x.");if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再安装 MFG 6×。","Hãy đóng game Silver Palace trước khi cài MFG 6×.");const s=e.root,i=e.layout.binDir;if(await this.dlss5.status(i).catch(()=>"none")!=="installed"){{await this.install()}}const n=await F(l.join(i,"nvngx_dlssnr.dll")).catch(()=>!1)||await F(l.join(i,"dlss5-nr.addon64")).catch(()=>!1),o=(await this._mfgWalk(t)).filter(v=>n||!v.toLowerCase().endsWith("dlss5-nr.addon64")),r=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14),c=l.join(s,"_Backups"),d=l.join(c,`Before-MFG6x-${{r}}`),h=[],ad=[];await p.mkdir(d,{{recursive:!0}});for(const v of o){{const g=l.join(s,...v.split("/"));if(await F(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k),h.push(v)}}else ad.push(v)}}for(const v of["SilverPalace/Binaries/Win64/ReShade.ini","SilverPalace/Binaries/Win64/sp-dlss5-install.json","SilverPalace/Saved/Config/WindowsClient/Engine.ini"]){{const g=l.join(s,...v.split("/"));if(await F(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k),h.push(v)}}}}await p.writeFile(l.join(d,"backup-manifest.json"),JSON.stringify({{timestamp:r,gameDir:s,backedUp:h,addedFiles:ad}},null,2),"utf8"),await p.writeFile(l.join(c,"latest-mfg6x-backup.txt"),d,"utf8");for(const v of o){{const g=l.join(t,...v.split("/")),k=l.join(s,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k)}}const m=l.join(i,"ReShade.ini");let x=await F(m).catch(()=>!1)?await Ge(m):"";const prevTgt=je(x,"RenoDX.MFGUnlock","DynamicTargetFPS");x=Be(x,"RenoDX.DLSS5",{{NeuralUplift:"1",NRFrameGen:"0",NRHookPoint:"0",NRPasses:"1",NRFollowInputRes:"0",NRResolutionScale:"0.50",NRStyle:"1",NRIntensity:"1",NRVramBuffering:"2",NROpticalFlowLevel:"0",NROpticalFlowGrid:"0",NROpticalFlowHalf:"1"}}),x=Be(x,"RenoDX.MFGUnlock",{{Enabled:"1",ForceMultiplier:"6",MaxCount:"6",DynamicMaxMultiplier:"6",DynamicMFG:"1",DynamicTargetFPS:prevTgt&&prevTgt!=="0"?prevTgt:"0",RuntimeSelectionMode:"1",BlackwellFrameworkKernels:"1",TemporalFix:"1",AdaptiveQualityProfile:"3",BoundaryArtifactMitigationMode:"1",DlssFrameGenerationPreset:"2",ExperimentalAdaptiveQuality:"1",LatencyGuardMode:"2",ReflexModeOverride:"3",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"1",ReflexVrrHeadroomBasisPoints:"300"}}),await we(m,Xd(x)),await this._applyLowLatencyFiles(s,i,!0);const y=l.join(i,"sp-dlss5-install.json");if(await F(y).catch(()=>!1)){{try{{const v=JSON.parse(await p.readFile(y,"utf8"));if(Array.isArray(v.files)){{const g=l.join(s,"Engine","Plugins","SilverPalace","StreamlineCore","Binaries","ThirdParty","Win64");let k=!1;for(const S of v.files){{const b=S.scope==="game"?l.join(i,S.name):S.scope==="streamline"?l.join(g,S.name):null;if(b&&await F(b).catch(()=>!1)){{const w=await this._mfgSha256(b);S.sha256!==w&&(S.sha256=w,k=!0)}}}}k&&await p.writeFile(y,JSON.stringify(v,null,4)+"\\n","utf8")}}}}catch{{}}}}return this.deps.log(U("已安装 MFG 6× + DLSS 5 NR 显存解锁与低延迟优化（Streamline 2.14.16 / DLSS 310.9.16），原文件已备份至 _Backups。","Đã cài MFG 6× + bỏ giới hạn VRAM + tối ưu giảm độ trễ (Streamline 2.14.16 / DLSS 310.9.16). Tệp gốc đã được sao lưu trong _Backups.")),this.status()}}async uninstallMfg6x(){{const e=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再卸载 MFG 6×。","Hãy đóng game Silver Palace trước khi gỡ MFG 6×.");const t=e.root,s=e.layout.binDir,i=l.join(t,"_Backups"),n=l.join(i,"latest-mfg6x-backup.txt");let o="";if(await F(n).catch(()=>!1))o=(await p.readFile(n,"utf8")).trim();if(!o||!await ie(o).catch(()=>!1)){{const d=await p.readdir(i,{{withFileTypes:!0}}).catch(()=>[]),h=d.filter(x=>x.isDirectory()&&x.name.startsWith("Before-MFG6x-")).map(x=>x.name).sort().reverse()[0];h&&(o=l.join(i,h))}}const r=o?l.join(o,"backup-manifest.json"):"";if(r&&await F(r).catch(()=>!1)){{const d=JSON.parse(await p.readFile(r,"utf8"));for(const h of d.backedUp??[]){{const src=l.join(o,...h.split("/")),m=l.join(t,...h.split("/"));await F(src).catch(()=>!1)&&(await p.mkdir(l.dirname(m),{{recursive:!0}}),await p.copyFile(src,m))}}for(const h of d.addedFiles??[]){{const dst=l.join(t,...h.split("/"));await p.rm(dst,{{force:!0}}).catch(()=>{{}})}}await p.rm(n,{{force:!0}}).catch(()=>{{}})}}else{{await p.rm(l.join(s,"renodx-mfgunlock.addon64"),{{force:!0}}).catch(()=>{{}}),await p.rm(l.join(s,"MFGAdaUnlock.ini"),{{force:!0}}).catch(()=>{{}});const d=l.join(s,"ReShade.ini");if(await F(d).catch(()=>!1)){{const h=Be(await Ge(d),"RenoDX.MFGUnlock",{{Enabled:"0"}});await we(d,Xd(h))}}}}return this.deps.log(U("已卸载 MFG 6× 并恢复原文件备份。","Đã gỡ MFG 6× và khôi phục tệp gốc từ bản sao lưu.")),this.status()}}async setRayTracing(e){{const t=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再修改光线追踪设置。","Hãy đóng game Silver Palace trước khi đổi cài đặt Ray Tracing.");const s=l.join(t.root,"SilverPalace","Saved"),i=l.join(s,"Config","WindowsClient","GameUserSettings.ini"),n=l.join(s,"LocalCache","GraphicsQuality.json");if(!await F(i).catch(()=>!1))throw new R("not-found","未找到 GameUserSettings.ini，请先启动一次游戏生成配置文件。","Không tìm thấy GameUserSettings.ini. Hãy mở game ít nhất một lần trước.");let o=await p.readFile(i,"utf8");o=/^sg\\.RayTracingQuality=\\d+/m.test(o)?o.replace(/^sg\\.RayTracingQuality=\\d+/m,`sg.RayTracingQuality=${{e?3:0}}`):o.replace(/^\\[ScalabilityGroups\\]\\r?\\n/m,`$&sg.RayTracingQuality=${{e?3:0}}\\r\\n`),o=/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im.test(o)?o.replace(/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im,`r.RayTracing.EnableinGame=${{e?"True":"False"}}`):`${{o.trimEnd()}}\\r\\n\\r\\n[RayTracing]\\r\\nr.RayTracing.EnableinGame=${{e?"True":"False"}}\\r\\n`,await p.writeFile(i,o,"utf8");if(await F(n).catch(()=>!1)){{let r=await p.readFile(n,"utf8");r=r.replace(/("RayTracingEnabled"\\s*:\\s*)(?:true|false)\\b/i,`$1${{e?"true":"false"}}`),await p.writeFile(n,r,"utf8")}}return this.deps.log(e?U("已开启游戏内光线追踪（Ray Tracing）。","Đã bật Ray Tracing trong cấu hình game."):U("已关闭游戏内光线追踪（推荐 8 GB 显存关闭以获得更高基础帧率）。","Đã tắt Ray Tracing trong cấu hình game (khuyến nghị trên GPU 8 GB để tăng FPS nền).")),this.status()}}async fastLaunch(){{const e=this.requireGame();if(await wt(this.deps.processes))throw new R("game-running","游戏已经在运行。","The game is already running.");const t=ua(e),s=await this.resolveLauncher(e);if(this.game!==e)throw new R("invalid-path","游戏已切换，请重新启动。","Game selection changed. Please try again.");if(t)return this.launch();if(!s)throw new R("invalid-path","未找到匹配的官方启动器，请在首页点击「选择启动器」，选择官方启动器目录里的 Launcher.exe。","On Home, choose the official Launcher.exe for this installation.");const i=this.deps.config.frameSource(e.root),n=e.layout.binDir,o=await this.dlss5.status(n)==="installed";if(hi(i)&&o){{try{{await this.activeTier(),await ze(n,async()=>pi(n,await Ms(n),this.lang,this.profile),this.deps.processes)}}catch(c){{this.deps.log(U(`启动前写入设置失败：${{c.message}}`,"Không lưu được thiết lập trước khi mở trò chơi. "+String(c.message)))}}await this.filters?.ensureAddon(n).catch(()=>{{}}),await ze(n,()=>this.applyReShadeSignature(!1),this.deps.processes).catch(c=>this.deps.log(c instanceof R?c.text:U(String(c),String(c))))}}await this.checkModLoader(e.root);const r=this._helperExe();if(!r||!await F(r).catch(()=>!1))return this.launch();const d=ue.spawn(r,["fast-launch","--game-dir",e.root,"--launcher",s.exe],{{detached:!0,stdio:"ignore",windowsHide:!0}});d.unref(),this.deps.log(U(`已通过原生 Rust 快速直进游戏（FastLaunch）：${{s.exe}}`,`Đang vào game siêu nhanh bằng Rust (FastLaunch): ${{s.exe}}`));const h=ni((await Ms(n)).panelKey);return{{panelKey:hi(i)&&o?Qi(h):"",fastLaunch:!0}}}}async viManifest(){{const e=await this._runHelper(["vi-manifest"]);return JSON.parse(e)}}async viEnable(){{const e=this.requireGame(),t=await this._runHelper(["vi-enable","--game-dir",e.root]);return this.deps.log(U(`越南语汉化：${{t}}`,`Việt hóa game: ${{t}}`)),this.status()}}async viDisable(){{const e=this.requireGame(),t=await this._runHelper(["vi-disable","--game-dir",e.root]);return this.deps.log(U(`已关闭越南语汉化：${{t}}`,`Đã tắt Việt hóa game: ${{t}}`)),this.status()}}async viSetup(){{const e=await this._runHelper(["vi-setup"]);return this.deps.log(U(`已启动 SilverPalaceTools 越南语安装程序：${{e}}`,`Đã tải và mở bộ cài SilverPalaceTools Việt hóa: ${{e}}`)),this.status()}}async viOpenApp(){{const e=await this._runHelper(["vi-open-app"]);return this.deps.log(U(`已打开 SilverPalaceTools：${{e}}`,`Đã mở ứng dụng SilverPalaceTools Việt hóa.`)),{{ok:!0}}}}'''
+mfg_methods = f'''async _ensureQualityPack(){{if(await this.activeTier())return this.tier;const e=(await this.deps.gpu().catch(()=>({{}}))).tier||"rtx2040",t=Kn(e);return this.deps.log(U(`未检测到本机画质包，正在自动下载（${{t}}）…`,`Chưa có gói đồ họa cho GPU này, đang tự động tải (${{t}})…`)),await this.downloadModule(t),this.activeTier()}}async _mfgSha256(e){{const t=await p.readFile(e);return Q.createHash("sha256").update(t).digest("hex")}}async _mfgWalk(e,t=""){{const s=await p.readdir(e,{{withFileTypes:!0}}),i=[];for(const n of s){{const o=t?`${{t}}/${{n.name}}`:n.name,r=l.join(e,n.name);n.isDirectory()?i.push(...await this._mfgWalk(r,o)):n.isFile()&&i.push(o)}}return i}}_helperExe(){{return this.deps.resourcesDir?l.join(this.deps.resourcesDir,"bin","sp-helper.exe"):""}}async _runHelper(e){{const t=this._helperExe();if(!t||!await F(t).catch(()=>!1))throw new R("missing-payload","未找到内置 Rust 核心助手（sp-helper.exe）。","Bundled Rust helper (sp-helper.exe) was not found.");try{{const{{stdout:s}}=await gp(t,e,{{windowsHide:!0,maxBuffer:4*1024*1024}});return String(s??"").trim()}}catch(s){{const i=String(s?.stderr||s?.message||s).trim();throw new R("helper-error",i||"Rust 助手执行失败。",i||"Rust helper execution failed.")}}}}async _mfgStatus(e,t){{const s=l.join(t,"renodx-mfgunlock.addon64"),i=l.join(t,"dlss5-nr.addon64"),n=await F(s).catch(()=>!1),o=!!this.deps.resourcesDir&&await F(l.join(this.deps.resourcesDir,"mfg6x","SilverPalace","Binaries","Win64","renodx-mfgunlock.addon64")).catch(()=>!1),r=await F(l.join(e,"_Backups","latest-mfg6x-backup.txt")).catch(()=>!1);let c=!1;if(n){{const g=await this._mfgSha256(s).catch(()=>"");if(g==="{PATCHED_MFG_SHA256}"){{if(await F(i).catch(()=>!1)){{const k=await this._mfgSha256(i).catch(()=>"");c=k==="{PATCHED_NR_SHA256}"}}else c=!0}}}}let d=null;const m=l.join(e,"SilverPalace","Saved","Config","WindowsClient","GameUserSettings.ini");if(await F(m).catch(()=>!1)){{const g=await p.readFile(m,"utf8").catch(()=>"");d=/^r\\.RayTracing\\.EnableinGame\\s*=\\s*True\\b/im.test(g)||/^sg\\.RayTracingQuality\\s*=\\s*[1-9]/im.test(g)}}let ll=!1;const ri=l.join(t,"ReShade.ini"),ei2=l.join(e,"SilverPalace","Saved","Config","WindowsClient","Engine.ini");if(await F(ri).catch(()=>!1)&&await F(ei2).catch(()=>!1)){{const g1=await p.readFile(ri,"utf8").catch(()=>""),g2=await p.readFile(ei2,"utf8").catch(()=>"");ll=je(g1,"RenoDX.MFGUnlock","ReflexModeOverride")==="3"&&je(g1,"RenoDX.MFGUnlock","ReflexVrrHeadroomEnabled")==="1"&&je(g1,"RenoDX.DLSS5","NRVramBuffering")==="2"&&/^r\\.D3D12\\.MaxFrameLatency\\s*=\\s*1\\b/im.test(g2)&&/^r\\.OneFrameThreadLag\\s*=\\s*0\\b/im.test(g2)}}const h=this._helperExe(),flb=!!h&&await F(h).catch(()=>!1),v=await F(l.join(t,"pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)&&await F(l.join(t,"xinput1_4.dll")).catch(()=>!1),la=process.env.LOCALAPPDATA||"",vc=!!la&&(await F(l.join(la,"SilverPalaceViTools","mod_build","SilverPalace","Binaries","Win64","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)||await F(l.join(la,"SilverPalaceManager","vimod_stash","pakchunk99999-ViMod-WindowsClient_99_P.pak")).catch(()=>!1)),va=!!la&&await F(l.join(la,"Programs","SilverPalaceTools Viet Hoa","silverpalace-vi-tools.exe")).catch(()=>!1);let vv="";if(la){{try{{const g=JSON.parse(await p.readFile(l.join(la,"SilverPalaceViTools","config.json"),"utf8"));vv=String(g?.update?.translation_version||"")}}catch{{}}}}const hubOk=await F(l.join(t,"silvernia-hub.addon64")).catch(()=>!1)&&!await F(l.join(t,"fg-stats.addon64")).catch(()=>!1)&&!await F(l.join(t,"sp-filters.addon64")).catch(()=>!1);let winOff=!0;const mfgIniP=l.join(t,"MFGAdaUnlock.ini");if(await F(mfgIniP).catch(()=>!1)){{const mt=await p.readFile(mfgIniP,"utf8").catch(()=>"");winOff=!/^Window\\s*=\\s*1\\b/im.test(mt)}}return{{mfgAddon:n,mfgPatched:c,mfgBundled:o,mfgHasBackup:r,rayTracing:d,lowLatency:ll,fastLaunchBundled:flb,viInstalled:v,viHasCache:vc,viHasApp:va,viVersion:vv,unifiedOverlay:hubOk&&winOff}}}}async _consolidateInGameOverlays(e){{if(!e)return;for(const junk of["sp-filters.addon64","fg-stats.addon64","ReShade2.ini"]){{await p.rm(l.join(e,junk),{{force:!0}}).catch(()=>{{}})}}if(this.deps.resourcesDir){{const srcHub=l.join(this.deps.resourcesDir,"addons","silvernia-hub.addon64"),dstHub=l.join(e,"silvernia-hub.addon64");if(await F(srcHub).catch(()=>!1)){{const sh=await this._mfgSha256(srcHub).catch(()=>""),dh=await this._mfgSha256(dstHub).catch(()=>"");sh&&sh!==dh&&await p.copyFile(srcHub,dstHub).catch(()=>{{}})}}}}const mfgIni=l.join(e,"MFGAdaUnlock.ini");if(await F(mfgIni).catch(()=>!1)){{let mt=await Ge(mfgIni).catch(()=>"");mt=Be(mt,"Panel",{{Window:"0"}}),mt=Be(mt,"Overlay",{{PerfOverlay:"0"}}),await we(mfgIni,Xd(mt)).catch(()=>{{}})}}const rsIni=l.join(e,"ReShade.ini");if(await F(rsIni).catch(()=>!1)){{let rt=await Ge(rsIni).catch(()=>"");rt=Be(rt,"RenoDX.DLSS5",{{NRUiRenderer:"0"}}),rt=Be(rt,"FGStats",{{Show:"0"}}),rt=Be(rt,"ADDON",{{OverlayCollapsed:"Generic Depth"}});je(rt,"OVERLAY","ShowFPS")===void 0&&(rt=Be(rt,"OVERLAY",{{ShowFPS:"1",FPSPosition:"1"}})),await we(rsIni,Xd(rt)).catch(()=>{{}})}}const metaP=l.join(e,"sp-dlss5-install.json");if(await F(metaP).catch(()=>!1)){{try{{const m=JSON.parse(await p.readFile(metaP,"utf8"));if(Array.isArray(m.files)){{const filtered=m.files.filter(f=>String(f?.name||"").toLowerCase()!=="fg-stats.addon64");filtered.length!==m.files.length&&(m.files=filtered,await p.writeFile(metaP,JSON.stringify(m,null,4)+"\\n","utf8"))}}}}catch{{}}}}}}async consolidateInGame(){{const e=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","Hãy đóng game Silver Palace trước khi gộp bảng điều chỉnh trong game.","Hãy đóng game Silver Palace trước khi gộp bảng điều chỉnh trong game.");return await this._consolidateInGameOverlays(e.layout.binDir),this.deps.log(U("Đã gộp tất cả bảng điều chỉnh trong game thành 1 menu Silvernia Hub (phím Home).","Đã gộp toàn bộ bảng điều chỉnh trong game thành 1 menu duy nhất Silvernia Hub (phím Home), tắt cửa sổ nổi Alt+Home, FGStats & addon thừa.")),this.status()}}async _applyLowLatencyFiles(e,t,s){{const i=l.join(t,"ReShade.ini");if(await F(i).catch(()=>!1)){{let n=await Ge(i);if(s){{n=Be(n,"RenoDX.DLSS5",{{NRPasses:"1",NRFollowInputRes:"0",NRResolutionScale:"0.50",NRVramBuffering:"2",NROpticalFlowLevel:"0",NROpticalFlowGrid:"0",NROpticalFlowHalf:"1"}});const curT=je(n,"RenoDX.MFGUnlock","DynamicTargetFPS");n=Be(n,"RenoDX.MFGUnlock",{{ReflexModeOverride:"3",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"1",ReflexVrrHeadroomBasisPoints:"300",...(curT&&curT!=="0"?{{}}:{{DynamicTargetFPS:"0"}})}})}}else{{n=Be(n,"RenoDX.DLSS5",{{NRVramBuffering:"0",NROpticalFlowLevel:"1",NROpticalFlowGrid:"1",NROpticalFlowHalf:"0"}}),n=Be(n,"RenoDX.MFGUnlock",{{ReflexModeOverride:"0",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"0"}})}}await we(i,Xd(n))}}const n=l.join(e,"SilverPalace","Saved","Config","WindowsClient","Engine.ini");if(await F(n).catch(()=>!1)||s){{await p.mkdir(l.dirname(n),{{recursive:!0}});let o=await F(n).catch(()=>!1)?await p.readFile(n,"utf8"):"[/Script/Engine.RendererSettings]\\r\\n";if(s){{o=Be(o,"/Script/Engine.RendererSettings",{{"r.Streamline.Reflex.Enable":"1","r.Streamline.Reflex.Mode":"3","r.D3D12.MaxFrameLatency":"1","r.D3D12.AllowTearing":"1","r.VSync":"0","r.OneFrameThreadLag":"0","r.GTSyncType":"1","r.Streaming.LimitPoolSizeToVRAM":"1","r.Streaming.PoolSize":"2400","r.MotionBlurQuality":"0","r.SceneColorFringeQuality":"0"}})}}else{{o=o.split(/\\r?\\n/).filter(r=>!/^r\\.(?:Streamline\\.Reflex\\.(?:Enable|Mode)|D3D12\\.(?:MaxFrameLatency|AllowTearing)|VSync|OneFrameThreadLag|GTSyncType|Streaming\\.(?:LimitPoolSizeToVRAM|PoolSize)|MotionBlurQuality|SceneColorFringeQuality)\\s*=/i.test(r.trim())).join("\\r\\n")}}await p.writeFile(n,Xd(o),"utf8")}}}}async setLowLatency(e){{const t=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再切换低延迟优化。","Hãy đóng game Silver Palace trước khi đổi chế độ giảm độ trễ.");return await this._applyLowLatencyFiles(t.root,t.layout.binDir,!!e),this.deps.log(e?U("已开启低延迟优化（Reflex On+Boost、DXGI Waitable MaxFrameLatency=1、VRR Headroom、UE5 低延迟 CVar、DLSS5 NR 1 Pass 0.55×）。","Đã bật chế độ Giảm độ trễ tối đa (Reflex On+Boost, DXGI Waitable MaxFrameLatency=1, VRR Headroom, UE5 low-latency CVars & DLSS5 NR 1 pass 0.55×)."):U("已恢复默认延迟/同步设置。","Đã tắt chế độ giảm độ trễ tùy chỉnh và khôi phục mặc định.")),this.status()}}async installMfg6x(){{const e=this.requireGame();if(!this.deps.resourcesDir)throw new R("missing-payload","缺少内置资源目录，无法安装 MFG 6×。","Bundled resources folder is unavailable.");const t=l.join(this.deps.resourcesDir,"mfg6x");if(!await ie(t).catch(()=>!1))throw new R("missing-payload","未找到内置 MFG 6× 组件包（resources\\\\silver\\\\mfg6x）。","Bundled MFG 6x payload was not found in resources\\\\silver\\\\mfg6x.");if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再安装 MFG 6×。","Hãy đóng game Silver Palace trước khi cài MFG 6×.");const s=e.root,i=e.layout.binDir;if(await this.dlss5.status(i).catch(()=>"none")!=="installed"){{await this.install()}}const n=await F(l.join(i,"nvngx_dlssnr.dll")).catch(()=>!1)||await F(l.join(i,"dlss5-nr.addon64")).catch(()=>!1),o=(await this._mfgWalk(t)).filter(v=>n||!v.toLowerCase().endsWith("dlss5-nr.addon64")),r=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14),c=l.join(s,"_Backups"),d=l.join(c,`Before-MFG6x-${{r}}`),h=[],ad=[];await p.mkdir(d,{{recursive:!0}});for(const v of o){{const g=l.join(s,...v.split("/"));if(await F(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k),h.push(v)}}else ad.push(v)}}for(const v of["SilverPalace/Binaries/Win64/ReShade.ini","SilverPalace/Binaries/Win64/sp-dlss5-install.json","SilverPalace/Saved/Config/WindowsClient/Engine.ini"]){{const g=l.join(s,...v.split("/"));if(await F(g).catch(()=>!1)){{const k=l.join(d,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k),h.push(v)}}}}await p.writeFile(l.join(d,"backup-manifest.json"),JSON.stringify({{timestamp:r,gameDir:s,backedUp:h,addedFiles:ad}},null,2),"utf8"),await p.writeFile(l.join(c,"latest-mfg6x-backup.txt"),d,"utf8");for(const v of o){{const g=l.join(t,...v.split("/")),k=l.join(s,...v.split("/"));await p.mkdir(l.dirname(k),{{recursive:!0}}),await p.copyFile(g,k)}}const m=l.join(i,"ReShade.ini");let x=await F(m).catch(()=>!1)?await Ge(m):"";const prevTgt=je(x,"RenoDX.MFGUnlock","DynamicTargetFPS");x=Be(x,"RenoDX.DLSS5",{{NeuralUplift:"1",NRFrameGen:"0",NRHookPoint:"0",NRPasses:"1",NRFollowInputRes:"0",NRResolutionScale:"0.50",NRStyle:"1",NRIntensity:"1",NRVramBuffering:"2",NROpticalFlowLevel:"0",NROpticalFlowGrid:"0",NROpticalFlowHalf:"1"}}),x=Be(x,"RenoDX.MFGUnlock",{{Enabled:"1",ForceMultiplier:"6",MaxCount:"6",DynamicMaxMultiplier:"6",DynamicMFG:"1",DynamicTargetFPS:prevTgt&&prevTgt!=="0"?prevTgt:"0",RuntimeSelectionMode:"1",BlackwellFrameworkKernels:"1",TemporalFix:"1",AdaptiveQualityProfile:"3",BoundaryArtifactMitigationMode:"1",DlssFrameGenerationPreset:"2",ExperimentalAdaptiveQuality:"1",LatencyGuardMode:"2",ReflexModeOverride:"3",ReflexPacingMethod:"0",ReflexVrrHeadroomEnabled:"1",ReflexVrrHeadroomBasisPoints:"300"}}),await we(m,Xd(x)),await this._applyLowLatencyFiles(s,i,!0),await this._consolidateInGameOverlays(i);const y=l.join(i,"sp-dlss5-install.json");if(await F(y).catch(()=>!1)){{try{{const v=JSON.parse(await p.readFile(y,"utf8"));if(Array.isArray(v.files)){{const g=l.join(s,"Engine","Plugins","SilverPalace","StreamlineCore","Binaries","ThirdParty","Win64");let k=!1;for(const S of v.files){{const b=S.scope==="game"?l.join(i,S.name):S.scope==="streamline"?l.join(g,S.name):null;if(b&&await F(b).catch(()=>!1)){{const w=await this._mfgSha256(b);S.sha256!==w&&(S.sha256=w,k=!0)}}}}k&&await p.writeFile(y,JSON.stringify(v,null,4)+"\\n","utf8")}}}}catch{{}}}}return this.deps.log(U("已安装 MFG 6× + DLSS 5 NR 显存解锁与低延迟优化（Streamline 2.14.16 / DLSS 310.9.16），原文件已备份至 _Backups。","Đã cài MFG 6× + bỏ giới hạn VRAM + tối ưu giảm độ trễ (Streamline 2.14.16 / DLSS 310.9.16). Tệp gốc đã được sao lưu trong _Backups.")),this.status()}}async uninstallMfg6x(){{const e=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再卸载 MFG 6×。","Hãy đóng game Silver Palace trước khi gỡ MFG 6×.");const t=e.root,s=e.layout.binDir,i=l.join(t,"_Backups"),n=l.join(i,"latest-mfg6x-backup.txt");let o="";if(await F(n).catch(()=>!1))o=(await p.readFile(n,"utf8")).trim();if(!o||!await ie(o).catch(()=>!1)){{const d=await p.readdir(i,{{withFileTypes:!0}}).catch(()=>[]),h=d.filter(x=>x.isDirectory()&&x.name.startsWith("Before-MFG6x-")).map(x=>x.name).sort().reverse()[0];h&&(o=l.join(i,h))}}const r=o?l.join(o,"backup-manifest.json"):"";if(r&&await F(r).catch(()=>!1)){{const d=JSON.parse(await p.readFile(r,"utf8"));for(const h of d.backedUp??[]){{const src=l.join(o,...h.split("/")),m=l.join(t,...h.split("/"));await F(src).catch(()=>!1)&&(await p.mkdir(l.dirname(m),{{recursive:!0}}),await p.copyFile(src,m))}}for(const h of d.addedFiles??[]){{const dst=l.join(t,...h.split("/"));await p.rm(dst,{{force:!0}}).catch(()=>{{}})}}await p.rm(n,{{force:!0}}).catch(()=>{{}})}}else{{await p.rm(l.join(s,"renodx-mfgunlock.addon64"),{{force:!0}}).catch(()=>{{}}),await p.rm(l.join(s,"MFGAdaUnlock.ini"),{{force:!0}}).catch(()=>{{}});const d=l.join(s,"ReShade.ini");if(await F(d).catch(()=>!1)){{const h=Be(await Ge(d),"RenoDX.MFGUnlock",{{Enabled:"0"}});await we(d,Xd(h))}}}}return this.deps.log(U("已卸载 MFG 6× 并恢复原文件备份。","Đã gỡ MFG 6× và khôi phục tệp gốc từ bản sao lưu.")),this.status()}}async setRayTracing(e){{const t=this.requireGame();if(await wt(this.deps.processes??oi).catch(()=>!1))throw new R("running","请先关闭《白银之城》游戏后再修改光线追踪设置。","Hãy đóng game Silver Palace trước khi đổi cài đặt Ray Tracing.");const s=l.join(t.root,"SilverPalace","Saved"),i=l.join(s,"Config","WindowsClient","GameUserSettings.ini"),n=l.join(s,"LocalCache","GraphicsQuality.json");if(!await F(i).catch(()=>!1))throw new R("not-found","未找到 GameUserSettings.ini，请先启动一次游戏生成配置文件。","Không tìm thấy GameUserSettings.ini. Hãy mở game ít nhất một lần trước.");let o=await p.readFile(i,"utf8");o=/^sg\\.RayTracingQuality=\\d+/m.test(o)?o.replace(/^sg\\.RayTracingQuality=\\d+/m,`sg.RayTracingQuality=${{e?3:0}}`):o.replace(/^\\[ScalabilityGroups\\]\\r?\\n/m,`$&sg.RayTracingQuality=${{e?3:0}}\\r\\n`),o=/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im.test(o)?o.replace(/^r\\.RayTracing\\.EnableinGame=(?:True|False)/im,`r.RayTracing.EnableinGame=${{e?"True":"False"}}`):`${{o.trimEnd()}}\\r\\n\\r\\n[RayTracing]\\r\\nr.RayTracing.EnableinGame=${{e?"True":"False"}}\\r\\n`,await p.writeFile(i,o,"utf8");if(await F(n).catch(()=>!1)){{let r=await p.readFile(n,"utf8");r=r.replace(/("RayTracingEnabled"\\s*:\\s*)(?:true|false)\\b/i,`$1${{e?"true":"false"}}`),await p.writeFile(n,r,"utf8")}}return this.deps.log(e?U("已开启游戏内光线追踪（Ray Tracing）。","Đã bật Ray Tracing trong cấu hình game."):U("已关闭游戏内光线追踪（推荐 8 GB 显存关闭以获得更高基础帧率）。","Đã tắt Ray Tracing trong cấu hình game (khuyến nghị trên GPU 8 GB để tăng FPS nền).")),this.status()}}async fastLaunch(){{const e=this.requireGame();if(await wt(this.deps.processes))throw new R("game-running","游戏已经在运行。","The game is already running.");const t=ua(e),s=await this.resolveLauncher(e);if(this.game!==e)throw new R("invalid-path","游戏已切换，请重新启动。","Game selection changed. Please try again.");if(t)return this.launch();if(!s)throw new R("invalid-path","未找到匹配的官方启动器，请在首页点击「选择启动器」，选择官方启动器目录里的 Launcher.exe。","On Home, choose the official Launcher.exe for this installation.");const i=this.deps.config.frameSource(e.root),n=e.layout.binDir,o=await this.dlss5.status(n)==="installed";if(hi(i)&&o){{try{{await this.activeTier(),await ze(n,async()=>pi(n,await Ms(n),this.lang,this.profile),this.deps.processes)}}catch(c){{this.deps.log(U(`启动前写入设置失败：${{c.message}}`,"Không lưu được thiết lập trước khi mở trò chơi. "+String(c.message)))}}await this.filters?.ensureAddon(n).catch(()=>{{}}),await ze(n,()=>this.applyReShadeSignature(!1),this.deps.processes).catch(c=>this.deps.log(c instanceof R?c.text:U(String(c),String(c))))}}await this._consolidateInGameOverlays(n).catch(()=>{{}});await this.checkModLoader(e.root);const r=this._helperExe();if(!r||!await F(r).catch(()=>!1))return this.launch();const d=ue.spawn(r,["fast-launch","--game-dir",e.root,"--launcher",s.exe],{{detached:!0,stdio:"ignore",windowsHide:!0}});d.unref(),this.deps.log(U(`已通过原生 Rust 快速直进游戏（FastLaunch）：${{s.exe}}`,`Đang vào game siêu nhanh bằng Rust (FastLaunch): ${{s.exe}}`));const h=ni((await Ms(n)).panelKey);return{{panelKey:hi(i)&&o?Qi(h):"",fastLaunch:!0}}}}async viManifest(){{const e=await this._runHelper(["vi-manifest"]);return JSON.parse(e)}}async viEnable(){{const e=this.requireGame(),t=await this._runHelper(["vi-enable","--game-dir",e.root]);return this.deps.log(U(`越南语汉化：${{t}}`,`Việt hóa game: ${{t}}`)),this.status()}}async viDisable(){{const e=this.requireGame(),t=await this._runHelper(["vi-disable","--game-dir",e.root]);return this.deps.log(U(`已关闭越南语汉化：${{t}}`,`Đã tắt Việt hóa game: ${{t}}`)),this.status()}}async viSetup(){{const e=await this._runHelper(["vi-setup"]);return this.deps.log(U(`已启动 SilverPalaceTools 越南语安装程序：${{e}}`,`Đã tải và mở bộ cài SilverPalaceTools Việt hóa: ${{e}}`)),this.status()}}async viOpenApp(){{const e=await this._runHelper(["vi-open-app"]);return this.deps.log(U(`已打开 SilverPalaceTools：${{e}}`,`Đã mở ứng dụng SilverPalaceTools Việt hóa.`)),{{ok:!0}}}}async viConfigGet(){{const e=this.game?.root,args=["vi-config-get",...e?["--game-dir",e]:[]],s=await this._runHelper(args);return JSON.parse(s)}}async viConfigSet(e){{const t=this.requireGame(),o=e&&typeof e==="object"?e:{{}};const args=["vi-config-set","--game-dir",t.root,"--uid-hide",o.uidHide?"1":"0","--uid-replace",o.uidReplace?"1":"0","--uid-text",String(o.uidText??""),"--font-kind",String(o.fontKind||"stock"),"--font-id",String(o.fontId||"be-vietnam-pro"),"--font-path",String(o.fontPath??""),"--font-size",String(Number(o.fontSizePct)||100)];const msg=await this._runHelper(args);return this.deps.log(U(msg,msg)),{{ok:!0,message:msg,status:await this.status(),config:await this.viConfigGet().catch(()=>null)}}}}'''
 
 method_anchor = 'async setFreeCamDither(e){'
 if 'async _ensureQualityPack(){' in cjs:
@@ -309,7 +322,7 @@ ws_ipc_block = (
     't(J.access,async()=>{const o=(await a.core.status()).game?.dir;return ou(o?ot(o).binDir:void 0)}),'
     't(J.relaunchAdmin,()=>ru("silver"));'
     'const i=new Kg(l.resolve(L.app.getPath("userData"),"silver-mod-paths"));'
-    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","dwmapi.dll","xinput1_4.dll","everlight.asi","sp_pak_mount.asi","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
+    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","dwmapi.dll","xinput1_4.dll","everlight.asi","sp_pak_mount.asi","silvernia-hub.addon64","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
     '_wsSideloadShims=new Set(["winmm.dll","version.dll","dinput8.dll","dsound.dll","dwmapi.dll","xinput1_3.dll","xinput1_4.dll","dbghelp.dll"]),'
     '_wsBrokenAsis=new Set(["sp_sidekeys.asi"]),'
     '_wsExtraModsFile=l.resolve(L.app.getPath("userData"),"silver-extra-mods.json"),'
@@ -417,9 +430,10 @@ if cy_preset_new not in cjs:
 
 # 1j. Flush any pending in-game mod queue right before launching Silver Palace (both standard launch & Rust FastLaunch)
 #     and auto-start enabled standalone companion tool mods on standard launch (FastLaunch starts them elevated in Rust)
-_l_launch_new = 't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});await _wsLaunchEnabledTools().catch(()=>{});return a.core.launch()})'
+_l_launch_new = 't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});await _wsLaunchEnabledTools().catch(()=>{});if(a.core.game?.layout?.binDir)await a.core._consolidateInGameOverlays(a.core.game.layout.binDir).catch(()=>{});return a.core.launch()})'
 if _l_launch_new not in cjs:
     for _l_prev in [
+        't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});await _wsLaunchEnabledTools().catch(()=>{});return a.core.launch()})',
         't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});return a.core.launch()})',
         't(J.launch,()=>a.core.launch())',
     ]:
@@ -447,9 +461,10 @@ if br_new not in cjs:
     assert cjs.count(br_old) == 1, "Br() Everlight.sig anchor not found"
     cjs = cjs.replace(br_old, br_new, 1)
 
-zg_new = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51","7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05"]};'
+zg_new = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51","7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05","b3570b9b701048599c32c13667ca8a910e160bd256b1f25816714106d2d22115"]};'
 if zg_new not in cjs:
     for zg_prev in [
+        'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51","7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05"]};',
         'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51"]};',
         'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"]};',
     ]:
@@ -457,6 +472,11 @@ if zg_new not in cjs:
             cjs = cjs.replace(zg_prev, zg_new, 1)
             break
     assert zg_new in cjs, "Zg old-hash map anchor not found"
+
+# Replace legacy Azur sp-filters.addon64 with unified silvernia-hub.addon64
+cjs = cjs.replace('const nh="sp-filters.addon64";', 'const nh="silvernia-hub.addon64";', 1)
+cjs = cjs.replace('addon:l.join(t.resourcesDir,"addons","sp-filters.addon64")', 'addon:l.join(t.resourcesDir,"addons","silvernia-hub.addon64")', 1)
+assert 'const nh="silvernia-hub.addon64";' in cjs, "nh silvernia-hub.addon64 replacement failed"
 
 hn_rm_old = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),i])await p.rmdir(g).catch(()=>{});'
 hn_rm_new = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),l.join(i,"Modules"),i])await p.rmdir(g).catch(()=>{});'
@@ -555,14 +575,19 @@ assert fp_start in js and fp_end in js, "FramePage handler start/end anchors not
 i_fps = js.index(fp_start) + len(fp_start)
 i_fpe = js.index(fp_end, i_fps)
 
-# Put viRemote React state right after `const setPage = useStore((s2) => s2.setPage);` inside FramePage$1
+# Put viRemote + viCfg React state right after `const setPage = useStore((s2) => s2.setPage);` inside FramePage$1
 fp_fn_pos = js.index('function FramePage$1()')
 fp_setpage = '  const setPage = useStore((s2) => s2.setPage);'
 fp_sp_pos = js.index(fp_setpage, fp_fn_pos)
 if 'const [viRemote, setViRemote] = reactExports.useState(null);' not in js[fp_fn_pos:fp_fn_pos + 600]:
     js = js[:fp_sp_pos + len(fp_setpage)] + nl + '  const [viRemote, setViRemote] = reactExports.useState(null);' + js[fp_sp_pos + len(fp_setpage):]
-    i_fps = js.index(fp_start) + len(fp_start)
-    i_fpe = js.index(fp_end, i_fps)
+if 'const [viCfg, setViCfg] = reactExports.useState(null);' not in js[fp_fn_pos:fp_fn_pos + 1200]:
+    vi_r_anchor = '  const [viRemote, setViRemote] = reactExports.useState(null);'
+    vi_r_pos = js.index(vi_r_anchor, fp_fn_pos) + len(vi_r_anchor)
+    vi_cfg_state = nl + '  const [viCfg, setViCfg] = reactExports.useState(null);' + nl + '  const [viCfgBusy, setViCfgBusy] = reactExports.useState(false);' + nl + '  reactExports.useEffect(() => { window.silver?.viConfigGet?.().then((r) => { if (r?.ok && r.value) setViCfg(r.value); }).catch(() => {}); }, [status?.game?.dir, status?.viInstalled]);'
+    js = js[:vi_r_pos] + vi_cfg_state + js[vi_r_pos:]
+i_fps = js.index(fp_start) + len(fp_start)
+i_fpe = js.index(fp_end, i_fps)
 
 frame_handlers_extra = '''
   const installMfg6xPack = async () => {
@@ -685,6 +710,38 @@ frame_handlers_extra = '''
       () => window.silver.viOpenApp(),
       { quiet: true, skipRefresh: true }
     );
+  };
+  const applyViConfig = async () => {
+    if (locked || viCfgBusy || !viCfg) return;
+    setViCfgBusy(true);
+    const toastId = useStore.getState().showToast("loading", "Đang đóng gói lại ViMod với Font & UID mới (chờ 5–15 giây)…");
+    try {
+      const r = await window.silver.viConfigSet(viCfg);
+      if (r?.ok && r.value) {
+        if (r.value.config) setViCfg(r.value.config);
+        const msg = r.value.message || "Đã áp dụng Font & UID vào gói Việt hóa!";
+        useStore.getState().setFooter(msg);
+        useStore.getState().showToast("ok", msg, 3200);
+        await refresh();
+      } else {
+        useStore.getState().clearToast(toastId);
+        useStore.getState().showToast("warn", r?.error?.message?.en || r?.error?.message?.zh || "Cập nhật Font / UID thất bại.", 4000);
+      }
+    } finally {
+      setViCfgBusy(false);
+    }
+  };
+  const runConsolidateInGame = async () => {
+    if (locked) return;
+    const res = await run(
+      "Đang gộp tất cả bảng điều chỉnh trong game thành 1 menu Silvernia Hub…",
+      () => window.silver.consolidateInGame()
+    );
+    if (res) {
+      const msg = "Đã gộp toàn bộ overlay trong game thành 1 menu duy nhất Silvernia Hub (phím Home)!";
+      useStore.getState().setFooter(msg);
+      useStore.getState().showToast("ok", msg, 3000);
+    }
   };
 '''
 js = js[:i_fps] + frame_handlers_extra.replace("\n", nl) + js[i_fpe:]
@@ -831,12 +888,31 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                 )
               }
             ),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(
+              Row$1,
+              {
+                title: "Bảng điều chỉnh trong game hợp nhất (Silvernia Hub)",
+                hint: status.unifiedOverlay
+                  ? "Đã gộp gọn thành 1 menu duy nhất (phím Home): DLSS5 NR, MFG 6×, 1 thanh FPS, Bộ lọc, FreeCam & Nạp Mod PAK. Đã tắt cửa sổ nổi Alt+Home, FGStats & addon Azur thừa."
+                  : "Gộp toàn bộ menu/overlay rời trong game (ReShade, DLSS5 NR, MFG Unlock Alt+Home, FGStats Ctrl+F10/11, FreeCam) về 1 bảng Silvernia Hub duy nhất (phím Home).",
+                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, { tone: status.unifiedOverlay ? "ok" : "warn", children: status.unifiedOverlay ? "Đã gộp 1 bảng (Home)" : "Cần gộp" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: status.unifiedOverlay ? "ghost" : "gold",
+                      disabled: locked || !status.game,
+                      onClick: () => void runConsolidateInGame(),
+                      children: status.unifiedOverlay ? "Đồng bộ lại" : "Gộp bảng trong game ngay"
+                    }
+                  )
+                ] })
+              }
+            ),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "note info", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "note-title", children: t2("使用说明与快捷键", "Hướng dẫn & Phím tắt") }),
-              t2(
-                "请先安装上方 ReShade DLSS5，再点击「一键安装 MFG 6×」并在游戏内开启原生 DLSS 帧生成。快捷键：Home（ReShade）、Alt+Home（MFG 面板）、Alt+F8（性能监控）、F6（DLSS5 NR）。",
-                "Hãy cài ReShade DLSS5 ở trên rồi bấm «Cài MFG 6× + Vá VRAM», sau đó bật DLSS Frame Generation trong game. Phím tắt: Home (ReShade), Alt+Home (bảng MFG), Alt+F8 (overlay FPS), F6 (DLSS5 NR)."
-              )
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "note-title", children: "Phím tắt hợp nhất trong game (Silvernia Hub)" }),
+              "Chỉ dùng 1 phím Home mở toàn bộ Silvernia Hub (DLSS 5 NR, MFG 6×, 1 thanh FPS, Bộ lọc, FreeCam & Nạp Mod PAK). Phím nhanh: F6 (DLSS5 NR), Ctrl+[ / Ctrl+] (đổi bộ lọc), F9/F10/F11 (FreeCam/Chống mờ/Khóa), Ctrl+Shift+F10 (nạp mod PAK mới)."
             ] })
           ]
         }
@@ -844,39 +920,37 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
       status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsxs(
         Panel$1,
         {
-          title: t2("越南语游戏汉化（silverpalacetools.com）", "Việt hóa Silver Palace (silverpalacetools.com)"),
-          en: "VIỆT HÓA",
+          title: "Việt hóa, Ẩn UID & Font chữ game (Tích hợp SilverPalaceTools)",
+          en: "VIỆT HÓA · UID · FONT",
           icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
           aside: /* @__PURE__ */ jsxRuntimeExports.jsx(
             Pill$1,
             {
               tone: status.viInstalled ? "ok" : "idle",
               children: status.viInstalled
-                ? (status.viVersion ? t2(`已开启 · ${status.viVersion}`, `Đang bật · ${status.viVersion}`) : t2("已开启", "Đang bật"))
-                : t2("未开启", "Đang tắt")
+                ? (status.viVersion ? `Đang bật · ${status.viVersion}` : "Đang bật")
+                : "Đang tắt"
             }
           ),
           children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: t2("一键切换越南语补丁（ViMod PAK + xinput1_4.dll）", "Bật / Tắt Việt hóa game (ViMod)"),
+                title: "Bật / Tắt Việt hóa game (ViMod)",
                 hint: status.viInstalled
-                  ? t2("已装载 pakchunk99999-ViMod 与 xinput1_4.dll。游戏内文字语言请设为 English（配音随意）。", "Đang nạp gói pakchunk99999-ViMod + xinput1_4.dll. Đặt Text Language trong game là English (giọng lồng tiếng tùy chọn).")
+                  ? "Đang nạp gói pakchunk99999-ViMod + xinput1_4.dll. Đặt Text Language trong game là English (giọng lồng tiếng tùy chọn)."
                   : status.viHasCache
-                    ? t2("本地已缓存 ViMod 补丁，点击即可秒开。", "Đã có sẵn gói ViMod trong cache máy — bấm bật là chạy ngay lập tức.")
-                    : t2("尚未在本地构建 ViMod，点击将通过内置 Rust 助手下载官方 SilverPalaceTools 安装包并校验 SHA-256。", "Chưa có bản dựng trên máy — bấm sẽ tự tải & xác minh SHA-256 bộ cài SilverPalaceTools Việt hóa chính thức."),
+                    ? "Đã có sẵn gói ViMod trong cache máy — bấm bật là chạy ngay lập tức."
+                    : "Chưa có bản dựng trên máy — bấm sẽ tự tải & xác minh SHA-256 bộ cài SilverPalaceTools Việt hóa chính thức.",
                 children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
                   !status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
                     Btn$1,
                     {
                       size: "sm",
                       variant: "gold",
-                      disabled: locked,
+                      disabled: locked || viCfgBusy,
                       onClick: () => void toggleViMod(true),
-                      children: status.viHasCache
-                        ? t2("一键开启越南语", "Bật Việt hóa ngay")
-                        : t2("下载并安装越南语", "Tải & Cài Việt hóa")
+                      children: status.viHasCache ? "Bật Việt hóa ngay" : "Tải & Cài Việt hóa"
                     }
                   ),
                   status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -884,18 +958,9 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                     {
                       size: "sm",
                       variant: "crimson",
-                      disabled: locked,
+                      disabled: locked || viCfgBusy,
                       onClick: () => void toggleViMod(false),
-                      children: t2("关闭越南语", "Tắt Việt hóa")
-                    }
-                  ),
-                  status.viHasApp && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "obsidian",
-                      onClick: () => void openViApp(),
-                      children: t2("打开 SilverPalaceTools（字体/UID/OCR）", "Mở SilverPalaceTools (Font/UID/OCR)")
+                      children: "Tắt Việt hóa"
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -903,9 +968,9 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                     {
                       size: "sm",
                       variant: "ghost",
-                      disabled: locked,
+                      disabled: locked || viCfgBusy,
                       onClick: () => void runViSetup(),
-                      children: t2("下载官方最新版", "Tải bộ cài mới")
+                      children: "Cập nhật dữ liệu dịch"
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -914,7 +979,17 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                       size: "sm",
                       variant: "ghost",
                       onClick: () => void checkViUpdate(),
-                      children: t2("检查更新", "Kiểm tra bản mới")
+                      children: "Kiểm tra bản mới"
+                    }
+                  ),
+                  status.viHasApp && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "ghost",
+                      onClick: () => void openViApp(),
+                      title: "Chỉ cần mở khi muốn dùng chế độ OCR phụ đề trực tiếp",
+                      children: "Công cụ ngoài (OCR)"
                     }
                   ),
                   /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -924,6 +999,83 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                       variant: "ghost",
                       onClick: () => void window.silver.openLink("viethoa"),
                       children: "silverpalacetools.com"
+                    }
+                  )
+                ] })
+              }
+            ),
+            viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
+              Row$1,
+              {
+                title: "Ẩn / Đổi chữ UID trong game",
+                hint: "Tích hợp trực tiếp từ SilverPalaceTools — chỉnh ngay tại đây không cần mở app ngoài (sau khi chỉnh bấm «Áp dụng Font & UID»).",
+                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Segmented$1,
+                    {
+                      value: viCfg.uidReplace ? "replace" : viCfg.uidHide ? "hide" : "show",
+                      disabled: locked || viCfgBusy,
+                      onChange: (mode) => setViCfg((prev) => ({
+                        ...prev,
+                        uidHide: mode !== "show",
+                        uidReplace: mode === "replace"
+                      })),
+                      options: [
+                        { value: "hide", label: "Ẩn UID" },
+                        { value: "replace", label: "Đổi chữ" },
+                        { value: "show", label: "Hiện gốc" }
+                      ]
+                    }
+                  ),
+                  viCfg.uidReplace && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                    type: "text",
+                    value: viCfg.uidText || "",
+                    disabled: locked || viCfgBusy,
+                    placeholder: "VD: tên kênh / nickname…",
+                    onChange: (e) => setViCfg((prev) => ({ ...prev, uidText: e.target.value })),
+                    style: { width: "170px", padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "rgba(18,15,13,0.85)", color: "#f6efe2", fontSize: "12px" }
+                  })
+                ] })
+              }
+            ),
+            viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
+              Row$1,
+              {
+                title: "Font chữ tiếng Việt & cỡ chữ trong game",
+                hint: "Chọn bộ font tích hợp (hỗ trợ đầy đủ dấu tiếng Việt) và cỡ chữ, sau đó bấm «Áp dụng Font & UID» để tự dựng lại & cài gói ViMod.",
+                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("select", {
+                    disabled: locked || viCfgBusy,
+                    value: viCfg.fontKind === "bundled" ? viCfg.fontId : "stock",
+                    onChange: (e) => {
+                      const v = e.target.value;
+                      setViCfg((prev) => v === "stock" ? { ...prev, fontKind: "stock" } : { ...prev, fontKind: "bundled", fontId: v });
+                    },
+                    style: { padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "#1b1714", color: "#f6efe2", fontSize: "12px" },
+                    children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "stock", children: "Font gốc của game" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "be-vietnam-pro", children: "Be Vietnam Pro (Sans tiếng Việt)" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "inter", children: "Inter (Sans rõ nét)" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "lora", children: "Lora (Serif mềm)" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "cormorant-garamond", children: "Cormorant Garamond (Victoria)" }),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "playfair-display", children: "Playfair Display (Cổ điển)" })
+                    ]
+                  }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("select", {
+                    disabled: locked || viCfgBusy,
+                    value: String(viCfg.fontSizePct || 100),
+                    onChange: (e) => setViCfg((prev) => ({ ...prev, fontSizePct: Number(e.target.value) || 100 })),
+                    style: { padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "#1b1714", color: "#f6efe2", fontSize: "12px" },
+                    children: [85, 90, 95, 100, 105, 110, 115, 120].map((pct) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: String(pct), children: pct === 100 ? "100% (Chuẩn)" : `${pct}%` }, pct))
+                  }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Btn$1,
+                    {
+                      size: "sm",
+                      variant: "gold",
+                      disabled: locked || viCfgBusy || !status.game || !viCfg.hasViTools,
+                      onClick: () => void applyViConfig(),
+                      children: viCfgBusy ? "Đang đóng gói ViMod…" : "Áp dụng Font & UID"
                     }
                   )
                 ] })

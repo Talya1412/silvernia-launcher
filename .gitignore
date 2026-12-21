@@ -1,5 +1,6 @@
 # Build artifacts & local archives
 target/
+addon/include/
 *.asar
 *.zip
 *.7z

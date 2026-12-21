@@ -34,6 +34,8 @@ const PAGE_READONLY: DWORD = 0x02;
 const PAGE_READWRITE: DWORD = 0x04;
 const PAGE_EXECUTE_READ: DWORD = 0x20;
 const PAGE_EXECUTE_READWRITE: DWORD = 0x40;
+const VK_CONTROL: i32 = 0x11;
+const VK_SHIFT: i32 = 0x10;
 const VK_F10: i32 = 0x79;
 const GENERIC_READ: DWORD = 0x8000_0000;
 const OPEN_EXISTING: DWORD = 3;
@@ -673,7 +675,7 @@ unsafe fn mount_mods_pass(
 unsafe extern "system" fn worker(_param: *mut c_void) -> DWORD {
     let Some(win64) = exe_dir() else { return 0 };
     let log = Logger::new(&win64);
-    log.log(&format!("Worker tid={} win64={}", GetCurrentThreadId(), win64.display()));
+    log.log(&format!("sp_pak_mount v1.3 Worker tid={} win64={}", GetCurrentThreadId(), win64.display()));
 
     let exe_base = GetModuleHandleW(ptr::null()) as usize;
     let Some((img_base, img_end)) = get_image_bounds(exe_base) else {
@@ -805,16 +807,26 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> DWORD {
         }
     }
 
-    // Lightweight F10 listener: press F10 in-game to mount any newly added .pak without restarting
-    let mut f10_down = false;
+    // Lightweight trigger watcher (Silvernia Hub button -> Everlight\sp_pak_mount.trigger)
+    // + Ctrl+Shift+F10 hotkey (avoids colliding with FreeCam's F10 Anti-Dither toggle!)
+    let trigger_path = win64.join("Everlight").join("sp_pak_mount.trigger");
+    let _ = fs::remove_file(&trigger_path);
+    let mut combo_down = false;
     loop {
         Sleep(150);
-        let pressed = (GetAsyncKeyState(VK_F10) as u16 & 0x8000) != 0;
-        if pressed && !f10_down {
-            f10_down = true;
-            mount_mods_pass("F10", pak_pf, mount_fn, &mods_dirs, &log);
+        if trigger_path.is_file() {
+            let _ = fs::remove_file(&trigger_path);
+            mount_mods_pass("hub", pak_pf, mount_fn, &mods_dirs, &log);
+        }
+        let ctrl = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
+        let shift = (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0;
+        let f10 = (GetAsyncKeyState(VK_F10) as u16 & 0x8000) != 0;
+        let pressed = ctrl && shift && f10;
+        if pressed && !combo_down {
+            combo_down = true;
+            mount_mods_pass("Ctrl+Shift+F10", pak_pf, mount_fn, &mods_dirs, &log);
         } else if !pressed {
-            f10_down = false;
+            combo_down = false;
         }
     }
 }
