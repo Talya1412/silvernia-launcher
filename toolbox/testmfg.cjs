@@ -246,6 +246,32 @@ const CoreCls = new Function(
     assert.deepStrictEqual(one.others, ['Bianxin (P:100)']);
     assert.deepStrictEqual(one.sharedAssets, ['SK_BenthamDefault_C_Body01.uasset']);
     console.log('End-to-end .utoc/.pak cross-folder asset conflict scanner test PASSED!');
+
+    // 4. Verify sp_pak_mount.asi integration into Everlight mod-loader & health check
+    assert(cjs.includes('Everlight/Modules/sp_pak_mount.asi'), 'Br() must deploy Everlight/Modules/sp_pak_mount.asi');
+    assert(cjs.includes('l.join(i,"Modules"),i]'), 'hn() must clean up Everlight/Modules directory');
+    assert(cjs.includes('sp_pak_mount.log'), 'Xg() must recognize sp_pak_mount.log mount confirmations');
+    assert(cjs.includes('"sp_pak_mount.asi"'), '_wsCoreProtected must protect sp_pak_mount.asi');
+    const asiPath = path.join(resourcesSilver, 'mod-loader', 'Everlight', 'Modules', 'sp_pak_mount.asi');
+    const asiHdr = await fsp.readFile(asiPath);
+    assert(asiHdr.length > 50_000 && asiHdr[0] === 0x4d && asiHdr[1] === 0x5a, 'Bundled sp_pak_mount.asi must be a valid PE DLL');
+    // Runtime verify Xg() parses Everlight.log + sp_pak_mount.log without falling through
+    const xgStart = cjs.indexOf('async function Xg(a){');
+    const xgEnd = cjs.indexOf('async function Jc(a){', xgStart);
+    assert(xgStart > 0 && xgEnd > xgStart, 'Could not locate Xg()');
+    const XgFn = new Function('p', 'l', cjs.slice(xgStart, xgEnd) + '\nreturn Xg;')(fsp, path);
+    const xgDir = path.join(tmp, 'XgTest');
+    await fsp.mkdir(xgDir, { recursive: true });
+    const evLog = path.join(xgDir, 'Everlight.log');
+    await fsp.writeFile(evLog, [
+      '<Everlight:1>: loaded. host="SilverPalaceClient-Win64-Shipping.exe"',
+      '<Everlight:2>: Everlight finished.',
+      ''
+    ].join('\r\n'), 'utf8');
+    assert.strictEqual(await XgFn(evLog), 'not-recorded', 'Xg() without PakScan or sp_pak_mount.log must return not-recorded');
+    await fsp.writeFile(path.join(xgDir, 'sp_pak_mount.log'), '[+28610ms] Mount(auto) foo.pak order=500051 -> OK\r\n', 'utf8');
+    assert.strictEqual(await XgFn(evLog), 'recorded', 'Xg() with sp_pak_mount.log OK must return recorded');
+    console.log('sp_pak_mount.asi bundle & Everlight integration tests PASSED!');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }

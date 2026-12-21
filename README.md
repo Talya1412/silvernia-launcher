@@ -12,7 +12,7 @@ Single-file portable **Silver Palace Toolbox v1.7.5** (`SilverPalaceToolbox-1.7.
 - **MFG 6× + DLSS 5 Neural Rendering VRAM Bypass** — 1-click install, backup & restore for Streamline `2.14.16`, DLSS / DLSS-G `310.9.16`, and both VRAM-patched add-ons (`dlss5-nr.addon64` + `renodx-mfgunlock.addon64`)
 - **Built-in Low-Latency Mode** — Reflex On+Boost, VRR Headroom, DXGI Waitable `MaxFrameLatency=1`, Minimal NR VRAM Buffering, Fast Half-Res Optical Flow, and UE5 low-latency CVars without lowering graphics quality or ReShade filters
 - **Multi-Source Mod Workshop (`Modulus` + `GameBanana` + `Nexus Mods`)** — source filter tabs, deduplication, persistent Vietnamese auto-translation, 1-click install / toggle / uninstall, Auto-Enable after download, and **full Auto-Update** for installed mods across all 3 sources
-- **Enhanced Mod Loader & Extra Mods Manager** — per-mod `_P` load-order priority (synchronized `.pak`/`.ucas`/`.utoc` rename), same-character skin conflict warnings, plus safe **ASI Plugin / Lua Script / UE5 INI / ReShade Preset** management with automatic original-file backup & restore
+- **Enhanced Mod Loader & Runtime IoStore/PAK Mounter (`sp_pak_mount.asi`)** — ships a clean-room native Rust Everlight module (`src/sp_pak_mount.rs`) that automatically mounts all `Content\Paks\SilverPalaceMods` & `AuroraMods` IoStore/PAK mods via `FPakPlatformFile::Mount` on Silver Palace Global `v1.0.1.16+` (plus in-game `F10` live mount for newly added mods), alongside per-mod `_P` load-order priority, real `.utoc`/`.pak` asset-level conflict detection, and safe **ASI / Lua / UE5 INI / ReShade Preset** management
 - **Native Rust Win32 FastLaunch** — auto-clicks Start on the official Launcher via UIAutomation, detects & recovers from Detours startup deadlocks, raises CPU priority to `AboveNormal`, minimizes the Launcher, and auto-clicks `CLICK TO START` straight into 3D
 - **In-Game Ray Tracing Toggle** — updates `GameUserSettings.ini` and `GraphicsQuality.json` in one click
 - **Vietnamese Game Translation Integration** ([silverpalacetools.com/vi/viet-hoa](https://silverpalacetools.com/vi/viet-hoa)) — live manifest update checks, 1-click Enable/Disable `ViMod`, and direct launch/download of `SilverPalaceTools`
@@ -45,7 +45,8 @@ Single-file portable **Silver Palace Toolbox v1.7.5** (`SilverPalaceToolbox-1.7.
 | **Native Rust Helper (`src/helper_main.rs`)** | `2.7 MB` zero-dependency Win32 binary (`resources\silver\bin\sp-helper.exe`) powering FastLaunch (COM `IUIAutomation` + GDI + `SendInput` + Detours deadlock recovery), binary patchers (`src/patchers.rs`), and `silverpalacetools.com` manifest/download verification (`src/viet_hoa.rs`) — zero PowerShell or Python needed at runtime. |
 | **`dlss5-nr.addon64` VRAM Guard Bypass** | 4-byte patch at `RVA 0xeed65` (`margin_mb = 0`, `budget_guard = off`) eliminating `event=pass_held` lockouts on 8 GB GPUs so `NRPasses 1 / 2 / 3` switch freely. |
 | **`renodx-mfgunlock.addon64` `sl::Result 39` Fix** | Pure RIP-relative (ASLR-safe, `GUARD_CF=False`) shims in `.text` cave + `.detourd` mapping `sl::Result::eWarnOutOfVRAM (39) → 0 (eOk)` for `slDLSSGSetOptions` & `slDLSSGGetState`, keeping NVIDIA-signed `sl.dlss_g.dll` 100% untouched. |
-| **Toolbox v1.7.5 UI Preserved** | Retains the full Silver Palace Toolbox `v1.7.5` interface (including download queue & improved dialogs), upgraded with Multi-Source Workshop (Modulus + GameBanana + Nexus), Auto-Translate/Auto-Update/Auto-Enable, Load Order `_P`, Conflict Warnings, ASI/Lua/INI Extra Mods, ReShade filters, FreeCam/Anti-Dither, profiles, and About credits. |
+| **Runtime Mod Mounter (`src/sp_pak_mount.rs`)** | `304 KB` clean-room Rust Everlight module (`Everlight\Modules\sp_pak_mount.asi`) that dynamically resolves `FPakPlatformFile::Mount` + `FPlatformFileManager` and mounts all `SilverPalaceMods` / `AuroraMods` IoStore/PAK archives above `PersistentDownloadDir` hotfixes and below `ViMod`, fixing mods not rendering on Silver Palace Global `v1.0.1.16+` (plus `F10` live mount for newly added mods and diagnostics log verification). |
+| **Toolbox v1.7.5 UI Preserved** | Retains the full Silver Palace Toolbox `v1.7.5` interface (including download queue & improved dialogs), upgraded with Multi-Source Workshop (Modulus + GameBanana + Nexus), Auto-Translate/Auto-Update/Auto-Enable, In-Game Mod Queue, Load Order `_P`, Real `.utoc`/`.pak` Conflict Scanner, ASI/Lua/INI Extra Mods, ReShade filters, FreeCam/Anti-Dither, profiles, and About credits. |
 
 ---
 
@@ -57,7 +58,7 @@ Single-file portable **Silver Palace Toolbox v1.7.5** (`SilverPalaceToolbox-1.7.
 | `Alt + Home` | Open / close **MFG Unlock** floating panel (`2×–6×`, Dynamic MFG) |
 | `Alt + F8` | Toggle MFG performance overlay |
 | `F6` | Toggle DLSS 5 Neural Rendering |
-| `F9` / `F10` / `F11` | FreeCam / Anti-Dither / Camera Lock |
+| `F9` / `F10` / `F11` | FreeCam / Anti-Dither (`F10` also live-mounts newly added `.pak` mods via `sp_pak_mount.asi`) / Camera Lock |
 | `Ctrl + [` / `Ctrl + ]` | Cycle ReShade filter presets |
 
 ---
@@ -74,8 +75,11 @@ cargo build --release --target x86_64-pc-windows-gnu
 #   target\x86_64-pc-windows-gnu\release\sp-helper.exe   (~2.7 MB)
 #   target\x86_64-pc-windows-gnu\release\sp-sfx-stub.exe (~716 KB)
 
+# Build clean-room Rust Everlight IoStore/PAK mounter module (sp_pak_mount.asi)
+rustc --edition 2021 --crate-type cdylib --target x86_64-pc-windows-gnu -C opt-level=s -C panic=abort -C lto=thin -C strip=symbols -o sp_pak_mount.asi src\sp_pak_mount.rs
+
 # Package a Toolbox 1.7.5 directory into a single portable .exe
-sp-helper.exe pack-sfx --stub sp-sfx-stub.exe --dir path\to\SilverPalace-Toolbox-1.7.5 --out SilverPalaceToolbox-1.7.5.exe
+sp-helper.exe pack-sfx --stub sp-sfx-stub.exe --dir path\to\SilverPalace-Toolbox-1.7.5 --out SilverPalaceToolbox-1.7.5.exe --level 19
 ```
 
 ---
@@ -90,6 +94,7 @@ silverpalace-mfg6x/
 ├── src/
 │   ├── helper_main.rs         # Headless Rust CLI helper + multi-threaded zstd SFX packer
 │   ├── sfx_stub.rs            # Native Win32 zstd single-EXE cached bootstrapper
+│   ├── sp_pak_mount.rs        # Clean-room Rust Everlight ASI module (FPakPlatformFile::Mount + F10 live mount)
 │   ├── workshop.rs            # Multi-source GameBanana/Nexus fetchers, translator & direct downloader
 │   ├── fast_launch.rs         # Pure Win32/COM UIA/GDI FastLaunch + Detours deadlock recovery
 │   ├── patchers.rs            # Native Rust binary patchers (dlss5-nr.addon64 & renodx-mfgunlock.addon64)
@@ -107,7 +112,7 @@ silverpalace-mfg6x/
 
 ## Credits & Disclaimer
 
-- **Silver Palace Toolbox v1.7.4** by [modulus-dot](https://github.com/modulus-dot/silverpalace-toolbox)
+- **Silver Palace Toolbox v1.7.5** by [modulus-dot](https://github.com/modulus-dot/silverpalace-toolbox)
 - **MFG Unlock (MFGAdaUnlock-RenoDx)** by [mavismmg](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) (MIT)
 - **Silver Palace Tools (Vietnamese Localization)** by [silverpalacetools.com](https://silverpalacetools.com/vi/viet-hoa)
 - **ReShade** by crosire (BSD 3-Clause)

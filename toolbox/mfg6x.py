@@ -299,7 +299,7 @@ ws_ipc_block = (
     't(J.access,async()=>{const o=(await a.core.status()).game?.dir;return ou(o?ot(o).binDir:void 0)}),'
     't(J.relaunchAdmin,()=>ru("silver"));'
     'const i=new Kg(l.resolve(L.app.getPath("userData"),"silver-mod-paths"));'
-    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","xinput1_4.dll","everlight.asi","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
+    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","xinput1_4.dll","everlight.asi","sp_pak_mount.asi","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
     '_wsExtraModsFile=l.resolve(L.app.getPath("userData"),"silver-extra-mods.json"),'
     '_wsExtraModsDir=l.resolve(L.app.getPath("userData"),"silver-extra-mods"),'
     '_wsExtraBakDir=l.resolve(L.app.getPath("userData"),"silver-extra-mods","_backups"),'
@@ -416,8 +416,33 @@ if jm_new not in cjs:
     assert cjs.count(jm_old) == 1, "J.mods in-game queue anchor not found"
     cjs = cjs.replace(jm_old, jm_new, 1)
 
+# 1l. Deploy & track clean-room Rust sp_pak_mount.asi inside Everlight\Modules\ (fixes Global v1.0.1.16+ not auto-mounting SilverPalaceMods)
+br_old = '["Everlight/Configuration/Everlight.sig",l.join(t,"Configuration/Everlight.sig")]]}'
+br_new = '["Everlight/Configuration/Everlight.sig",l.join(t,"Configuration/Everlight.sig")],["Everlight/Modules/sp_pak_mount.asi",l.join(t,"Modules/sp_pak_mount.asi")]]}'
+if br_new not in cjs:
+    assert cjs.count(br_old) == 1, "Br() Everlight.sig anchor not found"
+    cjs = cjs.replace(br_old, br_new, 1)
+
+zg_old = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"]};'
+zg_new = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51"]};'
+if zg_new not in cjs:
+    assert cjs.count(zg_old) == 1, "Zg old-hash map anchor not found"
+    cjs = cjs.replace(zg_old, zg_new, 1)
+
+hn_rm_old = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),i])await p.rmdir(g).catch(()=>{});'
+hn_rm_new = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),l.join(i,"Modules"),i])await p.rmdir(g).catch(()=>{});'
+if hn_rm_new not in cjs:
+    assert cjs.count(hn_rm_old) == 1, "hn() cleanup dirs anchor not found"
+    cjs = cjs.replace(hn_rm_old, hn_rm_new, 1)
+
+xg_old = 'return o?"recorded":r?"not-recorded":"unknown";'
+xg_new = '{if(o)return"recorded";if(r){const _ml=l.join(l.dirname(a),"sp_pak_mount.log"),_mt=await p.readFile(_ml,"utf8").catch(()=>"");if(/(?:newly_mounted=[1-9]|already_mounted=[1-9]|Mount\\([^)]+\\) .+-> OK)/i.test(_mt))return"recorded";return"not-recorded"}return"unknown"};'
+if xg_new not in cjs:
+    assert cjs.count(xg_old) == 1, "Xg() scanStatus anchor not found"
+    cjs = cjs.replace(xg_old, xg_new, 1)
+
 cjs_path.write_text(cjs, "utf8")
-print("Patched localized-index.cjs (v1.7.5 + Rust sp-helper.exe FastLaunch + Viet Hoa + SpLocalContent + Idle Launcher Auto-Close + Workshop)")
+print("Patched localized-index.cjs (v1.7.5 + Rust sp-helper.exe FastLaunch + sp_pak_mount.asi + Viet Hoa + SpLocalContent + Workshop)")
 
 # === 2. Patch localized-index-dbcWqAnE.js (Renderer UI, v1.7.5) ===
 js_path = Path("localized-index-dbcWqAnE.js")
