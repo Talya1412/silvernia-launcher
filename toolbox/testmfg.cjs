@@ -20,8 +20,12 @@ for (const key of ['installMfg6x', 'uninstallMfg6x', 'setRayTracing', 'setLowLat
   assert(preload.includes(key + ':'), `Missing preload key: ${key}`);
   assert(cjs.includes(`J.${key},`), `Missing main IPC handler: ${key}`);
 }
-assert(cjs.includes('mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"'), 'Missing Talya1412 repo in openLink allowlist');
+assert(cjs.includes('github:"https://github.com/Talya1412/silvernia-launcher"'), 'Missing Talya1412/silvernia-launcher repo in openLink allowlist');
 assert(cjs.includes('viethoa:"https://silverpalacetools.com/vi/viet-hoa"'), 'Missing silverpalacetools.com in openLink allowlist');
+assert(cjs.includes('workshop:"https://gamebanana.com/games/24145"'), 'Missing GameBanana workshop URL');
+assert(cjs.includes('function T1(a,e,t,s){return"silver"}function I1(a,e){return"silver"}'), 'Main process must lock edition unconditionally to Silver Palace');
+assert(cjs.includes('appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"'), 'Main process must rebrand to SilverniaLauncher.exe while preserving SilverPalaceToolbox userData');
+assert(cjs.includes('a.value.lang!=="en"&&await a.setLang("en")'), 'Main process must default/force Vietnamese (en) UI');
 for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey', 'workshopToggle', 'workshopUninstall', 'modSetPriority', 'extraModsList', 'extraModsToggle', 'extraModsDelete', 'extraModsImport', 'everlightConfig', 'modQueueGet', 'modQueueRemove', 'modQueueFlush', 'modQueueApplyRestart', 'modConflicts', 'onModQueueApplied']) {
   assert(preload.includes(wsKey + ':'), `Missing preload workshop key: ${wsKey}`);
 }
@@ -40,8 +44,18 @@ assert(js.includes('DirectModBtn') && js.includes('setWorkshopAutoTranslate') &&
 assert(js.includes('toggleWorkshopMod') && js.includes('uninstallWorkshopMod') && js.includes('ModPrioSelect') && js.includes('sameCharConflicts') && js.includes('ExtraModsSection'), 'Missing Workshop Toggle/Uninstall, Priority, Conflict Banner & Extra Mods UI');
 assert(js.includes('setSourceFilter') && js.includes('"GameBanana"') && js.includes('"Nexus Mods"') && js.includes('saveNexusKey'), 'Missing Multi-Source GameBanana + Nexus Mods UI');
 assert(!js.includes('mod.nameEn, workshopTitle(mod, lang),'), 'Unfixed ReferenceError `lang` inside matchesWorkshopMod');
-assert(js.includes('Talya1412/silverpalace-mfg6x'), 'Missing Talya1412 repo button in AboutPage');
+assert(js.includes('Talya1412/silvernia-launcher'), 'Missing Talya1412/silvernia-launcher repo button in AboutPage');
 assert(js.includes('silverpalacetools.com'), 'Missing silverpalacetools.com button in UI');
+assert(js.includes('children: "Silvernia Launcher"'), 'Missing Silvernia Launcher branding in TitleBar');
+assert(!js.includes('page: "games"'), 'Azur Promilia "Trò chơi khác" (games) sidebar tab must be removed');
+assert(!js.includes('className: "chrome-btn lang"'), 'ZH language toggle button must be removed');
+assert(!js.includes('setAnnouncementOpen(true)'), 'Chinese Tin tức announcement button & popup must be removed');
+assert(!js.includes('className: "fusion-switch game-switch"'), 'Azur Promilia game-switcher button must be removed');
+assert(js.includes('const quarkInstaller = () => void 0;'), 'Quark installer link must be disabled');
+assert(js.includes('!["quark", "quark-backup", "pikpak"].includes(s.id)'), 'Quark/PikPak links must be filtered from Workshop cards & detail');
+assert(js.includes('function isBiliPak() {\n  return false;') || js.includes('function isBiliPak() {\r\n  return false;'), 'Bilibili-only PAK hint must be disabled');
+assert(!js.includes('onClick: () => openFilterNetdisk()'), 'Silver FiltersPage/UpdatePage Quark buttons must be removed');
+assert(!js.includes('onClick: () => openModuleNetdisk('), 'Silver UpdatePage Quark module buttons must be removed');
 
 // 1. Test ReShade.ini Kp() & qp() round-trip (v1.7.5)
 const ltStart = cjs.indexOf('zt={frameGen:');
@@ -252,6 +266,7 @@ const CoreCls = new Function(
     assert(cjs.includes('l.join(i,"Modules"),i]'), 'hn() must clean up Everlight/Modules directory');
     assert(cjs.includes('sp_pak_mount.log'), 'Xg() must recognize sp_pak_mount.log mount confirmations');
     assert(cjs.includes('"sp_pak_mount.asi"'), '_wsCoreProtected must protect sp_pak_mount.asi');
+    assert(cjs.includes('"7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05"'), 'Zg must include v1.1 sp_pak_mount.asi hash for auto-upgrade');
     const asiPath = path.join(resourcesSilver, 'mod-loader', 'Everlight', 'Modules', 'sp_pak_mount.asi');
     const asiHdr = await fsp.readFile(asiPath);
     assert(asiHdr.length > 50_000 && asiHdr[0] === 0x4d && asiHdr[1] === 0x5a, 'Bundled sp_pak_mount.asi must be a valid PE DLL');
@@ -272,6 +287,184 @@ const CoreCls = new Function(
     await fsp.writeFile(path.join(xgDir, 'sp_pak_mount.log'), '[+28610ms] Mount(auto) foo.pak order=500051 -> OK\r\n', 'utf8');
     assert.strictEqual(await XgFn(evLog), 'recorded', 'Xg() with sp_pak_mount.log OK must return recorded');
     console.log('sp_pak_mount.asi bundle & Everlight integration tests PASSED!');
+
+    // 5. End-to-end Extra Mods tests: README Engine.ini patch (Outline Zero), multi-variant ASI (sp-greendamn), Win64 DLL (DualSense), UE4SS Lua (CameraUnlock)
+    const exHelperStart = cjs.indexOf('_wsWalkFiles=async');
+    const exHelperEnd = cjs.indexOf('_wsExtraDelete=async', exHelperStart);
+    assert(exHelperStart > 0 && exHelperEnd > exHelperStart, 'Could not locate extra-mod helpers');
+    const extraSrc = cjs.slice(exHelperStart, exHelperEnd).replace(/,\s*$/, ';');
+    const exRoot = path.join(tmp, 'ExtraModTest');
+    const exGame = path.join(exRoot, 'Game');
+    const exWin64 = path.join(exGame, 'SilverPalace', 'Binaries', 'Win64');
+    const exCfg = path.join(exGame, 'SilverPalace', 'Saved', 'Config', 'WindowsClient');
+    const exStore = path.join(exRoot, 'store');
+    const exBak = path.join(exStore, '_backups');
+    const exFile = path.join(exRoot, 'extra-mods.json');
+    await Promise.all([
+      fsp.mkdir(exWin64, { recursive: true }),
+      fsp.mkdir(exCfg, { recursive: true }),
+      fsp.mkdir(path.join(exWin64, 'ue4ss', 'Mods'), { recursive: true }),
+      fsp.mkdir(exStore, { recursive: true }),
+    ]);
+    await fsp.writeFile(
+      path.join(exCfg, 'Engine.ini'),
+      '[/Script/Engine.RendererSettings]\r\nr.VSync=0\r\n[ConsoleVariables]\r\nr.ExistingVar=1\r\n',
+      'utf8'
+    );
+    const mockArchives = new Map();
+    const mockHh = async (_archiver, archivePath, destDir) => {
+      const tree = mockArchives.get(archivePath);
+      assert(tree, 'Unexpected mock archive: ' + archivePath);
+      for (const [rel, content] of Object.entries(tree)) {
+        const dst = path.join(destDir, ...rel.split('/'));
+        await fsp.mkdir(path.dirname(dst), { recursive: true });
+        await fsp.writeFile(dst, content, 'utf8');
+      }
+    };
+    const coreProt = new Set(['dbghelp.dll', 'd3d12.dll', 'dxgi.dll', 'dwmapi.dll', 'xinput1_4.dll', 'everlight.asi', 'sp_pak_mount.asi', 'reshade.ini']);
+    const sideloadShims = new Set(['winmm.dll', 'version.dll', 'dinput8.dll', 'dsound.dll', 'dwmapi.dll', 'xinput1_3.dll', 'xinput1_4.dll', 'dbghelp.dll']);
+    const brokenAsis = new Set(['sp_sidekeys.asi']);
+    const killedTools = [];
+    const mockGp = async (exe, args) => { killedTools.push([exe, args]); return { stdout: '' }; };
+    const wsReadJson = async (fp, def) => { try { return JSON.parse(await fsp.readFile(fp, 'utf8')); } catch { return def; } };
+    const wsWriteJson = async (fp, v) => { await fsp.mkdir(path.dirname(fp), { recursive: true }); await fsp.writeFile(fp, JSON.stringify(v, null, 2), 'utf8'); };
+    const Rr = /^\s*\[([^\]]+)\]\s*$/;
+    const Lr = /^\s*([^=;\r\n]+?)\s*=\s*(.*)$/;
+    const exMod = new Function(
+      'p', 'l', 'ea', 'F', 'ie', 'hh', 'Xo', 'ot', 'hn', 'Hh', 'wt', 'oi', 'a', 'gp', 'Rr', 'Lr', 'je', 'Be', 'Xd',
+      '_wsCoreProtected', '_wsSideloadShims', '_wsBrokenAsis', '_wsExtraModsFile', '_wsExtraModsDir', '_wsExtraBakDir', '_wsResDir', '_wsReadJson', '_wsWriteJson', '_wsEnqueue',
+      'const ' + extraSrc + '\nreturn { _wsEverlightCfg, _wsParseReadmeIniPatch, _wsRemoveIniKey, _wsExtraSetEnabled, _wsInstallExtraFromPath };'
+    )(
+      fsp, path, os, A, ne, mockHh, async () => ({ exe: 'mock7z' }),
+      g => ({ binDir: path.join(g, 'SilverPalace', 'Binaries', 'Win64'), projectDir: path.join(g, 'SilverPalace') }),
+      async () => true, 'SilverPalaceMods', async () => false, {}, { core: { deps: {} } }, mockGp, Rr, Lr, Fe, _e, yd,
+      coreProt, sideloadShims, brokenAsis, exFile, exStore, exBak, () => exRoot, wsReadJson, wsWriteJson, async () => []
+    );
+
+    // 5a. Outline Zero - SP (ReadMe.md only -> ue5-ini-patch merging Engine.ini safely)
+    const outlineZip = path.join(exRoot, 'outlinezero_readme.zip');
+    mockArchives.set(outlineZip, {
+      'ReadMe.md': '# Outline Zero\nLocate `Engine.ini` and add:\n```ini\n[ConsoleVariables]\nr.Outline.Enable=0\n```\n'
+    });
+    const rOutline = await exMod._wsInstallExtraFromPath(exGame, outlineZip, 'Outline Zero - SP', true, 100758533);
+    assert.strictEqual(rOutline.item.type, 'ini');
+    assert.strictEqual(rOutline.item.enabled, true);
+    assert.strictEqual(rOutline.item.files[0].targetKind, 'ue5-ini-patch');
+    const engAfterOn = await fsp.readFile(path.join(exCfg, 'Engine.ini'), 'utf8');
+    assert.strictEqual(Fe(engAfterOn, 'ConsoleVariables', 'r.Outline.Enable'), '0');
+    assert.strictEqual(Fe(engAfterOn, 'ConsoleVariables', 'r.ExistingVar'), '1');
+    assert.strictEqual(Fe(engAfterOn, '/Script/Engine.RendererSettings', 'r.VSync'), '0');
+    await exMod._wsExtraSetEnabled(exGame, rOutline.item.id, false);
+    const engAfterOff = await fsp.readFile(path.join(exCfg, 'Engine.ini'), 'utf8');
+    assert.strictEqual(Fe(engAfterOff, 'ConsoleVariables', 'r.Outline.Enable'), undefined);
+    assert.strictEqual(Fe(engAfterOff, 'ConsoleVariables', 'r.ExistingVar'), '1');
+    assert.strictEqual(Fe(engAfterOff, '/Script/Engine.RendererSettings', 'r.VSync'), '0');
+
+    // 5b. Multi-variant ASI (sp-greendamn-beta6: default/ vs awaken/ + winmm.dll filtered)
+    const gdZip = path.join(exRoot, 'sp-greendamn-beta6.7z');
+    mockArchives.set(gdZip, {
+      'default/sp-greendamn.asi': 'default-asi',
+      'default/winmm.dll': 'shim-dll',
+      'awaken/sp-greendamn.asi': 'awaken-asi',
+      'awaken/winmm.dll': 'shim-dll',
+      'README.txt': 'guide'
+    });
+    const rGd = await exMod._wsInstallExtraFromPath(exGame, gdZip, 'Censorship Remover', true, 100756749);
+    assert.strictEqual(rGd.item.type, 'asi');
+    assert.strictEqual(rGd.item.files.length, 1);
+    assert.strictEqual(rGd.item.files[0].targetRel, 'sp-greendamn.asi');
+    assert.strictEqual(await fsp.readFile(path.join(exWin64, 'Everlight', 'Plugins', 'sp-greendamn.asi'), 'utf8'), 'default-asi');
+    assert.strictEqual(await A(path.join(exWin64, 'Everlight', 'Plugins', 'winmm.dll')), false);
+
+    // 5c. Win64 DLL proxy mod (Native PS5/4 Controller: dsound.dll + SilverPalaceDualSense.ini)
+    const dsZip = path.join(exRoot, 'sp_dualsense_v131_safe.zip');
+    mockArchives.set(dsZip, {
+      'README.txt': 'copy to Win64',
+      'SilverPalace/Binaries/Win64/dsound.dll': 'dsound-bin',
+      'SilverPalace/Binaries/Win64/SilverPalaceDualSense.ini': '[DualSense]\r\nEnabled=1\r\n'
+    });
+    const rDs = await exMod._wsInstallExtraFromPath(exGame, dsZip, 'Native PS5/4 Controller', true, 100756981);
+    assert.strictEqual(rDs.item.type, 'dll');
+    assert.strictEqual(await fsp.readFile(path.join(exWin64, 'dsound.dll'), 'utf8'), 'dsound-bin');
+    assert.strictEqual(await fsp.readFile(path.join(exWin64, 'SilverPalaceDualSense.ini'), 'utf8'), '[DualSense]\r\nEnabled=1\r\n');
+    await exMod._wsExtraSetEnabled(exGame, rDs.item.id, false);
+    assert.strictEqual(await A(path.join(exWin64, 'dsound.dll')), false);
+
+    // 5d. UE4SS Lua mod with companion DLL (CameraUnlock: strips outer wrapper & protects dwmapi.dll/UE4SS.dll)
+    const camZip = path.join(exRoot, 'cameraunlock.zip');
+    mockArchives.set(camZip, {
+      'CameraUnlockPkg/README.md': 'readme',
+      'CameraUnlockPkg/Binaries/Win64/dwmapi.dll': 'proxy',
+      'CameraUnlockPkg/Binaries/Win64/ue4ss/UE4SS.dll': 'ue4ss',
+      'CameraUnlockPkg/Binaries/Win64/ue4ss/Mods/CameraUnlock/Scripts/main.lua': 'print("ok")',
+      'CameraUnlockPkg/Binaries/Win64/ue4ss/Mods/CameraUnlock/camera.ini': 'MaxPitch=89',
+      'CameraUnlockPkg/Binaries/Win64/ue4ss/Mods/CameraUnlock/spcamera.dll': 'camdll'
+    });
+    const rCam = await exMod._wsInstallExtraFromPath(exGame, camZip, 'CameraUnlock', true, 100757479);
+    assert.strictEqual(rCam.item.type, 'lua');
+    assert.deepStrictEqual(rCam.item.files.map(x => x.targetRel).sort(), ['Scripts/main.lua', 'camera.ini', 'spcamera.dll']);
+    assert.strictEqual(await fsp.readFile(path.join(exWin64, 'ue4ss', 'Mods', 'CameraUnlock', 'Scripts', 'main.lua'), 'utf8'), 'print("ok")');
+    assert.strictEqual(await A(path.join(exWin64, 'dwmapi.dll')), false);
+
+    // 5e. Verify smart pakErr vs exErr selection & companion tool launch hooks exist
+    assert(cjs.includes('isGenericNoPak=/没有找到 Mod 文件|Không tìm thấy tệp mod/i.test(pm)'), 'Missing smart pakErr vs exErr error selection');
+    assert(cjs.includes('_wsBrokenAsis=new Set(["sp_sidekeys.asi"])'), 'Missing broken ASI guard');
+    assert(cjs.includes('_wsLaunchEnabledTools=async'), 'Missing _wsLaunchEnabledTools helper');
+    assert(cjs.includes('await _wsLaunchEnabledTools().catch(()=>{});return a.core.launch()'), 'Missing _wsLaunchEnabledTools hook in J.launch');
+
+    // 5f. Standalone companion tool mod (#756954 silverpalace-sidekeys.zip -> SideKeys.exe, zero injection)
+    const skZip = path.join(exRoot, 'silverpalace-sidekeys.zip');
+    mockArchives.set(skZip, {
+      'SideKeys.exe': 'MZ-sidekeys-bin',
+      'README.txt': 'Run SideKeys.exe',
+      'Mouse.png': 'PNG',
+      'Source/SideKeys.cs': 'class Program {}'
+    });
+    const rSk = await exMod._wsInstallExtraFromPath(exGame, skZip, 'Streamlined Sprinting and Dodging', true, 100756954);
+    assert.strictEqual(rSk.item.type, 'tool');
+    assert.strictEqual(rSk.item.enabled, true);
+    assert.strictEqual(rSk.item.files.length, 1);
+    assert.strictEqual(rSk.item.files[0].targetKind, 'tool-exe');
+    assert.strictEqual(rSk.item.files[0].targetRel, 'SideKeys.exe');
+    assert.strictEqual(await A(path.join(exWin64, 'SideKeys.exe')), false, 'Tool exe must NOT be copied into Win64');
+    assert.strictEqual(await A(path.join(exWin64, 'Everlight', 'Plugins', 'SideKeys.exe')), false, 'Tool exe must NOT be copied into Everlight Plugins');
+    const storedSk = path.join(exStore, rSk.item.id, 'SideKeys.exe');
+    assert.strictEqual(await fsp.readFile(storedSk, 'utf8'), 'MZ-sidekeys-bin');
+    killedTools.length = 0;
+    await exMod._wsExtraSetEnabled(exGame, rSk.item.id, false);
+    assert(killedTools.some(([e, a2]) => e === 'taskkill.exe' && a2.includes('SideKeys.exe')), 'Disabling tool mod must stop running tool exe');
+    assert.strictEqual(await A(storedSk), true, 'Disabling tool mod must NOT delete stored exe');
+
+    // 5g. Known-broken SP_SideKeys.asi must be rejected cleanly
+    const brokenAsiZip = path.join(exRoot, 'silverpalace-sidekeys-asi-v10.zip');
+    mockArchives.set(brokenAsiZip, {
+      'SP_SideKeys.asi': 'broken-asi',
+      'README.txt': 'untested'
+    });
+    let rejectedBroken = false;
+    try {
+      await exMod._wsInstallExtraFromPath(exGame, brokenAsiZip, 'Broken SideKeys ASI', true, 100756954);
+    } catch (e) {
+      rejectedBroken = /SP_SideKeys\.asi/.test(String(e.message)) && /SideKeys\.exe/.test(String(e.message));
+    }
+    assert.strictEqual(rejectedBroken, true, 'SP_SideKeys.asi must be blocked with clear SideKeys.exe guidance');
+    assert.strictEqual(await A(path.join(exWin64, 'Everlight', 'Plugins', 'SP_SideKeys.asi')), false);
+
+    // 5h. _wsEverlightCfg must NOT rewrite Everlight.cfg when target settings already match
+    const evCfgDir = path.join(exWin64, 'Everlight', 'Configuration');
+    const evCfgFile = path.join(evCfgDir, 'Everlight.cfg');
+    await fsp.mkdir(evCfgDir, { recursive: true });
+    const origEvCfg = '[security]\nroot_loading = true\nlua_scripting = false\nthird_party_modules = true\n';
+    await fsp.writeFile(evCfgFile, origEvCfg, 'utf8');
+    const past = new Date(Date.now() - 60_000);
+    await fsp.utimes(evCfgFile, past, past);
+    const mtimeBefore = (await fsp.stat(evCfgFile)).mtimeMs;
+    const cfgRes = await exMod._wsEverlightCfg(exGame, { thirdPartyModules: true });
+    assert.strictEqual(cfgRes.luaScripting, false);
+    assert.strictEqual(cfgRes.thirdPartyModules, true);
+    assert.strictEqual((await fsp.stat(evCfgFile)).mtimeMs, mtimeBefore, '_wsEverlightCfg must not rewrite unchanged Everlight.cfg');
+
+    console.log('Extra Mods (README INI patch, multi-variant ASI, Win64 DLL, UE4SS Lua, Tool EXE, Broken ASI guard) tests PASSED!');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }

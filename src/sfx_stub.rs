@@ -40,7 +40,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 fn show_error(msg: &str) {
-    let title = to_wide("Silver Palace Toolbox v1.7.4");
+    let title = to_wide("Silvernia Launcher v1.7.5");
     let body = to_wide(msg);
     unsafe {
         MessageBoxW(
@@ -170,7 +170,7 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
             }
             fs::rename(&tmp_dir, &cache_owned)
                 .map_err(|e| format!("Failed finalizing cache: {}", e))?;
-            fs::write(cache_owned.join(".ready"), b"1.7.4").map_err(|e| e.to_string())?;
+            fs::write(cache_owned.join(".ready"), b"1.7.5-silvernia").map_err(|e| e.to_string())?;
 
             // Clean up old sfx-* cache versions
             if let Ok(entries) = fs::read_dir(parent) {
@@ -203,7 +203,7 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
         let _ = InitCommonControlsEx(&icc);
 
         let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null()).unwrap_or_default().into();
-        let cls_name = to_wide("SP174SfxProgress");
+        let cls_name = to_wide("SilverniaSfxProgress");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinst,
@@ -221,7 +221,7 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
         let x = ((sw - win_w) / 2).max(0);
         let y = ((sh - win_h) / 2).max(0);
 
-        let title = to_wide("Silver Palace Toolbox v1.7.4");
+        let title = to_wide("Silvernia Launcher v1.7.5");
         let hwnd = CreateWindowExW(
             Default::default(),
             PCWSTR(cls_name.as_ptr()),
@@ -257,7 +257,7 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
         );
 
         let static_cls = to_wide("STATIC");
-        let lbl_txt = to_wide("Preparing Silver Palace Toolbox v1.7.4 (first launch)...");
+        let lbl_txt = to_wide("Đang chuẩn bị Silvernia Launcher v1.7.5 (lần chạy đầu)...");
         let hlbl = CreateWindowExW(
             Default::default(),
             PCWSTR(static_cls.as_ptr()),
@@ -339,14 +339,14 @@ fn main() {
 
     let cache_root = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("SilverPalaceToolbox-Cache");
+        .join("SilverniaLauncher-Cache");
     let cache_dir = cache_root.join(format!("sfx-{}", trailer.hash_hex12));
-    let target_exe = cache_dir.join("SilverPalaceToolbox.exe");
+    let target_exe = cache_dir.join("SilverniaLauncher.exe");
     let ready_flag = cache_dir.join(".ready");
 
     if !ready_flag.is_file() || !target_exe.is_file() {
         if let Err(e) = extract_with_ui(&exe_path, &trailer, &cache_dir) {
-            show_error(&format!("Failed to extract Toolbox: {}", e));
+            show_error(&format!("Không thể giải nén Silvernia Launcher: {}", e));
             std::process::exit(1);
         }
     }
@@ -357,7 +357,7 @@ fn main() {
         .current_dir(&cache_dir)
         .spawn()
     {
-        show_error(&format!("Failed to launch SilverPalaceToolbox.exe: {}", e));
+        show_error(&format!("Không thể khởi chạy SilverniaLauncher.exe: {}", e));
         std::process::exit(1);
     }
 }

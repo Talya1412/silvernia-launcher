@@ -35,6 +35,11 @@ const PAGE_READWRITE: DWORD = 0x04;
 const PAGE_EXECUTE_READ: DWORD = 0x20;
 const PAGE_EXECUTE_READWRITE: DWORD = 0x40;
 const VK_F10: i32 = 0x79;
+const GENERIC_READ: DWORD = 0x8000_0000;
+const OPEN_EXISTING: DWORD = 3;
+const FILE_ATTRIBUTE_NORMAL: DWORD = 0x80;
+const ERROR_SHARING_VIOLATION: DWORD = 32;
+const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
 
 // Base order for SilverPalaceMods: UE5's FPakPlatformFile::Mount automatically adds
 // (PatchNum + 1) * 100 for *_<N>_P.pak, placing mods at 500,100 .. ~600,000:
@@ -103,6 +108,16 @@ extern "system" {
     fn LeaveCriticalSection(lpCriticalSection: *mut c_void);
     fn GetCurrentThreadId() -> DWORD;
     fn GetTickCount64() -> u64;
+    fn CreateFileW(
+        lpFileName: *const u16,
+        dwDesiredAccess: DWORD,
+        dwShareMode: DWORD,
+        lpSecurityAttributes: *mut c_void,
+        dwCreationDisposition: DWORD,
+        dwFlagsAndAttributes: DWORD,
+        hTemplateFile: HANDLE,
+    ) -> HANDLE;
+    fn GetLastError() -> DWORD;
 }
 
 #[link(name = "user32")]
@@ -125,6 +140,101 @@ fn is_readable(prot: DWORD) -> bool {
 fn is_executable(prot: DWORD) -> bool {
     let base = prot & 0xFF;
     matches!(base, PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE) && (prot & 0x100) == 0
+}
+
+fn is_writable(prot: DWORD) -> bool {
+    let base = prot & 0xFF;
+    matches!(base, PAGE_READWRITE | PAGE_EXECUTE_READWRITE) && (prot & 0x100) == 0
+}
+
+/// Returns `true` if `pak_path` is either a pure `.pak` (no real `.ucas` container)
+/// OR its companion `.ucas` IoStore container is actively held open by UE5's `FIoDispatcher`.
+///
+/// Why this check matters:
+/// If UE5's early `MountAllPakFiles` scans `Content/Paks/SilverPalaceMods` before Everlight
+/// finishes patching `SP_IOStore`, the 339-byte stub `.pak` gets added to `FPakPlatformFile::PakFiles`
+/// while `FIoStoreReader::Initialize` rejects `.utoc`/`.ucas` and never opens `.ucas`.
+/// Requesting `GENERIC_READ` with `dwShareMode = 0` (exclusive) fails with `ERROR_SHARING_VIOLATION`
+/// if and only if `FIoDispatcher` currently holds the `.ucas` file open.
+unsafe fn is_ucas_mounted(pak_path: &Path) -> bool {
+    let ucas = pak_path.with_extension("ucas");
+    if !ucas.is_file() {
+        return true;
+    }
+    if fs::metadata(&ucas).map(|m| m.len() <= 64).unwrap_or(false) {
+        return true;
+    }
+    let w = to_wide(&ucas.to_string_lossy());
+    let h = CreateFileW(
+        w.as_ptr(),
+        GENERIC_READ,
+        0,
+        ptr::null_mut(),
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        ptr::null_mut(),
+    );
+    if h == INVALID_HANDLE_VALUE {
+        GetLastError() == ERROR_SHARING_VIOLATION
+    } else {
+        CloseHandle(h);
+        false
+    }
+}
+
+/// Neutralize a stale/zombie `FPakListEntry` in `FPakPlatformFile::PakFiles` (e.g., mounted at boot
+/// before `SP_IOStore` was patched, leaving `.ucas` unmounted) without reallocating `PakFiles` or
+/// touching refcounts: drops its `read_order` to 0 and changes its trailing `.pak` char to `.pa_`
+/// so a fresh `FPakPlatformFile::Mount()` call will not short-circuit on duplicate filename and will
+/// cleanly mount both `.pak` and `.utoc`/`.ucas` into `FIoDispatcher` at high mod order.
+unsafe fn neutralize_stale_pak_entry(pak_pf: *mut c_void, fname_low: &str) -> u32 {
+    let mut neutralized = 0u32;
+    let cs = (pak_pf as usize + 0x38) as *mut c_void;
+    EnterCriticalSection(cs);
+    let data = *((pak_pf as usize + 0x10) as *const *mut FPakListEntry);
+    let len = *((pak_pf as usize + 0x18) as *const i32);
+    if !data.is_null() && len > 0 && len < 100_000 {
+        let data_writable = query_ptr(data as usize)
+            .map(|m| is_writable(m.Protect))
+            .unwrap_or(false);
+        for i in 0..(len as usize) {
+            let entry = &mut *data.add(i);
+            let pf = entry.pak_file as usize;
+            if pf <= 0x10000 {
+                continue;
+            }
+            let Some(mbi) = query_ptr(pf + 0x18) else {
+                continue;
+            };
+            if !is_readable(mbi.Protect) {
+                continue;
+            }
+            let str_ptr = *((pf + 0x18) as *const *mut u16);
+            let str_len = *((pf + 0x20) as *const i32);
+            if str_ptr.is_null() || str_len < 5 || str_len >= 1024 {
+                continue;
+            }
+            let Some(smbi) = query_ptr(str_ptr as usize) else {
+                continue;
+            };
+            if !is_readable(smbi.Protect) {
+                continue;
+            }
+            let slice = std::slice::from_raw_parts(str_ptr, (str_len - 1) as usize);
+            let name_low = String::from_utf16_lossy(slice).to_ascii_lowercase();
+            if name_low.ends_with(fname_low) {
+                if data_writable {
+                    entry.read_order = 0;
+                }
+                if is_writable(smbi.Protect) && *str_ptr.add((str_len - 1) as usize) == 0 {
+                    *str_ptr.add((str_len - 2) as usize) = b'_' as u16;
+                    neutralized += 1;
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(cs);
+    neutralized
 }
 
 unsafe fn query_ptr(ptr_val: usize) -> Option<MEMORY_BASIC_INFORMATION> {
@@ -424,7 +534,7 @@ struct Logger {
 impl Logger {
     fn new(win64: &Path) -> Self {
         let path = win64.join("sp_pak_mount.log");
-        let _ = fs::write(&path, "=== sp_pak_mount.asi v1.1 started ===\r\n");
+        let _ = fs::write(&path, "=== sp_pak_mount.asi v1.2 started ===\r\n");
         Self {
             path,
             t0: unsafe { GetTickCount64() },
@@ -482,14 +592,24 @@ unsafe fn mount_mods_pass(
         if fname_low.is_empty() {
             continue;
         }
+        let ucas_open = is_ucas_mounted(pak_path);
         let existing = mounted
             .iter()
             .find(|(_, n)| n.to_ascii_lowercase().ends_with(&fname_low));
         if let Some((ord, _)) = existing {
-            if *ord > max_official_order {
+            if ucas_open && *ord > max_official_order {
                 already_mounted += 1;
+                log.log(&format!(
+                    "[{}] OK already mounted: {} order={} ucas=OPEN",
+                    tag, fname_low, ord
+                ));
                 continue;
             }
+            let n_stale = neutralize_stale_pak_entry(pak_pf, &fname_low);
+            log.log(&format!(
+                "[{}] RECOVER zombie/low-order {} (old_order={}, max_official={}, ucas_open={}, neutralized={})",
+                tag, fname_low, ord, max_official_order, ucas_open, n_stale
+            ));
         }
 
         let path_str = pak_path.to_string_lossy().replace('\\', "/");
@@ -504,7 +624,14 @@ unsafe fn mount_mods_pass(
         );
         if ok != 0 {
             newly_mounted += 1;
-            log.log(&format!("[{}] Mount(auto) {} base={} -> OK", tag, path_str, base_order));
+            let ucas_after = is_ucas_mounted(pak_path);
+            log.log(&format!(
+                "[{}] Mount(auto) {} base={} -> OK (ucas={})",
+                tag,
+                path_str,
+                base_order,
+                if ucas_after { "OPEN" } else { "UNMOUNTED" }
+            ));
         } else {
             let mp_w = to_wide("../../../");
             let ok2 = mount_fn(
@@ -518,28 +645,28 @@ unsafe fn mount_mods_pass(
             if ok2 != 0 {
                 newly_mounted += 1;
             }
+            let ucas_after = is_ucas_mounted(pak_path);
             log.log(&format!(
-                "[{}] Mount(../../../) {} base={} -> {}",
+                "[{}] Mount(../../../) {} base={} -> {} (ucas={})",
                 tag,
                 path_str,
                 base_order,
-                if ok2 != 0 { "OK" } else { "FAILED" }
+                if ok2 != 0 { "OK" } else { "FAILED" },
+                if ucas_after { "OPEN" } else { "UNMOUNTED" }
             ));
         }
     }
 
-    if newly_mounted > 0 || tag == "boot" {
-        let after = snapshot_mounted_paks(pak_pf);
-        log.log(&format!(
-            "[{}] summary: total_paks={} max_official={} found_mods={} already_mounted={} newly_mounted={}",
-            tag,
-            after.len(),
-            max_official_order,
-            mod_paks.len(),
-            already_mounted,
-            newly_mounted
-        ));
-    }
+    let after = snapshot_mounted_paks(pak_pf);
+    log.log(&format!(
+        "[{}] summary: total_paks={} max_official={} found_mods={} already_mounted={} newly_mounted={}",
+        tag,
+        after.len(),
+        max_official_order,
+        mod_paks.len(),
+        already_mounted,
+        newly_mounted
+    ));
     (already_mounted, newly_mounted)
 }
 
@@ -650,25 +777,31 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> DWORD {
         sp_dir.join("Content").join("Paks").join("AuroraMods"),
     ];
 
-    // Pass 1 (early boot): mount immediately so even title/login/cutscene mods take effect
+    // Pass 1 (early boot): mount immediately (and recover any zombie .pak mounted before SP_IOStore)
     Sleep(200);
     mount_mods_pass("boot", pak_pf, mount_fn, &mods_dirs, &log);
 
-    // Pass 2 (post PersistentDownloadDir settle): re-verify once hotfix paks finish mounting
+    // Pass 2 (post PersistentDownloadDir settle): wait up to 180s for hotfix paks to finish mounting
+    // and verify every mod .ucas is genuinely mounted above official hotfix order
     let mut last_cnt = *((pak_pf as usize + 0x18) as *const i32);
     let mut settled = 0u32;
-    for _ in 0..160 {
+    let mut mid_checked = false;
+    for tick in 0..720u32 {
         Sleep(250);
         let cnt = *((pak_pf as usize + 0x18) as *const i32);
         if cnt != last_cnt {
             last_cnt = cnt;
             settled = 0;
-        } else if cnt >= 20 {
+        } else if cnt >= 50 {
             settled += 1;
-            if settled >= 6 {
+            if settled >= 8 {
                 mount_mods_pass("post-pdd", pak_pf, mount_fn, &mods_dirs, &log);
                 break;
             }
+        }
+        if !mid_checked && tick == 60 {
+            mid_checked = true;
+            mount_mods_pass("mid-boot", pak_pf, mount_fn, &mods_dirs, &log);
         }
     }
 

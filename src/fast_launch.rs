@@ -428,6 +428,85 @@ fn is_title_screen_blue(hwnd: HWND) -> Option<(bool, f64, f64)> {
     Some((matched, swirl_br, left_br))
 }
 
+/// Launch any enabled standalone companion tool mods (type == "tool") stored in
+/// `%APPDATA%\SilverPalaceToolbox\silver-extra-mods.json`.
+/// Running from inside the elevated FastLaunch worker gives utilities like SideKeys.exe
+/// matching Administrator privileges (preventing Windows UIPI from blocking SendInput to
+/// the elevated game window) with zero extra UAC prompts and zero game process injection.
+fn launch_enabled_extra_tools(log: &mut dyn FnMut(&str)) {
+    let Some(roaming) = dirs::data_dir() else {
+        return;
+    };
+    let tb_dir = roaming.join("SilverPalaceToolbox");
+    let cfg_path = tb_dir.join("silver-extra-mods.json");
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return;
+    };
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(clean) else {
+        return;
+    };
+    let store_root = tb_dir.join("silver-extra-mods");
+    for item in items {
+        let is_tool = item.get("type").and_then(|v| v.as_str()) == Some("tool");
+        let is_enabled = item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !is_tool || !is_enabled {
+            continue;
+        }
+        let Some(id) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(files) = item.get("files").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for mf in files {
+            if mf.get("targetKind").and_then(|v| v.as_str()) != Some("tool-exe") {
+                continue;
+            }
+            let Some(rel) = mf.get("rel").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let mut exe_path = store_root.join(id);
+            for part in rel.split(['/', '\\']) {
+                if !part.is_empty() && part != "." && part != ".." {
+                    exe_path.push(part);
+                }
+            }
+            if !exe_path.is_file() {
+                continue;
+            }
+            let Some(exe_name) = exe_path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let exe_low = exe_name.to_ascii_lowercase();
+            if !exe_low.ends_with(".exe") {
+                continue;
+            }
+            if let Some(pid) = find_pid_by_names(&[exe_low.as_str()]) {
+                log(&format!(
+                    "Companion tool {} already running (PID {}); skipping launch",
+                    exe_name, pid
+                ));
+                continue;
+            }
+            let work_dir = exe_path.parent().unwrap_or(&store_root);
+            match Command::new(&exe_path).current_dir(work_dir).spawn() {
+                Ok(child) => log(&format!(
+                    "Started companion tool {} (PID {}, Admin={})",
+                    exe_name,
+                    child.id(),
+                    is_elevated()
+                )),
+                Err(e) => log(&format!(
+                    "WARN: Failed starting companion tool {}: {}",
+                    exe_path.display(),
+                    e
+                )),
+            }
+        }
+    }
+}
+
 pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -471,6 +550,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     // Focus game immediately if already running
     if let Some(pid) = find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]) {
         if let Some(hwnd) = find_main_hwnd(pid) {
+            launch_enabled_extra_tools(&mut log);
             bring_to_front(hwnd);
             log(&format!("Game already running (PID {}); focused", pid));
             return Ok(());
@@ -502,9 +582,9 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     };
     log(&format!("Launcher window ready (PID {})", lpid));
 
-    // Launch with Detours startup-deadlock auto-recovery (up to 2 attempts)
+    // Launch with Detours startup-deadlock auto-recovery (up to 3 attempts)
     let mut game_pid_hwnd: Option<(u32, HWND)> = None;
-    for attempt in 1..=2 {
+    for attempt in 1..=3 {
         if !click_launcher_start(lhwnd, &mut log) {
             log(&format!("ERROR: Could not click Start Game (attempt {})", attempt));
             return Err("Could not click Start Game on official Launcher.".into());
@@ -565,6 +645,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     unsafe {
         let _ = ShowWindowAsync(lhwnd, SW_MINIMIZE);
     }
+    launch_enabled_extra_tools(&mut log);
     bring_to_front(ghwnd);
 
     // Poll for title screen blue swirl -> auto-click CLICK TO START

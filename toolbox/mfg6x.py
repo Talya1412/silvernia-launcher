@@ -112,18 +112,28 @@ if 'RenoDX.MFGUnlock' not in cjs[cjs.index('function qp('):cjs.index('async func
 else:
     cjs = cjs.replace('RuntimeSelectionMode:"0"}:{})', 'RuntimeSelectionMode:"1"}:{})', 1)
 
-# 1d. Allowlist custom repo & Viet Hoa links in both Fy (window.silver.openLink) and K.openLink (window.toolbox.openLink)
-old_ry = 'const Fy={github:"https://github.com/modulus-dot/silverpalace-toolbox",site:"https://modulus.top",workshop:"https://modulus.top/mods/"};'
-new_ry = 'const Fy={github:"https://github.com/modulus-dot/silverpalace-toolbox",site:"https://modulus.top",workshop:"https://modulus.top/mods/",mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x",viethoa:"https://silverpalacetools.com/vi/viet-hoa"};'
-if 'mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x"' not in cjs:
-    assert cjs.count(old_ry) == 1, f"Fy anchor count: {cjs.count(old_ry)}"
-    cjs = cjs.replace(old_ry, new_ry, 1)
+# 1d. Allowlist Silvernia Launcher repo, GameBanana Workshop & Viet Hoa links in Fy, J.openLink & K.openLink (100% idempotent)
+fy_start = 'const Fy={'
+fy_end = '};'
+assert fy_start in cjs, "Fy anchor not found"
+i_fys = cjs.index(fy_start)
+i_fye = cjs.index(fy_end, i_fys) + len(fy_end)
+new_ry = 'const Fy={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",workshop:"https://gamebanana.com/games/24145",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};'
+cjs = cjs[:i_fys] + new_ry + cjs[i_fye:]
 
-old_xopen = 'site:"https://modulus.top"};return L.ipcMain.handle(K.openLink,async(r,c)=>{r.sender===e()?.webContents&&await un(o[u.z.enum(["github","site"]).parse(c)],e(),a.lang)})'
-new_xopen = 'site:"https://modulus.top",mfg6x:"https://github.com/Talya1412/silverpalace-mfg6x",viethoa:"https://silverpalacetools.com/vi/viet-hoa"};return L.ipcMain.handle(K.openLink,async(r,c)=>{r.sender===e()?.webContents&&await un(o[u.z.enum(["github","site","mfg6x","viethoa"]).parse(c)],e(),a.lang)})'
-if 'u.z.enum(["github","site","mfg6x","viethoa"])' not in cjs:
-    assert cjs.count(old_xopen) == 1, f"K.openLink anchor count: {cjs.count(old_xopen)}"
-    cjs = cjs.replace(old_xopen, new_xopen, 1)
+j_open_start = 'L.ipcMain.handle(J.openLink,async(o,r)=>{const c=u.z.enum(['
+j_open_end = ']).parse(r);await un(Fy[c],'
+assert j_open_start in cjs and j_open_end in cjs, "J.openLink anchor not found"
+i_jos = cjs.index(j_open_start) + len(j_open_start)
+i_joe = cjs.index(j_open_end, i_jos)
+cjs = cjs[:i_jos] + '"github","site","workshop","mfg6x","viethoa","upstream"' + cjs[i_joe:]
+
+ko_tail = ',s}const hv="AZP2"'
+assert ko_tail in cjs, "K.openLink tail anchor not found"
+i_koe = cjs.index(ko_tail)
+i_kos = cjs.rindex('const o={github:"https://github.com/', 0, i_koe)
+new_xopen = 'const o={github:"https://github.com/Talya1412/silvernia-launcher",site:"https://modulus.top",mfg6x:"https://github.com/Talya1412/silvernia-launcher",viethoa:"https://silverpalacetools.com/vi/viet-hoa",upstream:"https://github.com/modulus-dot/silverpalace-toolbox"};return L.ipcMain.handle(K.openLink,async(r,c)=>{r.sender===e()?.webContents&&await un(o[u.z.enum(["github","site","mfg6x","viethoa","upstream"]).parse(c)],e(),a.lang)})'
+cjs = cjs[:i_kos] + new_xopen + cjs[i_koe:]
 
 # 1e. Register channels in J and IPC handlers (idempotent via fixed anchors)
 j_start = 'setFreeCamDither:"sp:toolbox:set-freecam-dither",'
@@ -299,7 +309,9 @@ ws_ipc_block = (
     't(J.access,async()=>{const o=(await a.core.status()).game?.dir;return ou(o?ot(o).binDir:void 0)}),'
     't(J.relaunchAdmin,()=>ru("silver"));'
     'const i=new Kg(l.resolve(L.app.getPath("userData"),"silver-mod-paths"));'
-    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","xinput1_4.dll","everlight.asi","sp_pak_mount.asi","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
+    'const _wsCoreProtected=new Set(["dbghelp.dll","d3d12.dll","dxgi.dll","dwmapi.dll","xinput1_4.dll","everlight.asi","sp_pak_mount.asi","renodx-mfgunlock.addon64","dlss5-nr.addon64","nvngx_dlss.dll","nvngx_dlssg.dll","nvngx_dlssnr.dll","sl.interposer.dll","sl.dlss_g.dll","sl.common.dll","sl.reflex.dll","reshade.ini"]),'
+    '_wsSideloadShims=new Set(["winmm.dll","version.dll","dinput8.dll","dsound.dll","dwmapi.dll","xinput1_3.dll","xinput1_4.dll","dbghelp.dll"]),'
+    '_wsBrokenAsis=new Set(["sp_sidekeys.asi"]),'
     '_wsExtraModsFile=l.resolve(L.app.getPath("userData"),"silver-extra-mods.json"),'
     '_wsExtraModsDir=l.resolve(L.app.getPath("userData"),"silver-extra-mods"),'
     '_wsExtraBakDir=l.resolve(L.app.getPath("userData"),"silver-extra-mods","_backups"),'
@@ -317,24 +329,27 @@ ws_ipc_block = (
     '_wsEnsureQueueWatcher=()=>{if(_wsQueueTimer)return;_wsQueueTimer=setInterval(async()=>{if(_wsQueueApplying||_wsQueueRestarting)return;const q=await _wsReadQueue();if(!q.length){_wsStopQueueWatcher();return}if(await wt(a.core.deps?.processes??oi).catch(()=>!0))return;await _wsFlushQueue("game-exit").catch(()=>{})},2500)},'
     '_wsQueueKey=op=>op.extraId?`ex:${op.extraId}`:op.modName?`mod:${String(op.modName).toLowerCase()}`:`id:${op.modId||""}`,'
     '_wsEnqueue=async op=>{const q=await _wsReadQueue(),key=_wsQueueKey(op),item={id:`mq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`,...op,queuedAt:new Date().toISOString()};const filtered=q.filter(x=>{if(_wsQueueKey(x)!==key)return!0;if(op.kind==="delete"||op.kind==="extra-delete")return!1;if(x.kind===op.kind)return!1;if((op.kind==="toggle"||op.kind==="extra-toggle")&&(x.kind==="delete"||x.kind==="extra-delete"))return!1;return!0});filtered.push(item);return _wsWriteQueue(filtered)},'
-    '_wsExtractPakToLib=async(gameDir,resDir,archivePath,prevLive,targetFolder="")=>{const lib=await i.current(gameDir),destRoot=targetFolder?l.join(lib,targetFolder):lib;await p.mkdir(destRoot,{recursive:!0});const liveNow=await cy(gameDir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i).catch(()=>({items:[]}));let instName="",addedNames=[];await Yh(archivePath,resDir,async Pe=>{const rt=Qh(Pe),stem=prevLive?.name||l.parse(archivePath).name,yc=ty(stem,rt);const existingDirs=new Set([...(liveNow.items||[]).map(x=>x.name.toLowerCase()),...(await p.readdir(destRoot,{withFileTypes:!0}).catch(()=>[])).filter(x=>x.isDirectory()).map(x=>x.name.toLowerCase())]);const uniqueName=base=>{let nm=base,k=2;while(existingDirs.has(nm.toLowerCase())){nm=`${base} (${k})`;k++}existingDirs.add(nm.toLowerCase());return nm};if(rt.length>1){for(const[idx,grp]of rt.entries()){const nm=uniqueName(yc[idx]);await Xa(grp,nm,destRoot);addedNames.push(nm)}instName=addedNames[0]||stem;return}const[only]=rt;if(prevLive){const targetParent=prevLive.folder?l.join(lib,prevLive.folder):lib,targetDir=l.join(targetParent,prevLive.name),tmpName=`.sp-live-replace-${process.pid}-${Date.now()}`;await Xa(only,tmpName,lib,targetDir);await p.rm(targetDir,{recursive:!0,force:!0}).catch(()=>{});await p.mkdir(targetParent,{recursive:!0});await p.rename(l.join(lib,tmpName),targetDir);instName=prevLive.name;addedNames=[instName]}else{const nm=uniqueName(stem);await Xa(only,nm,destRoot);instName=nm;addedNames=[nm]}});return{instName,addedNames,lib}},'
+    '_wsExtractPakToLib=async(gameDir,resDir,archivePath,prevLive,targetFolder="")=>{const lib=await i.current(gameDir),destRoot=targetFolder?l.join(lib,targetFolder):lib;await p.mkdir(destRoot,{recursive:!0});const liveNow=await cy(gameDir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i).catch(()=>({items:[]}));let instName="",addedNames=[];const yhSrc=archivePath.toLowerCase().endsWith(".pak")?[archivePath]:archivePath;await Yh(yhSrc,resDir,async Pe=>{const rt=Qh(Pe),stem=prevLive?.name||l.parse(archivePath).name,yc=ty(stem,rt);const existingDirs=new Set([...(liveNow.items||[]).map(x=>x.name.toLowerCase()),...(await p.readdir(destRoot,{withFileTypes:!0}).catch(()=>[])).filter(x=>x.isDirectory()).map(x=>x.name.toLowerCase())]);const uniqueName=base=>{let nm=base,k=2;while(existingDirs.has(nm.toLowerCase())){nm=`${base} (${k})`;k++}existingDirs.add(nm.toLowerCase());return nm};if(rt.length>1){for(const[idx,grp]of rt.entries()){const nm=uniqueName(yc[idx]);await Xa(grp,nm,destRoot);addedNames.push(nm)}instName=addedNames[0]||stem;return}const[only]=rt;if(prevLive){const targetParent=prevLive.folder?l.join(lib,prevLive.folder):lib,targetDir=l.join(targetParent,prevLive.name),tmpName=`.sp-live-replace-${process.pid}-${Date.now()}`;await Xa(only,tmpName,lib,targetDir);await p.rm(targetDir,{recursive:!0,force:!0}).catch(()=>{});await p.mkdir(targetParent,{recursive:!0});await p.rename(l.join(lib,tmpName),targetDir);instName=prevLive.name;addedNames=[instName]}else{const nm=uniqueName(stem);await Xa(only,nm,destRoot);instName=nm;addedNames=[nm]}});return{instName,addedNames,lib}},'
     '_wsWalkFiles=async(dir,rel="")=>{const ents=await p.readdir(dir,{withFileTypes:!0}).catch(()=>[]),out=[];for(const ent of ents){if(ent.name==="__MACOSX"||ent.name===".DS_Store"||ent.name.toLowerCase()==="desktop.ini")continue;const r=rel?`${rel}/${ent.name}`:ent.name,fp=l.join(dir,ent.name);ent.isDirectory()?out.push(...await _wsWalkFiles(fp,r)):ent.isFile()&&out.push({rel:r,full:fp,name:ent.name})}return out},'
-    '_wsEverlightCfg=async(gameDir,patch=null)=>{if(!gameDir)return{installed:!1,luaScripting:!1,thirdPartyModules:!0};const{binDir}=ot(gameDir),resDir=_wsResDir(),cfgP=l.join(binDir,"Everlight","Configuration","Everlight.cfg");let inst=await hn(gameDir,binDir,resDir).catch(()=>!1);if(patch&&!inst){if(await wt(a.core.deps?.processes??oi).catch(()=>!1))throw new Error("Hãy đóng game Silver Palace trước khi sửa cấu hình Everlight.");await p.mkdir(l.join(ot(gameDir).projectDir,"Content","Paks",Hh),{recursive:!0});inst=await hn(gameDir,binDir,resDir,!0)}let txt=await p.readFile(cfgP,"utf8").catch(()=>"[security]\\r\\nroot_loading = true\\r\\nlua_scripting = false\\r\\nthird_party_modules = true\\r\\n");if(patch&&typeof patch==="object"){if(typeof patch.luaScripting==="boolean"){txt=/^\\s*lua_scripting\\s*=/im.test(txt)?txt.replace(/^\\s*lua_scripting\\s*=.*$/im,`lua_scripting = ${patch.luaScripting?"true":"false"}`):`${txt.trimEnd()}\\r\\nlua_scripting = ${patch.luaScripting?"true":"false"}\\r\\n`}if(typeof patch.thirdPartyModules==="boolean"){txt=/^\\s*third_party_modules\\s*=/im.test(txt)?txt.replace(/^\\s*third_party_modules\\s*=.*$/im,`third_party_modules = ${patch.thirdPartyModules?"true":"false"}`):`${txt.trimEnd()}\\r\\nthird_party_modules = ${patch.thirdPartyModules?"true":"false"}\\r\\n`}await p.mkdir(l.dirname(cfgP),{recursive:!0});await p.writeFile(cfgP,txt,"utf8")}return{installed:!!inst,luaScripting:/^\\s*lua_scripting\\s*=\\s*true\\b/im.test(txt),thirdPartyModules:!/^\\s*third_party_modules\\s*=\\s*false\\b/im.test(txt)}},'
+    '_wsEverlightCfg=async(gameDir,patch=null)=>{if(!gameDir)return{installed:!1,luaScripting:!1,thirdPartyModules:!0};const{binDir}=ot(gameDir),resDir=_wsResDir(),cfgP=l.join(binDir,"Everlight","Configuration","Everlight.cfg");let inst=await hn(gameDir,binDir,resDir).catch(()=>!1);if(patch&&!inst){if(await wt(a.core.deps?.processes??oi).catch(()=>!1))throw new Error("Hãy đóng game Silver Palace trước khi sửa cấu hình Everlight.");await p.mkdir(l.join(ot(gameDir).projectDir,"Content","Paks",Hh),{recursive:!0});inst=await hn(gameDir,binDir,resDir,!0)}const orig=await p.readFile(cfgP,"utf8").catch(()=>null);let txt=orig??"[security]\\r\\nroot_loading = true\\r\\nlua_scripting = false\\r\\nthird_party_modules = true\\r\\n";if(patch&&typeof patch==="object"){if(typeof patch.luaScripting==="boolean"){txt=/^\\s*lua_scripting\\s*=/im.test(txt)?txt.replace(/^\\s*lua_scripting\\s*=.*$/im,`lua_scripting = ${patch.luaScripting?"true":"false"}`):`${txt.trimEnd()}\\r\\nlua_scripting = ${patch.luaScripting?"true":"false"}\\r\\n`}if(typeof patch.thirdPartyModules==="boolean"){txt=/^\\s*third_party_modules\\s*=/im.test(txt)?txt.replace(/^\\s*third_party_modules\\s*=.*$/im,`third_party_modules = ${patch.thirdPartyModules?"true":"false"}`):`${txt.trimEnd()}\\r\\nthird_party_modules = ${patch.thirdPartyModules?"true":"false"}\\r\\n`}if(orig===null||txt!==orig){await p.mkdir(l.dirname(cfgP),{recursive:!0});await p.writeFile(cfgP,txt,"utf8")}}return{installed:!!inst,luaScripting:/^\\s*lua_scripting\\s*=\\s*true\\b/im.test(txt),thirdPartyModules:!/^\\s*third_party_modules\\s*=\\s*false\\b/im.test(txt)}},'
     '_wsDetectIni=async(name,fp)=>{const low=name.toLowerCase();const map={"input.ini":"Input.ini","engine.ini":"Engine.ini","gameusersettings.ini":"GameUserSettings.ini","scalability.ini":"Scalability.ini","game.ini":"Game.ini"};if(map[low])return{targetKind:"ue5-ini",targetRel:map[low]};const txt=await p.readFile(fp,"utf8").catch(()=>"");if(/^Techniques\\s*=/m.test(txt)||/^PreprocessorDefinitions\\s*=/m.test(txt))return{targetKind:"reshade-ini",targetRel:name};if(/\\[\\/Script\\/Engine\\.InputSettings\\]|ActionMappings=|AxisMappings=/i.test(txt))return{targetKind:"ue5-ini",targetRel:"Input.ini"};if(/\\[\\/Script\\/Engine\\.RendererSettings\\]|\\[SystemSettings\\]|\\[ConsoleVariables\\]/i.test(txt))return{targetKind:"ue5-ini",targetRel:"Engine.ini"};return null},'
-    '_wsExtraSetEnabled=async(gameDir,id,enable)=>{if(await wt(a.core.deps?.processes??oi).catch(()=>!1))throw new Error("Hãy đóng game Silver Palace trước khi bật/tắt mod nâng cao.");const list=await _wsReadJson(_wsExtraModsFile,[]),item=list.find(x=>x.id===id);if(!item)throw new Error("Không tìm thấy mod nâng cao này.");const{binDir}=ot(gameDir),winCfgDir=l.join(gameDir,"SilverPalace","Saved","Config","WindowsClient");if(!enable){const otherIni=new Set(list.filter(x=>x.id!==id&&x.enabled).flatMap(x=>(x.deployedPaths||[]).map(d=>d.ue5IniName).filter(Boolean)));for(const dp of(item.deployedPaths||[])){if(dp.ue5IniName){if(!otherIni.has(dp.ue5IniName)){const bak=l.join(_wsExtraBakDir,dp.ue5IniName+".orig");if(await F(bak).catch(()=>!1)){await p.mkdir(l.dirname(dp.path),{recursive:!0});await p.copyFile(bak,dp.path)}else{await p.rm(dp.path,{force:!0}).catch(()=>{})}}}else{await p.rm(dp.path,{recursive:!0,force:!0}).catch(()=>{})}}item.deployedPaths=[],item.enabled=!1,await _wsWriteJson(_wsExtraModsFile,list);return item}if(item.type==="asi"||item.type==="lua"){await _wsEverlightCfg(gameDir,{thirdPartyModules:!0,...item.type==="lua"?{luaScripting:!0}:{}})}const deployed=[];for(const mf of(item.files||[])){const src=l.join(_wsExtraModsDir,item.id,...mf.rel.split("/"));if(!await F(src).catch(()=>!1))continue;if(mf.targetKind==="asi"){const dst=l.join(binDir,"Everlight","Plugins",...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push({path:dst})}else if(mf.targetKind==="lua"){const dst1=l.join(binDir,"Everlight","Scripts",item.id,...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst1),{recursive:!0}),await p.copyFile(src,dst1),deployed.push({path:dst1});const ue4ssMods=l.join(binDir,"ue4ss","Mods");if(await ie(ue4ssMods).catch(()=>!1)){const dst2=l.join(ue4ssMods,item.id,...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst2),{recursive:!0}),await p.copyFile(src,dst2),deployed.push({path:dst2})}}else if(mf.targetKind==="ue5-ini"){const dst=l.join(winCfgDir,mf.targetRel),bak=l.join(_wsExtraBakDir,mf.targetRel+".orig");if(!await F(bak).catch(()=>!1)&&await F(dst).catch(()=>!1)){await p.mkdir(_wsExtraBakDir,{recursive:!0}),await p.copyFile(dst,bak)}await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push({path:dst,ue5IniName:mf.targetRel})}else if(mf.targetKind==="reshade-ini"){const dst=l.join(binDir,"reshade-shaders",mf.targetRel);await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push({path:dst})}}item.deployedPaths=deployed,item.enabled=!0,await _wsWriteJson(_wsExtraModsFile,list);return item},'
-    '_wsInstallExtraFromPath=async(gameDir,srcPath,displayTitle,autoEnable=!0,workshopModId=null)=>{const tmp=await p.mkdtemp(l.join(ea.tmpdir(),"sp-extra-"));try{const low=srcPath.toLowerCase();let files=[];if(/\\.(zip|7z|rar)$/i.test(low)){await hh(await Xo(l.join(_wsResDir(),"archiver")),srcPath,tmp);files=await _wsWalkFiles(tmp)}else{const bn=l.basename(srcPath),dst=l.join(tmp,bn);await p.copyFile(srcPath,dst);files=[{rel:bn,full:dst,name:bn}]}const safe=files.filter(x=>!_wsCoreProtected.has(x.name.toLowerCase()));const asiFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".asi"));const luaFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".lua"));const iniFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".ini"));let modType="",picked=[];if(asiFiles.length){modType="asi";const comp=safe.filter(x=>/\\.(asi|ini|cfg|json|toml|dll|txt)$/i.test(x.name)&&!/readme/i.test(x.name));for(const cf of comp){const parts=cf.rel.split("/"),pi2=parts.findIndex(x=>x.toLowerCase()==="plugins");const tRel=pi2>=0&&pi2<parts.length-1?parts.slice(pi2+1).join("/"):cf.name;picked.push({...cf,targetKind:"asi",targetRel:tRel})}}else if(luaFiles.length){modType="lua";const comp=safe.filter(x=>/\\.(lua|json|ini|txt)$/i.test(x.name)&&!/readme/i.test(x.name));for(const cf of comp){picked.push({...cf,targetKind:"lua",targetRel:cf.rel})}}else if(iniFiles.length){const mapped=[];for(const cf of iniFiles){const det=await _wsDetectIni(cf.name,cf.full);det&&mapped.push({...cf,...det})}if(mapped.length){modType=mapped.some(x=>x.targetKind==="ue5-ini")?"ini":"reshade";picked=mapped}}if(!picked.length){const exts=[...new Set(safe.map(x=>l.extname(x.name).toLowerCase()).filter(Boolean))].slice(0,6).join(", ")||"(trống)";throw new Error(`Gói mod không chứa tệp .pak/.ucas/.utoc, .asi, .lua hay .ini hợp lệ (tìm thấy: ${exts}).`)}const list=await _wsReadJson(_wsExtraModsFile,[]);const existing=workshopModId?list.find(x=>x.workshopModId===workshopModId):list.find(x=>x.name.toLowerCase()===displayTitle.toLowerCase());const id=existing?.id||("ex-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,6));const wasEnabled=!!existing?.enabled;if(existing&&wasEnabled){await _wsExtraSetEnabled(gameDir,id,!1).catch(()=>{})}const storeDir=l.join(_wsExtraModsDir,id);await p.rm(storeDir,{recursive:!0,force:!0}).catch(()=>{});await p.mkdir(storeDir,{recursive:!0});const storedFiles=[];for(const pf of picked){const dst=l.join(storeDir,...pf.rel.split("/"));await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(pf.full,dst),storedFiles.push({rel:pf.rel,targetKind:pf.targetKind,targetRel:pf.targetRel})}const rec={id,name:displayTitle,type:modType,files:storedFiles,enabled:!1,deployedPaths:[],workshopModId:workshopModId??existing?.workshopModId??null,installedAt:new Date().toISOString()};const idx=list.findIndex(x=>x.id===id);idx>=0?list[idx]=rec:list.unshift(rec);await _wsWriteJson(_wsExtraModsFile,list);const shouldEnable=wasEnabled||autoEnable;let finalItem=rec,queuedExtra=!1;if(shouldEnable){if(await wt(a.core.deps?.processes??oi).catch(()=>!1)){await _wsEnqueue({kind:"extra-toggle",extraId:rec.id,modName:rec.name,enabled:!0});queuedExtra=!0}else{finalItem=await _wsExtraSetEnabled(gameDir,id,!0).catch(()=>rec)}}return{item:finalItem,updated:!!existing,queued:queuedExtra}}finally{await p.rm(tmp,{recursive:!0,force:!0}).catch(()=>{})}},'
+    '_wsParseReadmeIniPatch=txt=>{if(!txt||txt.length>65536)return null;const tgtMatch=/\\b(Engine|Input|GameUserSettings|Scalability)\\.ini\\b/i.exec(txt);const blocks=[],fenceRe=/```(?:ini|cfg|conf|toml|text)?\\s*\\r?\\n([\\s\\S]*?)```/gi;let fm;while((fm=fenceRe.exec(txt)))blocks.push(fm[1]);const parseBlock=raw=>{const out=[];let sec="";for(const line of raw.split(/\\r?\\n/)){const s=line.trim();if(!s||s.startsWith(";")||s.startsWith("#")||s.startsWith("//"))continue;const sm=/^\\[([^\\]\\r\\n]{2,120})\\]$/.exec(s);if(sm){sec=sm[1].trim();continue}const km=/^([A-Za-z0-9_.\\-/]+)\\s*=\\s*([^\\r\\n#;]+)$/.exec(s);if(km&&sec&&/^(?:ConsoleVariables|SystemSettings|RayTracing|\\/Script\\/|Core\\.System|ScalabilityGroups)/i.test(sec)){out.push({section:sec,key:km[1].trim(),value:km[2].trim()})}}return out};let entries=[];for(const b of blocks){const e2=parseBlock(b);if(e2.length)entries.push(...e2)}if(!entries.length)entries=parseBlock(txt);if(!entries.length)return null;const dedup=[],seen=new Set();for(const e2 of entries){const k=`${e2.section.toLowerCase()}\\0${e2.key.toLowerCase()}`;if(!seen.has(k)){seen.add(k);dedup.push(e2)}}const iniMap={engine:"Engine.ini",input:"Input.ini",gameusersettings:"GameUserSettings.ini",scalability:"Scalability.ini"};const targetRel=tgtMatch?(iniMap[tgtMatch[1].toLowerCase()]||"Engine.ini"):dedup.some(x=>/InputSettings/i.test(x.section))?"Input.ini":"Engine.ini";return{targetRel,entries:dedup}},'
+    '_wsRemoveIniKey=(txt,sec,key)=>{const sep=txt.includes("\\r\\n")?"\\r\\n":"\\n",lines=txt.split(/\\r?\\n/);let inSec=!1;const out=[];for(const ln of lines){const sm=Rr.exec(ln);if(sm){inSec=sm[1].trim().toLowerCase()===sec.toLowerCase();out.push(ln);continue}if(inSec){const km=Lr.exec(ln);if(km&&km[1].trim().toLowerCase()===key.toLowerCase())continue}out.push(ln)}return out.join(sep).replace(/[\\r\\n]+$/,"")+sep},'
+    '_wsExtraSetEnabled=async(gameDir,id,enable)=>{if(await wt(a.core.deps?.processes??oi).catch(()=>!1))throw new Error("Hãy đóng game Silver Palace trước khi bật/tắt mod nâng cao.");const list=await _wsReadJson(_wsExtraModsFile,[]),item=list.find(x=>x.id===id);if(!item)throw new Error("Không tìm thấy mod nâng cao này.");const{binDir}=ot(gameDir),winCfgDir=l.join(gameDir,"SilverPalace","Saved","Config","WindowsClient");if(!enable){const otherIni=new Set(list.filter(x=>x.id!==id&&x.enabled).flatMap(x=>(x.deployedPaths||[]).map(d=>d.ue5IniName).filter(Boolean)));for(const dp of(item.deployedPaths||[])){if(dp.toolExe){if(typeof gp==="function"){await gp("taskkill.exe",["/IM",dp.toolExe,"/T"],{windowsHide:!0,timeout:4e3}).catch(()=>{});await gp("taskkill.exe",["/F","/IM",dp.toolExe,"/T"],{windowsHide:!0,timeout:4e3}).catch(()=>{})}}else if(Array.isArray(dp.iniPatch)&&dp.path){if(await F(dp.path).catch(()=>!1)){await p.chmod(dp.path,0o666).catch(()=>{});let cur=await p.readFile(dp.path,"utf8").catch(()=>"");for(const pe of dp.iniPatch){cur=pe.prev===null||pe.prev===void 0?_wsRemoveIniKey(cur,pe.section,pe.key):Be(cur,pe.section,{[pe.key]:pe.prev})}await p.writeFile(dp.path,Xd(cur),"utf8")}}else if(dp.win64Bak){if(await F(dp.win64Bak).catch(()=>!1)){await p.mkdir(l.dirname(dp.path),{recursive:!0});await p.copyFile(dp.win64Bak,dp.path);await p.rm(dp.win64Bak,{force:!0}).catch(()=>{})}else{await p.rm(dp.path,{force:!0}).catch(()=>{})}}else if(dp.ue5IniName){if(!otherIni.has(dp.ue5IniName)){const bak=l.join(_wsExtraBakDir,dp.ue5IniName+".orig");if(await F(bak).catch(()=>!1)){await p.mkdir(l.dirname(dp.path),{recursive:!0});await p.chmod(dp.path,0o666).catch(()=>{});await p.copyFile(bak,dp.path)}else{await p.rm(dp.path,{force:!0}).catch(()=>{})}}}else{await p.rm(dp.path,{recursive:!0,force:!0}).catch(()=>{})}}item.deployedPaths=[],item.enabled=!1,await _wsWriteJson(_wsExtraModsFile,list);return item}if(item.type==="asi"||item.type==="lua"){await _wsEverlightCfg(gameDir,{thirdPartyModules:!0,...item.type==="lua"?{luaScripting:!0}:{}})}const deployed=[];for(const mf of(item.files||[])){const src=l.join(_wsExtraModsDir,item.id,...mf.rel.split("/"));if(mf.targetKind==="ue5-ini-patch"){const entries=Array.isArray(mf.iniEntries)?mf.iniEntries:JSON.parse(await p.readFile(src,"utf8").catch(()=>"[]"));if(!entries.length)continue;const dst=l.join(winCfgDir,mf.targetRel),bak=l.join(_wsExtraBakDir,mf.targetRel+".orig");if(!await F(bak).catch(()=>!1)&&await F(dst).catch(()=>!1)){await p.mkdir(_wsExtraBakDir,{recursive:!0}),await p.copyFile(dst,bak)}await p.mkdir(l.dirname(dst),{recursive:!0});await p.chmod(dst,0o666).catch(()=>{});let cur=await F(dst).catch(()=>!1)?await p.readFile(dst,"utf8"):"";const patchPrev=[];for(const en of entries){patchPrev.push({section:en.section,key:en.key,prev:je(cur,en.section,en.key)??null});cur=Be(cur,en.section,{[en.key]:en.value})}await p.writeFile(dst,Xd(cur),"utf8");deployed.push({path:dst,iniPatch:patchPrev});continue}if(!await F(src).catch(()=>!1))continue;if(mf.targetKind==="tool-exe"){deployed.push({path:src,toolExe:mf.targetRel})}else if(mf.targetKind==="tool-data"){}else if(mf.targetKind==="asi"){const dst=l.join(binDir,"Everlight","Plugins",...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push({path:dst})}else if(mf.targetKind==="lua"){const modFolder=mf.ue4ssModName||item.id;const dst1=l.join(binDir,"Everlight","Scripts",modFolder,...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst1),{recursive:!0}),await p.copyFile(src,dst1),deployed.push({path:dst1});const ue4ssMods=l.join(binDir,"ue4ss","Mods");if(await ie(ue4ssMods).catch(()=>!1)){const dst2=l.join(ue4ssMods,modFolder,...mf.targetRel.split("/"));await p.mkdir(l.dirname(dst2),{recursive:!0}),await p.copyFile(src,dst2),deployed.push({path:dst2})}}else if(mf.targetKind==="win64-dll"){const dst=l.join(binDir,...mf.targetRel.split("/"));let win64Bak="";if(await F(dst).catch(()=>!1)){win64Bak=l.join(_wsExtraBakDir,`win64-${item.id}-${mf.targetRel.replace(/[\\\\/]/g,"_")}`);await p.mkdir(_wsExtraBakDir,{recursive:!0});await p.copyFile(dst,win64Bak)}await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push(win64Bak?{path:dst,win64Bak}:{path:dst})}else if(mf.targetKind==="ue5-ini"){const dst=l.join(winCfgDir,mf.targetRel),bak=l.join(_wsExtraBakDir,mf.targetRel+".orig");if(!await F(bak).catch(()=>!1)&&await F(dst).catch(()=>!1)){await p.mkdir(_wsExtraBakDir,{recursive:!0}),await p.copyFile(dst,bak)}await p.mkdir(l.dirname(dst),{recursive:!0}),await p.chmod(dst,0o666).catch(()=>{}),await p.copyFile(src,dst),deployed.push({path:dst,ue5IniName:mf.targetRel})}else if(mf.targetKind==="reshade-ini"){const dst=l.join(binDir,"reshade-shaders",mf.targetRel);await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(src,dst),deployed.push({path:dst})}}item.deployedPaths=deployed,item.enabled=!0,await _wsWriteJson(_wsExtraModsFile,list);return item},'
+    '_wsInstallExtraFromPath=async(gameDir,srcPath,displayTitle,autoEnable=!0,workshopModId=null)=>{const tmp=await p.mkdtemp(l.join(ea.tmpdir(),"sp-extra-"));try{const low=srcPath.toLowerCase();let files=[];if(/\\.(zip|7z|rar)$/i.test(low)){await hh(await Xo(l.join(_wsResDir(),"archiver")),srcPath,tmp);files=await _wsWalkFiles(tmp);if(!files.some(x=>/\\.(pak|asi|lua|ini|dll|exe)$/i.test(x.name))){const innerArch=files.filter(x=>/\\.(zip|7z|rar)$/i.test(x.name));if(innerArch.length===1){const nested=l.join(tmp,"_nested");await p.mkdir(nested,{recursive:!0});await hh(await Xo(l.join(_wsResDir(),"archiver")),innerArch[0].full,nested).catch(()=>{});const nf=await _wsWalkFiles(nested);if(nf.length)files=nf}}}else{const bn=l.basename(srcPath),dst=l.join(tmp,bn);await p.copyFile(srcPath,dst);files=[{rel:bn,full:dst,name:bn}]}const safe=files.filter(x=>!_wsCoreProtected.has(x.name.toLowerCase()));const blockedAsis=safe.filter(x=>_wsBrokenAsis.has(x.name.toLowerCase()));const asiFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".asi")&&!_wsBrokenAsis.has(x.name.toLowerCase()));const luaFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".lua"));const dllFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".dll")&&!/^(?:ue4ss|vcruntime|msvcp|concrt)/i.test(x.name));const iniFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".ini"));let modType="",picked=[];if(asiFiles.length){modType="asi";const dirOf=r=>r.includes("/")?r.slice(0,r.lastIndexOf("/")):"";const byName=new Map();for(const af of asiFiles){const k=af.name.toLowerCase();if(!byName.has(k))byName.set(k,[]);byName.get(k).push(af)}const hasDupVariant=[...byName.values()].some(v=>v.length>1);let chosenDir=null;if(hasDupVariant){const dirs=[...new Set(asiFiles.map(x=>dirOf(x.rel)))];const rankDir=d=>{const dl=d.toLowerCase();if(dl==="")return 0;if(/(?:^|\\/)(?:default|main|standard|everlight|aurora|plugins)$/.test(dl))return 1;return 2+dl.split("/").length};dirs.sort((a2,b2)=>rankDir(a2)-rankDir(b2)||a2.localeCompare(b2));chosenDir=dirs[0]}const comp=safe.filter(x=>{if(!/\\.(asi|ini|cfg|json|toml|dll|txt)$/i.test(x.name)||/readme/i.test(x.name))return!1;if(_wsSideloadShims.has(x.name.toLowerCase())||_wsBrokenAsis.has(x.name.toLowerCase()))return!1;if(chosenDir!==null){const xd=dirOf(x.rel);if(xd!==chosenDir&&xd!=="")return!1}return!0});const seenT=new Set();for(const cf of comp){const parts=cf.rel.split("/"),pi2=parts.findIndex(x=>x.toLowerCase()==="plugins");const tRel=pi2>=0&&pi2<parts.length-1?parts.slice(pi2+1).join("/"):cf.name;const tk=tRel.toLowerCase();if(seenT.has(tk))continue;seenT.add(tk);picked.push({...cf,targetKind:"asi",targetRel:tRel})}}else if(luaFiles.length){modType="lua";const ue4Match=luaFiles.map(x=>/(?:^|\\/)((?:ue4ss|4ss)\\/mods\\/([^/]+))\\//i.exec(x.rel)).find(Boolean);if(ue4Match){const idx=ue4Match.index,modName=ue4Match[2],prefix=luaFiles.find(x=>/(?:^|\\/)((?:ue4ss|4ss)\\/mods\\/([^/]+))\\//i.test(x.rel)).rel.slice(0,idx+ue4Match[0].length);const comp=safe.filter(x=>x.rel.toLowerCase().startsWith(prefix.toLowerCase())&&/\\.(lua|json|ini|cfg|toml|dll|txt)$/i.test(x.name)&&!/readme|license|sha256|package_info/i.test(x.name));for(const cf of comp){const tRel=cf.rel.slice(prefix.length);if(tRel)picked.push({...cf,targetKind:"lua",targetRel:tRel,ue4ssModName:modName})}}else{const scrMatch=luaFiles.map(x=>/^([^/]+)\\/scripts\\//i.exec(x.rel)).find(Boolean);const topPref=scrMatch?scrMatch[1]+"/":"",modName=scrMatch?scrMatch[1]:"";const comp=safe.filter(x=>(!topPref||x.rel.toLowerCase().startsWith(topPref.toLowerCase()))&&/\\.(lua|json|ini|cfg|toml|txt)$/i.test(x.name)&&!/readme|license|sha256/i.test(x.name));for(const cf of comp){const tRel=topPref&&cf.rel.toLowerCase().startsWith(topPref.toLowerCase())?cf.rel.slice(topPref.length):cf.rel;picked.push({...cf,targetKind:"lua",targetRel:tRel,...modName?{ue4ssModName:modName}:{}})}}}else if(dllFiles.length){modType="dll";const dirOf=r=>r.includes("/")?r.slice(0,r.lastIndexOf("/")):"";const dllDirs=new Set(dllFiles.map(x=>dirOf(x.rel).toLowerCase()));const comp=safe.filter(x=>/\\.(dll|ini|cfg|json|toml)$/i.test(x.name)&&!/readme/i.test(x.name)&&dllDirs.has(dirOf(x.rel).toLowerCase()));const seenT=new Set();for(const cf of comp){const parts=cf.rel.split("/"),wi=parts.findIndex(x=>x.toLowerCase()==="win64");const tRel=wi>=0&&wi<parts.length-1?parts.slice(wi+1).join("/"):cf.name;const tk=tRel.toLowerCase();if(seenT.has(tk))continue;seenT.add(tk);picked.push({...cf,targetKind:"win64-dll",targetRel:tRel})}}else if(iniFiles.length){const mapped=[];for(const cf of iniFiles){const det=await _wsDetectIni(cf.name,cf.full);det&&mapped.push({...cf,...det})}if(mapped.length){modType=mapped.some(x=>x.targetKind==="ue5-ini")?"ini":"reshade";picked=mapped}}if(!picked.length){const docFiles=[...safe.filter(x=>/readme/i.test(x.name)&&/\\.(md|txt)$/i.test(x.name)),...safe.filter(x=>!/readme/i.test(x.name)&&/\\.(md|txt)$/i.test(x.name))];for(const df of docFiles){const raw=await p.readFile(df.full,"utf8").catch(()=>"");const patch=raw?_wsParseReadmeIniPatch(raw):null;if(patch&&patch.entries.length){const pf=l.join(tmp,"ini-patch.json");await p.writeFile(pf,JSON.stringify(patch.entries,null,2),"utf8");modType="ini";picked=[{rel:"ini-patch.json",full:pf,name:"ini-patch.json",targetKind:"ue5-ini-patch",targetRel:patch.targetRel,iniEntries:patch.entries}];break}}}if(!picked.length){const exeFiles=safe.filter(x=>x.name.toLowerCase().endsWith(".exe")&&!/(?:^|[\\s._-])(?:unins|uninstall|setup|install|installer|crash|updater|redist|dxsetup|vcredist)/i.test(x.name)&&!/(?:^|\\/)(?:source|src|obj|bin\\/debug)\\//i.test(x.rel));if(exeFiles.length){const dirOf=r=>r.includes("/")?r.slice(0,r.lastIndexOf("/")):"";exeFiles.sort((a2,b2)=>a2.rel.split("/").length-b2.rel.split("/").length||a2.rel.localeCompare(b2.rel));const mainExe=exeFiles[0],exeDir=dirOf(mainExe.rel).toLowerCase();const comp=safe.filter(x=>x===mainExe||(dirOf(x.rel).toLowerCase()===exeDir&&/\\.(ini|cfg|json|toml|dll|txt)$/i.test(x.name)&&!/readme|license|changelog|sha256/i.test(x.name)));modType="tool";for(const cf of comp){picked.push({...cf,targetKind:cf===mainExe?"tool-exe":"tool-data",targetRel:cf.name})}}}if(!picked.length&&blockedAsis.length){throw new Error(`Plugin ${blockedAsis.map(x=>x.name).join(", ")} đã được tác giả cảnh báo gây treo/lỗi không vào được game Silver Palace. Hãy dùng bản công cụ chạy ngoài (SideKeys.exe) bằng cách tải lại từ Kho mod.`)}if(!picked.length){const exts=[...new Set(safe.map(x=>l.extname(x.name).toLowerCase()).filter(Boolean))].slice(0,6).join(", ")||"(trống)";throw new Error(`Gói mod không chứa tệp .pak/.ucas/.utoc, .asi, .lua, .dll, công cụ .exe hay cấu hình .ini hợp lệ (tìm thấy: ${exts}) — hãy mở trang GameBanana để xem hướng dẫn cài đặt.`)}const list=await _wsReadJson(_wsExtraModsFile,[]);const existing=workshopModId?list.find(x=>x.workshopModId===workshopModId):list.find(x=>x.name.toLowerCase()===displayTitle.toLowerCase());const id=existing?.id||("ex-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,6));const wasEnabled=!!existing?.enabled;if(existing&&wasEnabled){await _wsExtraSetEnabled(gameDir,id,!1).catch(()=>{})}const storeDir=l.join(_wsExtraModsDir,id);await p.rm(storeDir,{recursive:!0,force:!0}).catch(()=>{});await p.mkdir(storeDir,{recursive:!0});const storedFiles=[];for(const pf of picked){const dst=l.join(storeDir,...pf.rel.split("/"));await p.mkdir(l.dirname(dst),{recursive:!0}),await p.copyFile(pf.full,dst),storedFiles.push({rel:pf.rel,targetKind:pf.targetKind,targetRel:pf.targetRel,...pf.iniEntries?{iniEntries:pf.iniEntries}:{},...pf.ue4ssModName?{ue4ssModName:pf.ue4ssModName}:{}})}const rec={id,name:displayTitle,type:modType,files:storedFiles,enabled:!1,deployedPaths:[],workshopModId:workshopModId??existing?.workshopModId??null,installedAt:new Date().toISOString()};const idx=list.findIndex(x=>x.id===id);idx>=0?list[idx]=rec:list.unshift(rec);await _wsWriteJson(_wsExtraModsFile,list);const shouldEnable=wasEnabled||autoEnable;let finalItem=rec,queuedExtra=!1;if(shouldEnable){if(await wt(a.core.deps?.processes??oi).catch(()=>!1)){await _wsEnqueue({kind:"extra-toggle",extraId:rec.id,modName:rec.name,enabled:!0});queuedExtra=!0}else{finalItem=await _wsExtraSetEnabled(gameDir,id,!0).catch(()=>rec)}}return{item:finalItem,updated:!!existing,queued:queuedExtra}}finally{await p.rm(tmp,{recursive:!0,force:!0}).catch(()=>{})}},'
     '_wsExtraDelete=async(gameDir,id)=>{const list=await _wsReadJson(_wsExtraModsFile,[]),idx=list.findIndex(x=>x.id===id);if(idx<0)return!1;const item=list[idx];if(item.enabled&&gameDir){await _wsExtraSetEnabled(gameDir,id,!1)}await p.rm(l.join(_wsExtraModsDir,id),{recursive:!0,force:!0}).catch(()=>{});list.splice(idx,1);await _wsWriteJson(_wsExtraModsFile,list);if(item.workshopModId){const im=await _wsReadJson(_wsInstFile,{});delete im[String(item.workshopModId)];await _wsWriteJson(_wsInstFile,im)}return!0},'
+    '_wsLaunchEnabledTools=async()=>{const list=await _wsReadJson(_wsExtraModsFile,[]),tools=list.filter(x=>x.enabled&&x.type==="tool");if(!tools.length)return;const ps=await(a.core.deps?.processes??oi)().catch(()=>new Set),runningLow=new Set([...ps].map(x=>String(x).toLowerCase()));for(const item of tools){for(const mf of(item.files||[])){if(mf.targetKind!=="tool-exe")continue;const exePath=l.join(_wsExtraModsDir,item.id,...mf.rel.split("/"));if(!await F(exePath).catch(()=>!1))continue;if(runningLow.has(mf.targetRel.toLowerCase()))continue;try{const ch=ue.spawn(exePath,[],{cwd:l.dirname(exePath),detached:!0,stdio:"ignore",windowsHide:!1});ch.unref();a.core.deps?.log?.(U(`已随游戏启动外置辅助工具：${mf.targetRel}`,`Đã tự chạy công cụ đi kèm game: ${mf.targetRel}`))}catch{}}}},'
     '_wsLiveInstalled=async()=>{const instMap=await _wsReadJson(_wsInstFile,{});const extraList=await _wsReadJson(_wsExtraModsFile,[]),extraById=new Map(extraList.map(x=>[x.id,x]));const st=await a.core.status().catch(()=>null);if(!st?.game?.dir)return instMap;try{const live=await cy(st.game.dir,_wsResDir(),{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);const liveByName=new Map((live.items||[]).map(x=>[x.name.toLowerCase(),x]));const out={};for(const[k,v]of Object.entries(instMap)){if(v?.kind==="extra"&&v.extraId){const ex=extraById.get(v.extraId);if(ex)out[k]={...v,enabled:!!ex.enabled,extraType:ex.type}}else if(v?.modName){const li=liveByName.get(v.modName.toLowerCase());if(li)out[k]={...v,enabled:!!li.enabled,folder:li.folder||"",stem:li.stem||"",priority:_wsParsePrio(li.stem)}}}return out}catch{return instMap}};'
     't("silver:workshop-installed",async()=>_wsLiveInstalled()),'
     't("silver:everlight-config",async o=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace trước.");const patch=o?u.z.object({luaScripting:u.z.boolean().optional(),thirdPartyModules:u.z.boolean().optional()}).parse(o):null;return _wsEverlightCfg(st.game.dir,patch)}),'
     't("silver:extra-mods-list",async()=>{const st=await a.core.status().catch(()=>null);return{items:await _wsReadJson(_wsExtraModsFile,[]),everlight:await _wsEverlightCfg(st?.game?.dir||null,null)}}),'
     't("silver:extra-mods-toggle",async o=>{const req=u.z.object({id:u.z.string().min(1),enabled:u.z.boolean()}).parse(o);const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace trước.");if(await wt(a.core.deps?.processes??oi).catch(()=>!1)){const list=await _wsReadJson(_wsExtraModsFile,[]),it=list.find(x=>x.id===req.id);const queue=await _wsEnqueue({kind:"extra-toggle",extraId:req.id,modName:it?.name||req.id,enabled:req.enabled});return{queued:!0,queue,items:list,everlight:await _wsEverlightCfg(st.game.dir,null),installed:await _wsLiveInstalled()}}await _wsExtraSetEnabled(st.game.dir,req.id,req.enabled);return{queued:!1,queue:await _wsReadQueue(),items:await _wsReadJson(_wsExtraModsFile,[]),everlight:await _wsEverlightCfg(st.game.dir,null),installed:await _wsLiveInstalled()}}),'
     't("silver:extra-mods-delete",async o=>{const req=u.z.object({id:u.z.string().min(1)}).parse(o);const st=await a.core.status();if(st.game&&await wt(a.core.deps?.processes??oi).catch(()=>!1)){const list=await _wsReadJson(_wsExtraModsFile,[]),it=list.find(x=>x.id===req.id);const queue=await _wsEnqueue({kind:"extra-delete",extraId:req.id,modName:it?.name||req.id});return{queued:!0,queue,items:list,everlight:await _wsEverlightCfg(st.game.dir,null),installed:await _wsLiveInstalled()}}await _wsExtraDelete(st?.game?.dir||null,req.id);return{queued:!1,queue:await _wsReadQueue(),items:await _wsReadJson(_wsExtraModsFile,[]),everlight:await _wsEverlightCfg(st?.game?.dir||null,null),installed:await _wsLiveInstalled()}}),'
-    't("silver:extra-mods-import",async()=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace trước.");const pick=await L.dialog.showOpenDialog({properties:["openFile"],filters:[{name:"Mod nâng cao (ZIP / 7Z / RAR / ASI / LUA / INI)",extensions:["zip","7z","rar","asi","lua","ini"]}]});if(pick.canceled||!pick.filePaths?.length)return{canceled:!0};const fp=pick.filePaths[0],title=l.parse(fp).name;const res=await _wsInstallExtraFromPath(st.game.dir,fp,title,!0,null);a.core.deps?.log?.(U(`已导入高级 Mod（${res.item.type.toUpperCase()}）：${res.item.name}`,`Đã nhập mod nâng cao (${res.item.type.toUpperCase()}): ${res.item.name}`));return{canceled:!1,queued:!!res.queued,queue:await _wsReadQueue(),imported:res.item,items:await _wsReadJson(_wsExtraModsFile,[]),everlight:await _wsEverlightCfg(st.game.dir,null)}}),'
+    't("silver:extra-mods-import",async()=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace trước.");const pick=await L.dialog.showOpenDialog({properties:["openFile"],filters:[{name:"Mod nâng cao (ZIP / 7Z / RAR / ASI / LUA / DLL / INI / EXE)",extensions:["zip","7z","rar","asi","lua","dll","ini","exe","md","txt"]}]});if(pick.canceled||!pick.filePaths?.length)return{canceled:!0};const fp=pick.filePaths[0],title=l.parse(fp).name;const res=await _wsInstallExtraFromPath(st.game.dir,fp,title,!0,null);a.core.deps?.log?.(U(`已导入高级 Mod（${res.item.type.toUpperCase()}）：${res.item.name}`,`Đã nhập mod nâng cao (${res.item.type.toUpperCase()}): ${res.item.name}`));return{canceled:!1,queued:!!res.queued,queue:await _wsReadQueue(),imported:res.item,items:await _wsReadJson(_wsExtraModsFile,[]),everlight:await _wsEverlightCfg(st.game.dir,null)}}),'
     't("silver:mod-set-priority",async o=>{const req=u.z.object({name:u.z.string().min(1),priority:u.z.number().int().min(1).max(9999)}).parse(o);const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace trước.");const resDir=_wsResDir();const live=await cy(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);if(await wt(a.core.deps?.processes??oi).catch(()=>!1)){const queue=await _wsEnqueue({kind:"priority",modName:req.name,priority:req.priority});return{...live,queued:!0,queue}}const target=(live.items||[]).find(x=>x.name===req.name);if(!target)throw new Error("Không tìm thấy mod trong thư viện.");const base=target.stem.replace(/(?:_\\d+)?_P$/i,""),newStem=`${base}_${req.priority}_P`;if(newStem===target.stem)return live;if((live.items||[]).some(x=>x.name!==target.name&&x.stem.toLowerCase()===newStem.toLowerCase()))throw new Error(`Tên tệp ưu tiên «${newStem}» bị trùng với mod khác.`);const wasOn=!!target.enabled;if(wasOn){await cy(st.game.dir,resDir,{action:"toggle",name:target.name,enabled:!1},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)}const modDir=l.join(live.library,target.folder||"",target.name);const done=[];try{for(const ext of[".pak",".ucas",".utoc"]){const from=l.join(modDir,target.stem+ext),to=l.join(modDir,newStem+ext);if(await F(from).catch(()=>!1)){await p.rename(from,to);done.push([to,from])}}}catch(err){for(const[to,from]of done.reverse())await p.rename(to,from).catch(()=>{});if(wasOn)await cy(st.game.dir,resDir,{action:"toggle",name:target.name,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i).catch(()=>{});throw err}if(wasOn){await cy(st.game.dir,resDir,{action:"toggle",name:target.name,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)}a.core.deps?.log?.(U(`已调整 Mod 优先级（${target.name} → ${req.priority}）`,`Đã đặt độ ưu tiên mod «${target.name}» = ${req.priority} (${newStem}).`));return cy(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)});'
-    'const _wsInstallOne=async(mod,autoEnable=!1)=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod.");const gbUrl=_wsGbUrl(mod),nxId=mod?.nexusModId?Number(mod.nexusModId):0;if(!gbUrl&&!nxId)return{ok:!1,fallbackExternal:!0,modId:mod.id,message:"Mod này chỉ có trên Quark / PikPak (chưa có link tải trực tiếp)."};const hp=_wsHelper();if(!await F(hp).catch(()=>!1))throw new Error("Thiếu sp-helper.exe.");const resDir=_wsResDir(),instBefore=await _wsReadJson(_wsInstFile,{}),prevRec=instBefore[String(mod.id)],before=await cy(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i),prevLive=prevRec?.modName&&prevRec?.kind!=="extra"?(before.items||[]).find(x=>x.name.toLowerCase()===prevRec.modName.toLowerCase()):null,gameRunning=await wt(a.core.deps?.processes??oi).catch(()=>!1);if(prevLive?.enabled&&gameRunning){const queue=await _wsEnqueue({kind:"ws-update",modId:mod.id,modName:prevLive.name,autoEnable:!!autoEnable});return{ok:!0,queued:!0,updated:!1,enabled:!0,queue,modId:mod.id,modName:prevLive.name,installed:await _wsLiveInstalled()}}const vc=await _wsReadJson(_wsViFile,{}),tr=vc[String(mod.id)],title=(prevLive?.name||tr?.nameVi||mod.nameEn||mod.name||`Mod_${mod.id}`).trim(),dlDir=l.join(process.env.LOCALAPPDATA||L.app.getPath("temp"),"SilverPalaceToolbox-Cache","ws-downloads");let dl;if(gbUrl){try{const{stdout}=await gp(hp,["ws-download","--url",gbUrl,"--title",title,"--variant",mod.variantName||"","--size",String(mod.fileSize||0),...mod.imageUrl?["--image-url",mod.imageUrl]:[],"--out-dir",dlDir],{windowsHide:!0,maxBuffer:4*1024*1024,timeout:18e4});dl=JSON.parse(String(stdout||"{}"))}catch(err){const msg=String(err?.stderr||err?.message||err).trim();throw new Error("Tải mod GameBanana thất bại: "+msg)}if(!dl?.ok||!dl.filePath)throw new Error("Không nhận được tệp mod từ GameBanana.")}else{const nxKey=await _wsGetNexusKey(),nxUrl=mod.pageUrl||`https://www.nexusmods.com/silverpalace/mods/${nxId}?tab=files`;if(!nxKey)return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Chưa nhập Nexus API Key (Premium) — đang mở trang tải Nexus Mods."};try{const{stdout}=await gp(hp,["ws-download-nexus","--mod-id",String(nxId),"--api-key",nxKey,"--title",title,...mod.imageUrl?["--image-url",mod.imageUrl]:[],"--out-dir",dlDir],{windowsHide:!0,maxBuffer:4*1024*1024,timeout:18e4});dl=JSON.parse(String(stdout||"{}"))}catch(err){const msg=String(err?.stderr||err?.message||err).trim();if(msg.includes("NEXUS_PREMIUM_REQUIRED"))return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Tài khoản Nexus thường không hỗ trợ tải trực tiếp qua API — đang mở trang Nexus trên trình duyệt."};if(msg.includes("NEXUS_KEY_REQUIRED"))return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Chưa nhập Nexus API Key — đang mở trang Nexus Mods."};throw new Error("Tải mod Nexus thất bại: "+msg)}if(!dl?.ok||!dl.filePath)throw new Error("Không nhận được tệp mod từ Nexus Mods.")}let archivePath=dl.filePath;try{if(prevLive){const wanted=l.join(l.dirname(dl.filePath),prevLive.name+l.extname(dl.filePath));if(wanted.toLowerCase()!==dl.filePath.toLowerCase()){await p.rename(dl.filePath,wanted).then(()=>{archivePath=wanted}).catch(()=>{})}}const directExtra=/\\.(asi|lua|ini)$/i.test(archivePath);let after=null,liveExtracted=null,pakErr=null;if(!directExtra){if(gameRunning){try{liveExtracted=await _wsExtractPakToLib(st.game.dir,resDir,archivePath,prevLive)}catch(e2){pakErr=e2;liveExtracted=null}}else{try{after=await cy(st.game.dir,resDir,{action:"archive",source:archivePath,onExists:"replace",accept:!0},archivePath,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)}catch(e2){pakErr=e2;after=null}}}if(!after&&!liveExtracted){let exRes;try{exRes=await _wsInstallExtraFromPath(st.game.dir,archivePath,title,autoEnable,mod.id)}catch(exErr){if(pakErr)throw pakErr;throw exErr}const instMap=await _wsReadJson(_wsInstFile,{});instMap[String(mod.id)]={version:mod.version||"1.0",updatedAt:mod.updatedAt||"",modName:exRes.item.name,kind:"extra",extraId:exRes.item.id,extraType:exRes.item.type,gbFile:dl.gbFile||"",installedAt:new Date().toISOString()};await _wsWriteJson(_wsInstFile,instMap);a.core.deps?.log?.(U(`已安装高级 Mod（${exRes.item.type.toUpperCase()}）：${exRes.item.name}`,`Đã cài mod nâng cao (${exRes.item.type.toUpperCase()}): ${exRes.item.name}`));return{ok:!0,updated:exRes.updated,queued:!!exRes.queued,installedInGame:gameRunning,kind:"extra",extraType:exRes.item.type,enabled:exRes.item.enabled,queue:await _wsReadQueue(),modId:mod.id,modName:exRes.item.name,gbFile:dl.gbFile||"",conflicts:[],installed:await _wsLiveInstalled()}}let instName="",nowEnabled=!1,conflicts=[],conflictAssets=[],autoEnableErr="",queuedToggle=!1;if(liveExtracted){instName=liveExtracted.instName;if(dl.coverPath&&await F(dl.coverPath).catch(()=>!1)){const coverBuf=await p.readFile(dl.coverPath).catch(()=>null);if(coverBuf){const targetDir=prevLive?.folder?l.join(liveExtracted.lib,prevLive.folder,instName):l.join(liveExtracted.lib,instName);await eu(targetDir,coverBuf).catch(()=>{})}}if(autoEnable){await _wsEnqueue({kind:"toggle",modId:mod.id,modName:instName,enabled:!0});queuedToggle=!0}}else{const beforeNames=new Set((before.items||[]).map(x=>x.name.toLowerCase()));const stem=l.parse(archivePath).name;const added=(prevLive&&(after.items||[]).find(x=>x.name.toLowerCase()===prevLive.name.toLowerCase()))||(after.items||[]).find(x=>!beforeNames.has(x.name.toLowerCase()))||(after.items||[]).find(x=>x.name.toLowerCase()===stem.toLowerCase());instName=prevLive?.name||added?.name||stem;if(dl.coverPath&&await F(dl.coverPath).catch(()=>!1)&&added){await cy(st.game.dir,resDir,{action:"preview",name:instName,path:dl.coverPath},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i).catch(()=>{})}nowEnabled=!!added?.enabled;if(autoEnable&&added&&!added.enabled&&!await wt(a.core.deps?.processes??oi).catch(()=>!1)){try{const tog=await cy(st.game.dir,resDir,{action:"toggle",name:instName,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);if(tog){nowEnabled=!0;const ac=await _wsAssetConflictsFor(tog.library,tog.items,instName).catch(()=>({others:[],sharedAssets:[]}));if(ac.others.length){conflicts=ac.others;conflictAssets=ac.sharedAssets}else{const cur=(tog.items||[]).find(x=>x.name===instName);if(cur?.folder&&!/^(utility|other|功能|其他)$/i.test(cur.folder)){conflicts=(tog.items||[]).filter(x=>x.enabled&&x.name!==instName&&x.folder===cur.folder).map(x=>x.name)}}}}catch(te2){autoEnableErr=String(te2?.message?.en||te2?.message||te2);a.core.deps?.log?.(U(`自动启用 Mod 失败（${instName}）：${autoEnableErr}`,`Auto bật mod «${instName}» thất bại: ${autoEnableErr}`))}}}const instMap=await _wsReadJson(_wsInstFile,{});instMap[String(mod.id)]={version:mod.version||"1.0",updatedAt:mod.updatedAt||"",modName:instName,gbFile:dl.gbFile||"",installedAt:new Date().toISOString()};await _wsWriteJson(_wsInstFile,instMap);a.core.deps?.log?.(U(prevLive?`已自动更新工坊 Mod：${instName}`:`已自动下载并安装工坊 Mod：${instName}`,liveExtracted?`Đã tải mod «${instName}» vào thư viện khi game đang chạy${queuedToggle?" (đã xếp hàng tự bật sau khi thoát game)":""}`:prevLive?`Đã cập nhật mod (giữ nguyên trạng thái bật/tắt): ${instName}`:`Đã tải & cài mod từ kho: ${instName}`));return{ok:!0,updated:!!prevLive,installedInGame:!!liveExtracted,queued:queuedToggle,enabled:nowEnabled,autoEnableErr,conflicts,conflictAssets,queue:await _wsReadQueue(),modId:mod.id,modName:instName,gbFile:dl.gbFile||"",installed:await _wsLiveInstalled()}}finally{await p.rm(archivePath,{force:!0}).catch(()=>{});archivePath!==dl.filePath&&await p.rm(dl.filePath,{force:!0}).catch(()=>{});dl.coverPath&&await p.rm(dl.coverPath,{force:!0}).catch(()=>{})}};'
+    'const _wsInstallOne=async(mod,autoEnable=!1)=>{const st=await a.core.status();if(!st.game)throw new Error("Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod.");const gbUrl=_wsGbUrl(mod),nxId=mod?.nexusModId?Number(mod.nexusModId):0;if(!gbUrl&&!nxId)return{ok:!1,fallbackExternal:!0,modId:mod.id,message:"Mod này chỉ có trên Quark / PikPak (chưa có link tải trực tiếp)."};const hp=_wsHelper();if(!await F(hp).catch(()=>!1))throw new Error("Thiếu sp-helper.exe.");const resDir=_wsResDir(),instBefore=await _wsReadJson(_wsInstFile,{}),prevRec=instBefore[String(mod.id)],before=await cy(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i),prevLive=prevRec?.modName&&prevRec?.kind!=="extra"?(before.items||[]).find(x=>x.name.toLowerCase()===prevRec.modName.toLowerCase()):null,gameRunning=await wt(a.core.deps?.processes??oi).catch(()=>!1);if(prevLive?.enabled&&gameRunning){const queue=await _wsEnqueue({kind:"ws-update",modId:mod.id,modName:prevLive.name,autoEnable:!!autoEnable});return{ok:!0,queued:!0,updated:!1,enabled:!0,queue,modId:mod.id,modName:prevLive.name,installed:await _wsLiveInstalled()}}const vc=await _wsReadJson(_wsViFile,{}),tr=vc[String(mod.id)],title=(prevLive?.name||tr?.nameVi||mod.nameEn||mod.name||`Mod_${mod.id}`).trim(),dlDir=l.join(process.env.LOCALAPPDATA||L.app.getPath("temp"),"SilverPalaceToolbox-Cache","ws-downloads");let dl;if(gbUrl){try{const{stdout}=await gp(hp,["ws-download","--url",gbUrl,"--title",title,"--variant",mod.variantName||"","--size",String(mod.fileSize||0),...mod.imageUrl?["--image-url",mod.imageUrl]:[],"--out-dir",dlDir],{windowsHide:!0,maxBuffer:4*1024*1024,timeout:18e4});dl=JSON.parse(String(stdout||"{}"))}catch(err){const msg=String(err?.stderr||err?.message||err).trim();throw new Error("Tải mod GameBanana thất bại: "+msg)}if(!dl?.ok||!dl.filePath)throw new Error("Không nhận được tệp mod từ GameBanana.")}else{const nxKey=await _wsGetNexusKey(),nxUrl=mod.pageUrl||`https://www.nexusmods.com/silverpalace/mods/${nxId}?tab=files`;if(!nxKey)return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Chưa nhập Nexus API Key (Premium) — đang mở trang tải Nexus Mods."};try{const{stdout}=await gp(hp,["ws-download-nexus","--mod-id",String(nxId),"--api-key",nxKey,"--title",title,...mod.imageUrl?["--image-url",mod.imageUrl]:[],"--out-dir",dlDir],{windowsHide:!0,maxBuffer:4*1024*1024,timeout:18e4});dl=JSON.parse(String(stdout||"{}"))}catch(err){const msg=String(err?.stderr||err?.message||err).trim();if(msg.includes("NEXUS_PREMIUM_REQUIRED"))return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Tài khoản Nexus thường không hỗ trợ tải trực tiếp qua API — đang mở trang Nexus trên trình duyệt."};if(msg.includes("NEXUS_KEY_REQUIRED"))return{ok:!1,fallbackExternal:!0,externalUrl:nxUrl,modId:mod.id,message:"Chưa nhập Nexus API Key — đang mở trang Nexus Mods."};throw new Error("Tải mod Nexus thất bại: "+msg)}if(!dl?.ok||!dl.filePath)throw new Error("Không nhận được tệp mod từ Nexus Mods.")}let archivePath=dl.filePath;try{if(prevLive){const wanted=l.join(l.dirname(dl.filePath),prevLive.name+l.extname(dl.filePath));if(wanted.toLowerCase()!==dl.filePath.toLowerCase()){await p.rename(dl.filePath,wanted).then(()=>{archivePath=wanted}).catch(()=>{})}}const directExtra=/\\.(asi|lua|ini|dll)$/i.test(archivePath);let after=null,liveExtracted=null,pakErr=null,rawPakDir=null;if(!directExtra){if(gameRunning){try{liveExtracted=await _wsExtractPakToLib(st.game.dir,resDir,archivePath,prevLive)}catch(e2){pakErr=e2;liveExtracted=null}}else{try{let cyAction={action:"archive",source:archivePath,onExists:"replace",accept:!0},cySrc=archivePath;if(archivePath.toLowerCase().endsWith(".pak")){rawPakDir=await p.mkdtemp(l.join(ea.tmpdir(),"sp-rawpak-"));const sub=l.join(rawPakDir,l.parse(archivePath).name);await p.mkdir(sub,{recursive:!0});await p.copyFile(archivePath,l.join(sub,l.basename(archivePath)));cyAction={action:"folder",source:sub,onExists:"replace",accept:!0};cySrc=sub}after=await cy(st.game.dir,resDir,cyAction,cySrc,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)}catch(e2){pakErr=e2;after=null}finally{rawPakDir&&await p.rm(rawPakDir,{recursive:!0,force:!0}).catch(()=>{})}}}if(!after&&!liveExtracted){let exRes;try{exRes=await _wsInstallExtraFromPath(st.game.dir,archivePath,title,autoEnable,mod.id)}catch(exErr){const pm=String(pakErr?.message?.en||pakErr?.message?.zh||pakErr?.message||pakErr||"");const isGenericNoPak=/没有找到 Mod 文件|Không tìm thấy tệp mod/i.test(pm);if(pakErr&&!isGenericNoPak)throw pakErr;throw exErr}const instMap=await _wsReadJson(_wsInstFile,{});instMap[String(mod.id)]={version:mod.version||"1.0",updatedAt:mod.updatedAt||"",modName:exRes.item.name,kind:"extra",extraId:exRes.item.id,extraType:exRes.item.type,gbFile:dl.gbFile||"",installedAt:new Date().toISOString()};await _wsWriteJson(_wsInstFile,instMap);a.core.deps?.log?.(U(`已安装高级 Mod（${exRes.item.type.toUpperCase()}）：${exRes.item.name}`,`Đã cài mod nâng cao (${exRes.item.type.toUpperCase()}): ${exRes.item.name}`));return{ok:!0,updated:exRes.updated,queued:!!exRes.queued,installedInGame:gameRunning,kind:"extra",extraType:exRes.item.type,enabled:exRes.item.enabled,queue:await _wsReadQueue(),modId:mod.id,modName:exRes.item.name,gbFile:dl.gbFile||"",conflicts:[],installed:await _wsLiveInstalled()}}let instName="",nowEnabled=!1,conflicts=[],conflictAssets=[],autoEnableErr="",queuedToggle=!1;if(liveExtracted){instName=liveExtracted.instName;if(dl.coverPath&&await F(dl.coverPath).catch(()=>!1)){const coverBuf=await p.readFile(dl.coverPath).catch(()=>null);if(coverBuf){const targetDir=prevLive?.folder?l.join(liveExtracted.lib,prevLive.folder,instName):l.join(liveExtracted.lib,instName);await eu(targetDir,coverBuf).catch(()=>{})}}if(autoEnable){await _wsEnqueue({kind:"toggle",modId:mod.id,modName:instName,enabled:!0});queuedToggle=!0}}else{const beforeNames=new Set((before.items||[]).map(x=>x.name.toLowerCase()));const stem=l.parse(archivePath).name;const added=(prevLive&&(after.items||[]).find(x=>x.name.toLowerCase()===prevLive.name.toLowerCase()))||(after.items||[]).find(x=>!beforeNames.has(x.name.toLowerCase()))||(after.items||[]).find(x=>x.name.toLowerCase()===stem.toLowerCase());instName=prevLive?.name||added?.name||stem;if(dl.coverPath&&await F(dl.coverPath).catch(()=>!1)&&added){await cy(st.game.dir,resDir,{action:"preview",name:instName,path:dl.coverPath},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i).catch(()=>{})}nowEnabled=!!added?.enabled;if(autoEnable&&added&&!added.enabled&&!await wt(a.core.deps?.processes??oi).catch(()=>!1)){try{const tog=await cy(st.game.dir,resDir,{action:"toggle",name:instName,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);if(tog){nowEnabled=!0;const ac=await _wsAssetConflictsFor(tog.library,tog.items,instName).catch(()=>({others:[],sharedAssets:[]}));if(ac.others.length){conflicts=ac.others;conflictAssets=ac.sharedAssets}else{const cur=(tog.items||[]).find(x=>x.name===instName);if(cur?.folder&&!/^(utility|other|功能|其他)$/i.test(cur.folder)){conflicts=(tog.items||[]).filter(x=>x.enabled&&x.name!==instName&&x.folder===cur.folder).map(x=>x.name)}}}}catch(te2){autoEnableErr=String(te2?.message?.en||te2?.message||te2);a.core.deps?.log?.(U(`自动启用 Mod 失败（${instName}）：${autoEnableErr}`,`Auto bật mod «${instName}» thất bại: ${autoEnableErr}`))}}}const instMap=await _wsReadJson(_wsInstFile,{});instMap[String(mod.id)]={version:mod.version||"1.0",updatedAt:mod.updatedAt||"",modName:instName,gbFile:dl.gbFile||"",installedAt:new Date().toISOString()};await _wsWriteJson(_wsInstFile,instMap);a.core.deps?.log?.(U(prevLive?`已自动更新工坊 Mod：${instName}`:`已自动下载并安装工坊 Mod：${instName}`,liveExtracted?`Đã tải mod «${instName}» vào thư viện khi game đang chạy${queuedToggle?" (đã xếp hàng tự bật sau khi thoát game)":""}`:prevLive?`Đã cập nhật mod (giữ nguyên trạng thái bật/tắt): ${instName}`:`Đã tải & cài mod từ kho: ${instName}`));return{ok:!0,updated:!!prevLive,installedInGame:!!liveExtracted,queued:queuedToggle,enabled:nowEnabled,autoEnableErr,conflicts,conflictAssets,queue:await _wsReadQueue(),modId:mod.id,modName:instName,gbFile:dl.gbFile||"",installed:await _wsLiveInstalled()}}finally{await p.rm(archivePath,{force:!0}).catch(()=>{});archivePath!==dl.filePath&&await p.rm(dl.filePath,{force:!0}).catch(()=>{});dl.coverPath&&await p.rm(dl.coverPath,{force:!0}).catch(()=>{})}};'
     'const _wsFlushQueue=async(reason="manual")=>{if(_wsQueueApplying)return{applied:0,failed:0,remaining:await _wsReadQueue(),errors:[],installed:await _wsLiveInstalled()};const q=await _wsReadQueue();if(!q.length)return{applied:0,failed:0,remaining:[],errors:[],installed:await _wsLiveInstalled()};if(await wt(a.core.deps?.processes??oi).catch(()=>!1))return{applied:0,failed:0,remaining:q,skippedRunning:!0,errors:[],installed:await _wsLiveInstalled()};const st=await a.core.status().catch(()=>null);if(!st?.game?.dir)return{applied:0,failed:0,remaining:q,errors:[],installed:await _wsLiveInstalled()};_wsQueueApplying=!0;const rem=[],errs=[];let applied=0;try{const resDir=_wsResDir();for(const op of q){try{if(op.kind==="toggle"){await cy(st.game.dir,resDir,{action:"toggle",name:op.modName,enabled:!!op.enabled},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);applied++}else if(op.kind==="delete"){await cy(st.game.dir,resDir,{action:"delete",name:op.modName},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);if(op.modId){const im=await _wsReadJson(_wsInstFile,{});delete im[String(op.modId)];await _wsWriteJson(_wsInstFile,im)}applied++}else if(op.kind==="priority"){const live=await cy(st.game.dir,resDir,{action:"list"},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);const target=(live.items||[]).find(x=>x.name===op.modName);if(target){const base=target.stem.replace(/(?:_\\d+)?_P$/i,""),newStem=`${base}_${op.priority}_P`;if(newStem!==target.stem){const wasOn=!!target.enabled;if(wasOn)await cy(st.game.dir,resDir,{action:"toggle",name:target.name,enabled:!1},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i);const modDir=l.join(live.library,target.folder||"",target.name);for(const ext of[".pak",".ucas",".utoc"]){const from=l.join(modDir,target.stem+ext),to=l.join(modDir,newStem+ext);if(await F(from).catch(()=>!1))await p.rename(from,to)}if(wasOn)await cy(st.game.dir,resDir,{action:"toggle",name:target.name,enabled:!0},void 0,void 0,m=>L.shell.openPath(m),_y,m=>L.shell.trashItem(m),i)}}applied++}else if(op.kind==="extra-toggle"){await _wsExtraSetEnabled(st.game.dir,op.extraId,!!op.enabled);applied++}else if(op.kind==="extra-delete"){await _wsExtraDelete(st.game.dir,op.extraId);applied++}else if(op.kind==="ws-update"){if(!_wsMergedItems.length){const[snap,extra]=await Promise.all([s.snapshot??s.load("cached")??s.load("sync").catch(()=>null),_wsReadJson(_wsExtraFile,null)]);await _wsMergeAndOverlay(snap,extra)}const m=_wsMergedItems.find(x=>x.id===op.modId);if(m){await _wsInstallOne(m,!!op.autoEnable);applied++}}}catch(err){const msg=String(err?.message?.en||err?.message||err);errs.push(`${op.modName||op.modId||op.extraId}: ${msg}`);rem.push(op)}}await _wsWriteQueue(rem);const installed=await _wsLiveInstalled();const summary={reason,applied,failed:errs.length,remaining:rem,errors:errs,installed};if(applied>0||errs.length>0){a.core.deps?.log?.(U(`已自动应用排队 Mod 变更：成功 ${applied}，失败 ${errs.length}`,`Đã tự động áp dụng hàng đợi mod (${reason}): thành công ${applied}${errs.length?`, lỗi ${errs.length}`:""}.`));try{e()?.webContents?.send("silver:mod-queue-applied",summary)}catch{}}return summary}finally{_wsQueueApplying=!1}};'
-    'const _wsApplyAndRestart=async(useFast=!0)=>{if(_wsQueueRestarting)throw new Error("Đang thực hiện áp dụng & khởi động lại game…");_wsQueueRestarting=!0;try{const psFn=a.core.deps?.processes??oi,waitExit=async ms=>{const until=Date.now()+ms;while(Date.now()<until){mi=void 0;if(!await wt(psFn).catch(()=>!0))return!0;await new Promise(q=>setTimeout(q,250))}mi=void 0;return!await wt(psFn).catch(()=>!0)};mi=void 0;if(await wt(psFn).catch(()=>!1)){for(const exe of Zp){await gp("taskkill.exe",["/IM",exe],{windowsHide:!0,timeout:5e3}).catch(()=>{})}let exited=await waitExit(3500);if(!exited){for(const exe of Zp){await gp("taskkill.exe",["/F","/IM",exe,"/T"],{windowsHide:!0,timeout:6e3}).catch(()=>{})}exited=await waitExit(5000)}if(!exited)throw new Error("Không thể đóng game Silver Palace tự động — hãy đóng game thủ công rồi thử lại.")}mi=void 0;const psAfter=await psFn().catch(()=>new Set);for(const exe of[...psAfter].filter(q=>Jp.test(q))){await gp("taskkill.exe",["/F","/IM",exe,"/T"],{windowsHide:!0,timeout:6e3}).catch(()=>{})}mi=void 0;await new Promise(q=>setTimeout(q,400));mi=void 0;const summary=await _wsFlushQueue("apply-restart");mi=void 0;let relaunched=!1,fastLaunch=!1,launchErr="";try{const hp=a.core._helperExe?.(),canFast=useFast&&!!hp&&await F(hp).catch(()=>!1),lr=canFast?await a.core.fastLaunch():await a.core.launch();relaunched=!0,fastLaunch=!!lr?.fastLaunch}catch(le){launchErr=String(le?.message?.en||le?.message||le)}a.core.deps?.log?.(U(`已执行一键应用并重启游戏：应用 ${summary.applied} 项${launchErr?`，启动提示：${launchErr}`:""}`,`Đã áp dụng ${summary.applied} thay đổi mod${relaunched?(fastLaunch?" và khởi động lại siêu nhanh (Rust FastLaunch)":" và mở lại Silver Palace"):launchErr?` (chưa mở lại được game: ${launchErr})`:""}.`));return{...summary,relaunched,fastLaunch,launchErr}}finally{_wsQueueRestarting=!1}};'
+    'const _wsApplyAndRestart=async(useFast=!0)=>{if(_wsQueueRestarting)throw new Error("Đang thực hiện áp dụng & khởi động lại game…");_wsQueueRestarting=!0;try{const psFn=a.core.deps?.processes??oi,waitExit=async ms=>{const until=Date.now()+ms;while(Date.now()<until){mi=void 0;if(!await wt(psFn).catch(()=>!0))return!0;await new Promise(q=>setTimeout(q,250))}mi=void 0;return!await wt(psFn).catch(()=>!0)};mi=void 0;if(await wt(psFn).catch(()=>!1)){for(const exe of Zp){await gp("taskkill.exe",["/IM",exe],{windowsHide:!0,timeout:5e3}).catch(()=>{})}let exited=await waitExit(3500);if(!exited){for(const exe of Zp){await gp("taskkill.exe",["/F","/IM",exe,"/T"],{windowsHide:!0,timeout:6e3}).catch(()=>{})}exited=await waitExit(5000)}if(!exited)throw new Error("Không thể đóng game Silver Palace tự động — hãy đóng game thủ công rồi thử lại.")}mi=void 0;const psAfter=await psFn().catch(()=>new Set);for(const exe of[...psAfter].filter(q=>Jp.test(q))){await gp("taskkill.exe",["/F","/IM",exe,"/T"],{windowsHide:!0,timeout:6e3}).catch(()=>{})}mi=void 0;await new Promise(q=>setTimeout(q,400));mi=void 0;const summary=await _wsFlushQueue("apply-restart");mi=void 0;let relaunched=!1,fastLaunch=!1,launchErr="";try{const hp=a.core._helperExe?.(),canFast=useFast&&!!hp&&await F(hp).catch(()=>!1);if(!canFast)await _wsLaunchEnabledTools().catch(()=>{});const lr=canFast?await a.core.fastLaunch():await a.core.launch();relaunched=!0,fastLaunch=!!lr?.fastLaunch}catch(le){launchErr=String(le?.message?.en||le?.message||le)}a.core.deps?.log?.(U(`已执行一键应用并重启游戏：应用 ${summary.applied} 项${launchErr?`，启动提示：${launchErr}`:""}`,`Đã áp dụng ${summary.applied} thay đổi mod${relaunched?(fastLaunch?" và khởi động lại siêu nhanh (Rust FastLaunch)":" và mở lại Silver Palace"):launchErr?` (chưa mở lại được game: ${launchErr})`:""}.`));return{...summary,relaunched,fastLaunch,launchErr}}finally{_wsQueueRestarting=!1}};'
     't("silver:mod-queue-get",async()=>({items:await _wsReadQueue(),applying:_wsQueueApplying||_wsQueueRestarting,gameRunning:await wt(a.core.deps?.processes??oi).catch(()=>!1)})),'
     't("silver:mod-queue-remove",async o=>{const req=u.z.object({id:u.z.string().optional(),clearAll:u.z.boolean().optional()}).parse(o??{});const q=req.clearAll?[]:(await _wsReadQueue()).filter(x=>x.id!==req.id);await _wsWriteQueue(q);return{items:q,applying:_wsQueueApplying||_wsQueueRestarting,gameRunning:await wt(a.core.deps?.processes??oi).catch(()=>!1)}}),'
     't("silver:mod-queue-flush",async()=>_wsFlushQueue("manual")),'
@@ -401,13 +416,22 @@ if cy_preset_new not in cjs:
     cjs = cjs.replace(cy_preset_old, cy_preset_new, 1)
 
 # 1j. Flush any pending in-game mod queue right before launching Silver Palace (both standard launch & Rust FastLaunch)
-for _l_old, _l_new in [
-    ('t(J.launch,()=>a.core.launch())', 't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});return a.core.launch()})'),
-    ('t(J.fastLaunch,()=>a.core.fastLaunch())', 't(J.fastLaunch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});return a.core.fastLaunch()})'),
-]:
-    if _l_new not in cjs:
-        assert cjs.count(_l_old) == 1, f"Launch flush anchor not found: {_l_old}"
-        cjs = cjs.replace(_l_old, _l_new, 1)
+#     and auto-start enabled standalone companion tool mods on standard launch (FastLaunch starts them elevated in Rust)
+_l_launch_new = 't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});await _wsLaunchEnabledTools().catch(()=>{});return a.core.launch()})'
+if _l_launch_new not in cjs:
+    for _l_prev in [
+        't(J.launch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});return a.core.launch()})',
+        't(J.launch,()=>a.core.launch())',
+    ]:
+        if _l_prev in cjs:
+            cjs = cjs.replace(_l_prev, _l_launch_new, 1)
+            break
+    assert _l_launch_new in cjs, "Launch flush anchor not found"
+
+_l_fast_new = 't(J.fastLaunch,async()=>{await _wsFlushQueue("pre-launch").catch(()=>{});return a.core.fastLaunch()})'
+if _l_fast_new not in cjs:
+    assert cjs.count('t(J.fastLaunch,()=>a.core.fastLaunch())') == 1, "FastLaunch flush anchor not found"
+    cjs = cjs.replace('t(J.fastLaunch,()=>a.core.fastLaunch())', _l_fast_new, 1)
 
 # 1k. Queue toggle / delete / archive cleanly inside J.mods when Silver Palace is running
 jm_old = 'const h=l.resolve(L.app.isPackaged?process.resourcesPath:l.resolve(L.app.getAppPath(),"resources"),"silver"),f=!d&&(r.action==="folder"||r.action==="archive");return cy(c.game.dir,h,f?{action:"list"}:r,d,void 0,w=>L.shell.openPath(w),_y,w=>L.shell.trashItem(w),i)'
@@ -423,11 +447,16 @@ if br_new not in cjs:
     assert cjs.count(br_old) == 1, "Br() Everlight.sig anchor not found"
     cjs = cjs.replace(br_old, br_new, 1)
 
-zg_old = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"]};'
-zg_new = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51"]};'
+zg_new = 'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51","7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05"]};'
 if zg_new not in cjs:
-    assert cjs.count(zg_old) == 1, "Zg old-hash map anchor not found"
-    cjs = cjs.replace(zg_old, zg_new, 1)
+    for zg_prev in [
+        'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51"]};',
+        'const Zg={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"]};',
+    ]:
+        if zg_prev in cjs:
+            cjs = cjs.replace(zg_prev, zg_new, 1)
+            break
+    assert zg_new in cjs, "Zg old-hash map anchor not found"
 
 hn_rm_old = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),i])await p.rmdir(g).catch(()=>{});'
 hn_rm_new = 'for(const g of[l.join(i,"Configuration"),l.join(i,"Plugins"),l.join(i,"Modules"),i])await p.rmdir(g).catch(()=>{});'
@@ -441,8 +470,33 @@ if xg_new not in cjs:
     assert cjs.count(xg_old) == 1, "Xg() scanStatus anchor not found"
     cjs = cjs.replace(xg_old, xg_new, 1)
 
+# 1k. Silvernia Launcher rebrand, lock edition to Silver Palace (keep appName="SilverPalaceToolbox" to preserve %APPDATA% userData!) & force Vietnamese ("en")
+ss_start = 'const ss={'
+ss_end = 'function Wf(a,e){'
+assert ss_start in cjs and ss_end in cjs, "ss / Wf edition anchors not found"
+i_sss = cjs.index(ss_start)
+i_sse = cjs.index(ss_end, i_sss)
+new_ss_block = (
+    'const ss={'
+    'azur:{name:{zh:"Silvernia Launcher",en:"Silvernia Launcher"},appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"},'
+    'silver:{name:{zh:"Silvernia Launcher",en:"Silvernia Launcher"},appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"}'
+    '},xr=a=>a==="azur"||a==="silver";'
+    'function Gf(a){return"silver"}'
+    'function T1(a,e,t,s){return"silver"}'
+    'function I1(a,e){return"silver"}'
+)
+cjs = cjs[:i_sss] + new_ss_block + cjs[i_sse:]
+
+cjs = cjs.replace('backgroundColor:"#fdf3dc",title:ss[_s].name.zh,', 'backgroundColor:"#14100d",title:ss[_s].name.en,', 1)
+cjs = cjs.replace('relaunchDisplayName:t.name.zh', 'relaunchDisplayName:t.name.en', 1)
+old_wr_lang = 'await a.load(),a.value.lang||await a.setLang(L.app.getLocale().toLowerCase().startsWith("zh")?"zh":"en");'
+new_wr_lang = 'await a.load(),a.value.lang!=="en"&&await a.setLang("en");'
+if old_wr_lang in cjs:
+    cjs = cjs.replace(old_wr_lang, new_wr_lang, 1)
+assert new_wr_lang in cjs, "whenReady lang force anchor not found"
+
 cjs_path.write_text(cjs, "utf8")
-print("Patched localized-index.cjs (v1.7.5 + Rust sp-helper.exe FastLaunch + sp_pak_mount.asi + Viet Hoa + SpLocalContent + Workshop)")
+print("Patched localized-index.cjs (Silvernia Launcher v1.7.5 + Rust sp-helper.exe FastLaunch + sp_pak_mount.asi + Viet Hoa + SpLocalContent + Workshop)")
 
 # === 2. Patch localized-index-dbcWqAnE.js (Renderer UI, v1.7.5) ===
 js_path = Path("localized-index-dbcWqAnE.js")
@@ -986,38 +1040,66 @@ quick_extra_switches = '''      status.fastLaunchBundled && /* @__PURE__ */ jsxR
       ),'''
 js = js[:i_fcs] + nl + quick_extra_switches.replace("\n", nl) + nl + js[i_fce:]
 
-# 2h. AboutPage (Giới thiệu) — add Talya1412/silverpalace-mfg6x repo & silverpalacetools.com right under modulus.top + Kho GitHub (idempotent!)
-about_start = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("github"), children: [
+# 2h. Rebrand AboutPage (Giới thiệu) & HomePage credits bar to Silvernia Launcher (100% idempotent slices!)
+about_fn_start = 'function AboutPage() {'
+about_fn_end   = 'const art = (name) =>'
+assert about_fn_start in js and about_fn_end in js, "AboutPage function slice anchors not found"
+i_as = js.index(about_fn_start)
+i_ae = js.index(about_fn_end, i_as)
+new_about_page = '''function AboutPage() {
+  const t2 = useT$1();
+  const status = useStore$1((s) => s.status);
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "page", children: /* @__PURE__ */ jsxRuntimeExports.jsxs(Panel, { title: t2("关于", "Giới thiệu"), icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Info, { size: 16 }), children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-head", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SilverPalaceEmblem, { size: 72 }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-title", children: [
+          "Silvernia Launcher",
+          " ",
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "badge-special inline", children: "SILVER PALACE · VI" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-sub", children: [
+          "v",
+          status?.version.replace(/\\.0$/, "") ?? "1.7.5",
+          " · Silvernia Launcher · ",
+          t2("非官方玩家工具，与游戏开发商无关。", "Trình khởi chạy & quản lý mod không chính thức cho Silver Palace, độc lập với nhà phát triển trò chơi.")
+        ] })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "lead", children: t2("使用第三方插件可能违反游戏规则，可能导致崩溃或账号风险，请自行判断。所有改动都有记录和备份，可在「恢复与卸载」一键还原。", "Tiện ích bên thứ ba có thể vi phạm quy định trò chơi, khiến game bị treo hoặc gây rủi ro cho tài khoản. Hãy cân nhắc trước khi dùng. Mọi thay đổi đều được ghi lại và sao lưu; bạn có thể hoàn tác trong mục Khôi phục.") }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "button-row", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("github"), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }),
-        " ",
-        t2("GitHub 开源地址", "Kho GitHub")
-      ] })'''
-about_end = '''    ] })
-  ] }) });
-}'''
-abs_a = about_start.replace("\n", nl)
-abe_a = about_end.replace("\n", nl)
-assert abs_a in js and abe_a in js, "AboutPage button-row anchors not found"
-i_as = js.index(abs_a) + len(abs_a)
-i_ae = js.index(abe_a, i_as)
-about_extra_btns = ''',
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("mfg6x"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }),
-        " Talya1412/silverpalace-mfg6x"
+        " Talya1412/silvernia-launcher"
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("viethoa"), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
-        " ",
-        t2("越南语汉化 · silverpalacetools.com", "Việt hóa · silverpalacetools.com")
-      ] })'''
-js = js[:i_as] + about_extra_btns.replace("\n", nl) + nl + js[i_ae:]
+        " Việt hóa · silverpalacetools.com"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn, { onClick: () => void window.toolbox.openLink("site"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
+        " Nguồn gốc (modulus.top)"
+      ] })
+    ] })
+  ] }) });
+}
+'''
+js = js[:i_as] + new_about_page.replace("\n", nl) + js[i_ae:]
 
-# Also add Talya1412 MFG 6x link in HomePage top-right credits bar (idempotent!)
-cred_anchor = '/* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("github"), children: "GitHub" }),'
-cred_extra  = '    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("mfg6x"), children: "MFG 6×" }),'
-if 'window.silver.openLink("mfg6x")' not in js:
-    assert cred_anchor in js, "Home credits anchor not found"
-    js = js.replace(cred_anchor, cred_anchor + nl + cred_extra, 1)
+# Rebrand HomePage top-right credits bar to Silvernia + GitHub + Việt hóa (idempotent slice!)
+hc_start = 'return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "h-credits", children: ['
+hc_end   = '    /* @__PURE__ */ jsxRuntimeExports.jsxs(\n      "button",\n      {\n        type: "button",\n        role: "switch",\n        "aria-checked": liveWallpaper2,'
+hcs_a = hc_start
+hce_a = hc_end.replace("\n", nl)
+assert hcs_a in js and hce_a in js, "Home h-credits slice anchors not found"
+i_hcs = js.index(hcs_a) + len(hcs_a)
+i_hce = js.index(hce_a, i_hcs)
+new_h_credits = '''
+    /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: "Silvernia" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("github"), children: "GitHub" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("viethoa"), children: "Việt hóa" }),
+'''
+js = js[:i_hcs] + new_h_credits.replace("\n", nl) + js[i_hce:]
 
 # Show live loading toast when clicking a GPU quality pack card (may auto-download ~30 MB)
 old_pick = '  const pickTier = async (tier) => {\n    await run(t2("正在切换显卡画质包…", "Đang đổi gói GPU…"), () => window.silver.selectGpuPack(tier), { quiet: true });\n  };'
@@ -1065,9 +1147,13 @@ if wd_short_old in js:
     js = js.replace(wd_short_old, wd_short_new, 1)
 
 wd_sec_old = '            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { children: [\n              mod.sources.map((s) =>'
-wd_sec_new = '            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { children: [\n              mod.gameId === "silver-palace" && (mod.gbModUrl || mod.nexusModId) && /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail: true }),\n              mod.sources.map((s) =>'
-if wd_sec_old.replace("\n", nl) in js:
-    js = js.replace(wd_sec_old.replace("\n", nl), wd_sec_new.replace("\n", nl), 1)
+wd_sec_prev = '            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { children: [\n              mod.gameId === "silver-palace" && (mod.gbModUrl || mod.nexusModId) && /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail: true }),\n              mod.sources.map((s) =>'
+wd_sec_new = '            /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { children: [\n              mod.gameId === "silver-palace" && (mod.gbModUrl || mod.nexusModId) && /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail: true }),\n              mod.sources.filter((s) => !["quark", "quark-backup", "pikpak"].includes(s.id)).map((s) =>'
+for prev in (wd_sec_prev, wd_sec_old):
+    if prev.replace("\n", nl) in js:
+        js = js.replace(prev.replace("\n", nl), wd_sec_new.replace("\n", nl), 1)
+assert 'mod.sources.filter((s) => !["quark", "quark-backup", "pikpak"].includes(s.id)).map((s) =>' in js, "WorkshopDetail Quark/PikPak filter anchor not found"
+js = js.replace('jsxRuntimeExports.jsx("small", { children: "MODULUS" })', 'jsxRuntimeExports.jsx("small", { children: "SILVERNIA WORKSHOP" })')
 
 # Hide upstream paid-account DirectDownload ("trực tiếp" / "không áp dụng") on Silver Palace detail modals
 wd_dd_old = '              /* @__PURE__ */ jsxRuntimeExports.jsx(DirectDownload, { mod, close })'
@@ -1259,16 +1345,20 @@ function ExtraModsSection({ disabled, onRefreshMods }) {
     ? { bg: "rgba(184,155,255,0.18)", bd: "rgba(184,155,255,0.45)", fg: "#d8c7ff", text: "ASI" }
     : tp === "lua"
       ? { bg: "rgba(86,204,242,0.18)", bd: "rgba(86,204,242,0.45)", fg: "#9ee5ff", text: "LUA" }
-      : tp === "reshade"
-        ? { bg: "rgba(104,211,152,0.18)", bd: "rgba(104,211,152,0.45)", fg: "#aef0c9", text: "RESHADE" }
-        : { bg: "rgba(242,208,107,0.18)", bd: "rgba(242,208,107,0.45)", fg: "#f7de8c", text: "INI" };
+      : tp === "dll"
+        ? { bg: "rgba(129,140,248,0.18)", bd: "rgba(129,140,248,0.45)", fg: "#c7d2fe", text: "DLL" }
+        : tp === "tool"
+          ? { bg: "rgba(52,211,153,0.18)", bd: "rgba(52,211,153,0.48)", fg: "#9df5d1", text: "TOOL" }
+          : tp === "reshade"
+            ? { bg: "rgba(104,211,152,0.18)", bd: "rgba(104,211,152,0.45)", fg: "#aef0c9", text: "RESHADE" }
+            : { bg: "rgba(242,208,107,0.18)", bd: "rgba(242,208,107,0.45)", fg: "#f7de8c", text: "INI" };
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(Panel$1, {
-    title: t2("高级 Mod 管理器（ASI 插件 · Lua 脚本 · UE5 INI 配置）", "Mod nâng cao (ASI Plugin · Lua · UE5 INI · ReShade)"),
-    en: "ASI · LUA · INI",
+    title: t2("高级 Mod 管理器（ASI 插件 · Lua 脚本 · DLL · 外置工具 · UE5 INI）", "Mod nâng cao (ASI · Lua · DLL · Tool · UE5 INI · ReShade)"),
+    en: "ASI · LUA · DLL · TOOL · INI",
     icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Wrench, { size: 15 }),
     aside: /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", disabled: disabled || busy, onClick: () => void doImport(), children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(Upload, { size: 13 }),
-      t2("导入 ASI / Lua / INI", "Nhập file (.zip / .asi / .lua / .ini)")
+      t2("导入 ASI / Lua / DLL / 工具 / INI", "Nhập file (.zip / .asi / .lua / .dll / .exe / .ini)")
     ] }),
     children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
@@ -1278,7 +1368,7 @@ function ExtraModsSection({ disabled, onRefreshMods }) {
       }),
       data.items.length > 0 ? data.items.map((item) => {
         const bs = badgeStyle(item.type);
-        const fileHint = (item.files || []).map((x) => x.targetRel).slice(0, 4).join(", ");
+        const fileHint = (item.files || []).map((x) => x.targetKind === "ue5-ini-patch" && Array.isArray(x.iniEntries) ? `${x.targetRel} (${x.iniEntries.map((e) => `${e.key}=${e.value}`).slice(0, 2).join(", ")})` : x.targetKind === "tool-exe" ? `${x.targetRel} (chạy ngoài — tự mở cùng game)` : x.targetRel).slice(0, 4).join(", ");
         return /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
           title: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }, children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { padding: "1px 6px", borderRadius: "4px", fontSize: "10.5px", fontWeight: 700, background: bs.bg, border: `1px solid ${bs.bd}`, color: bs.fg }, children: bs.text }),
@@ -1622,7 +1712,13 @@ async function installWorkshopMod(mod, autoEnable = useWorkshop.getState().autoE
       } else if (v.autoEnableErr) {
         useStore.getState().showToast("warn", `Đã tải & cài «${v.modName}», nhưng Auto bật chưa thành công: ${v.autoEnableErr}`, 4800);
       } else if (v.kind === "extra") {
-        useStore.getState().showToast("ok", `Đã cài mod ${String(v.extraType || "EXTRA").toUpperCase()} «${v.modName}»${v.enabled ? " và tự động bật!" : "!"}`, 3200);
+        useStore.getState().showToast(
+          "ok",
+          v.extraType === "tool"
+            ? `Đã cài công cụ chạy ngoài «${v.modName}»${v.enabled ? " (tự khởi chạy cùng game, không chèn vào game)!" : "!"}`
+            : `Đã cài mod ${String(v.extraType || "EXTRA").toUpperCase()} «${v.modName}»${v.enabled ? " và tự động bật!" : "!"}`,
+          3600
+        );
       } else {
         useStore.getState().showToast(
           "ok",
@@ -1925,7 +2021,7 @@ sw_hook_body = '''      useWorkshop.setState({ catalog: next, badges, offline: f
     }'''
 js = js[:i_swhs] + nl + sw_hook_body.replace("\n", nl) + nl + js[i_swhe:]
 
-# 2i-7. Replace Downloads({ mod, detail }) cleanly: hide redundant DirectDownload ("trực tiếp"/"không áp dụng") and hide cloud mirror buttons on already-installed cards so card buttons stay crisp & never clip (idempotent slice!)
+# 2i-7. Replace Downloads({ mod, detail }) cleanly: strip Chinese netdisks (Quark/PikPak), keep DirectModBtn + GameBanana + Nexus + fallback Trang web (idempotent slice!)
 dl_fn_start = 'function Downloads({ mod, detail = false }) {'
 dl_fn_end   = 'function Workshop({ initialCharacter = "all", initialMod, updates = false }) {'
 assert dl_fn_start in js and dl_fn_end in js, "Downloads function slice anchors not found"
@@ -1934,15 +2030,15 @@ i_dle = js.index(dl_fn_end, i_dls)
 dl_fn_new = '''function Downloads({ mod, detail = false }) {
   const t2 = useT();
   const isInstalled = useWorkshop((s2) => !!s2.installed[String(mod.id)]);
-  const labels2 = { quark: t2("夸克网盘", "Quark"), "quark-backup": t2("夸克备用", "Sao lưu"), pikpak: "PikPak", gamebanana: "GameBanana", nexus: "Nexus" };
-  const sources2 = (!detail && isInstalled) ? [] : mod.sources.filter((s) => detail || s.id !== "quark-backup" || !mod.sources.some((other) => other.id === "quark"));
+  const labels2 = { gamebanana: "GameBanana", nexus: "Nexus" };
+  const sources2 = (!detail && isInstalled) ? [] : mod.sources.filter((s) => !["quark", "quark-backup", "pikpak"].includes(s.id));
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spw-links", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx(DirectModBtn, { mod, detail }),
     sources2.map((s) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => void open(mod.id, s.id), children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 13 }),
-      labels2[s.id]
+      labels2[s.id] || s.id
     ] }, s.id)),
-    !detail && !isInstalled && !sources2.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => void open(mod.id), children: [
+    !detail && !isInstalled && !sources2.length && !(mod.gbModUrl || mod.nexusModId) && /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => void open(mod.id), children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(ExternalLink, { size: 13 }),
       t2("作品页", "Trang web")
     ] })
@@ -2380,5 +2476,135 @@ ws_rem_new = '    const _delRes = answer === "confirm" ? await change({ action: 
 if ws_rem_old in js:
     js = js.replace(ws_rem_old, ws_rem_new.replace("\n", nl), 1)
 
+# 2k. Silvernia Launcher UI Rebrand: remove Azur Promilia, Chinese-only toggles (ZH / Tin tức / Quark / PikPak / Bilibili) (100% idempotent!)
+# 2k-1. Lock useFusion to Silver Palace & disable changeGame
+uf_start = 'const useFusion = create(() => ({'
+uf_end   = 'function changeGame(event) {'
+assert uf_start in js and uf_end in js, "useFusion anchors not found"
+i_ufs = js.index(uf_start)
+i_ufe = js.index(uf_end, i_ufs)
+js = js[:i_ufs] + ('const useFusion = create(() => ({\n  silver: true,\n  switching: false\n}));\n').replace("\n", nl) + js[i_ufe:]
+
+cg_orig = 'function changeGame(event) {\n  const current = useFusion.getState();'
+cg_new  = 'function changeGame(event) {\n  return;\n  const current = useFusion.getState();'
+if cg_orig.replace("\n", nl) in js:
+    js = js.replace(cg_orig.replace("\n", nl), cg_new.replace("\n", nl), 1)
+
+# 2k-2. Disable Azur startup edition-news auto-popup modal
+en_start = '  reactExports.useEffect(() => {\n    const timer = setTimeout(() => {'
+en_end   = 'function refreshGame() {'
+ens_a = en_start.replace("\n", nl)
+if ens_a in js:
+    i_ens = js.index(ens_a)
+    i_ene = js.index(en_end, i_ens)
+    js = js[:i_ens] + '}\n'.replace("\n", nl) + js[i_ene:]
+
+# 2k-3. Remove "Trò chơi khác" (games) tab from sidebar NAV
+nav_games = '  { page: "games", zh: "其他游戏", en: "Trò chơi khác", icon: Library },\n'.replace("\n", nl)
+if nav_games in js:
+    js = js.replace(nav_games, '', 1)
+assert 'page: "games"' not in js[js.index('const NAV = ['):js.index('];', js.index('const NAV = ['))], "NAV still contains games tab"
+
+# 2k-4. Rebrand NAMES$2 to Silvernia Launcher
+n2_start = 'const NAMES$2 = {'
+n2_end   = 'const GAME_NAMES = {'
+assert n2_start in js and n2_end in js, "NAMES$2 anchors not found"
+i_n2s = js.index(n2_start)
+i_n2e = js.index(n2_end, i_n2s)
+new_names2 = '''const NAMES$2 = {
+  azur: { zh: "Silvernia Launcher", en: "Silvernia Launcher" },
+  silver: { zh: "Silvernia Launcher", en: "Silvernia Launcher" }
+};
+'''
+js = js[:i_n2s] + new_names2.replace("\n", nl) + js[i_n2e:]
+
+# 2k-5. Force Vietnamese ("en") on startup (remove Chinese preference toggle)
+lang_init_old = '        const preference = localStorage.getItem("modulus.ui.language.vi");\n        useStore$1.getState().setLang(preference === "zh" ? "zh" : "en");'
+lang_init_new = '        useStore$1.getState().setLang("en");\n        void window.silver?.setLang?.("en");'
+if lang_init_old.replace("\n", nl) in js:
+    js = js.replace(lang_init_old.replace("\n", nl), lang_init_new.replace("\n", nl), 1)
+assert 'useStore$1.getState().setLang("en");' in js, "Startup Vietnamese lang force not applied"
+
+# 2k-6. Replace TitleBar cleanly: Silvernia Launcher branding, NO Tin tức, NO Azur Promilia switcher, NO ZH button (idempotent slice!)
+tb_start = 'function TitleBar() {'
+tb_end   = 'function firstReleaseNote(notes, lang) {'
+assert tb_start in js and tb_end in js, "TitleBar slice anchors not found"
+i_tbs = js.index(tb_start)
+i_tbe = js.index(tb_end, i_tbs)
+new_titlebar = '''function TitleBar() {
+  const spRoot = useStore((s) => s.status?.game?.dir);
+  const t2 = useT$1();
+  const page = useStore$1((s) => s.page);
+  const setPage = useStore$1((s) => s.setPage);
+  const updateInfo = useStore$1((s) => s.updateInfo);
+  const updateReady = useStore$1((s) => !!s.updateInfo && s.updateReadyVersion === s.updateInfo.latestVersion);
+  const [maximized, setMaximized] = reactExports.useState(false);
+  reactExports.useEffect(() => {
+    const off = window.toolbox?.onWindowState?.((state) => setMaximized(state.maximized));
+    return () => off?.();
+  }, []);
+  const showUpdatePill = updateInfo?.state === "available" && page !== "update";
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "titlebar", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "brand", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SilverPalaceEmblem, { size: 38 }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "brand-text", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "brand-title", children: "Silvernia Launcher" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "brand-sub", children: "SILVER PALACE · MFG 6× · MODS" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "badge-special", children: "SILVER PALACE" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "titlebar-actions", children: [
+      showUpdatePill && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+        "button",
+        {
+          type: "button",
+          className: `titlebar-update-pill ${updateReady ? "is-ready" : ""}`,
+          title: updateReady ? `v${updateInfo.latestVersion} đã sẵn sàng · nhấp để khởi động lại` : `Phiên bản mới v${updateInfo.latestVersion} đã có · nhấp để cập nhật`,
+          onClick: () => setPage("update"),
+          children: [
+            updateReady ? /* @__PURE__ */ jsxRuntimeExports.jsx(RotateCw, { size: 13 }) : /* @__PURE__ */ jsxRuntimeExports.jsx(CircleArrowUp, { size: 13 }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: updateReady ? t2("重启更新", "Khởi động lại") : `v${updateInfo.latestVersion}` })
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(TitleDownloads, { game: "silver-palace", root: spRoot }, "silver"),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chrome-btn link", title: "Silvernia Launcher · GitHub", onClick: () => void window.toolbox.openLink("github"), children: /* @__PURE__ */ jsxRuntimeExports.jsx(Code, { size: 15 }) }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chrome-btn", title: t2("最小化", "Thu nhỏ"), "aria-label": t2("最小化", "Thu nhỏ"), onClick: () => void window.toolbox.window("minimize"), children: /* @__PURE__ */ jsxRuntimeExports.jsx(Minus, { size: 16 }) }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chrome-btn", title: maximized ? t2("还原窗口", "Khôi phục") : t2("放大 / 最大化", "Phóng to"), "aria-label": maximized ? t2("还原窗口", "Khôi phục") : t2("放大", "Phóng to"), onClick: () => void window.toolbox.window("maximize"), children: maximized ? /* @__PURE__ */ jsxRuntimeExports.jsx(Minimize2, { size: 14 }) : /* @__PURE__ */ jsxRuntimeExports.jsx(Maximize2, { size: 14 }) }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "chrome-btn close", title: t2("关闭", "Đóng"), "aria-label": t2("关闭", "Đóng"), onClick: () => void window.toolbox.window("close"), children: /* @__PURE__ */ jsxRuntimeExports.jsx(X, { size: 16 }) })
+    ] })
+  ] });
+}
+'''
+js = js[:i_tbs] + new_titlebar.replace("\n", nl) + js[i_tbe:]
+
+# 2k-7. Strip Chinese Quark/PikPak netdisk buttons & slow-download Quark dialogs across Updates, Filters & Workshop
+js = js.replace('const quarkInstaller = (info) => info?.downloads.find((link) => link.type === "quark");', 'const quarkInstaller = () => void 0;', 1)
+js = js.replace('available2 && info.downloads.map((link) =>', 'available2 && info.downloads.filter((link) => link.type !== "quark").map((link) =>')
+js = js.replace('className: "sp-app-update",\n      title: t2("工具箱本体", "Bộ công cụ"),'.replace("\n", nl), 'className: "sp-app-update",\n      title: "Silvernia Launcher",'.replace("\n", nl), 1)
+js = js.replace('async function offerSilverNetdisk(info) {\n  if (info.id === "app") return;'.replace("\n", nl), 'async function offerSilverNetdisk(info) {\n  return;'.replace("\n", nl), 1)
+js = js.replace('t2("网页工坊", "Kho mod trực tuyến")', '"GameBanana"', 1)
+
+# Remove Silver FiltersPage & UpdatePage Quark mirror buttons
+for qbtn in [
+    ',\n                /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: locked, onClick: () => openFilterNetdisk(), children: [\n                  /* @__PURE__ */ jsxRuntimeExports.jsx(Cloud, { size: 14 }),\n                  " ",\n                  t2("夸克网盘", "Liên kết Quark")\n                ] })',
+    ',\n                  /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", onClick: () => openFilterNetdisk(), children: [\n                    /* @__PURE__ */ jsxRuntimeExports.jsx(Cloud, { size: 13 }),\n                    " ",\n                    t2("夸克网盘", "Liên kết Quark")\n                  ] })',
+    ',\n                    /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", onClick: () => openFilterNetdisk(), children: [\n                      /* @__PURE__ */ jsxRuntimeExports.jsx(Cloud, { size: 13 }),\n                      " ",\n                      t2("夸克网盘", "Liên kết Quark")\n                    ] })',
+    ',\n            /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", onClick: () => openModuleNetdisk("quality-rtx50"), children: [\n              /* @__PURE__ */ jsxRuntimeExports.jsx(Cloud, { size: 13 }),\n              " ",\n              t2("夸克网盘", "Liên kết Quark")\n            ] })',
+    ',\n                      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", onClick: () => openModuleNetdisk(offer.id, offer.quark), children: [\n                        /* @__PURE__ */ jsxRuntimeExports.jsx(Cloud, { size: 13 }),\n                        " ",\n                        t2("夸克网盘", "Liên kết Quark")\n                      ] })',
+]:
+    js = js.replace(qbtn.replace("\n", nl), '')
+
+js = js.replace(
+    '"Chưa có thành phần nào để tải. Chọn Làm mới để thử lại hoặc tải gói đồ họa (.sppack) từ Quark rồi chọn Nhập gói."',
+    '"Chưa có thành phần nào để tải. Chọn Làm mới để thử lại hoặc chọn Nhập gói (.sppack) thủ công."'
+)
+
+# 2k-8. Disable Bilibili-only PAK hint in SilverUtilityMods
+bili_old = 'function isBiliPak(stem) {\n  return stem.toLowerCase() === BILI_PAK_STEM.toLowerCase();\n}'
+bili_new = 'function isBiliPak() {\n  return false;\n}'
+if bili_old.replace("\n", nl) in js:
+    js = js.replace(bili_old.replace("\n", nl), bili_new.replace("\n", nl), 1)
+
 js_path.write_text(js, "utf8")
-print("Patched localized-index-dbcWqAnE.js (v1.7.5 + AboutPage repo + Viet Hoa + Rust FastLaunch + MFG 6x + Multi-Source Workshop + In-Game Mod Queue + Priority + Conflicts + ASI/Lua/INI)")
+print("Patched localized-index-dbcWqAnE.js (Silvernia Launcher v1.7.5: Silver Palace only, VI-only, no Azur/Quark/PikPak/Bilibili + MFG 6x + FastLaunch + Multi-Source Workshop + In-Game Mod Queue + Priority + Conflicts + ASI/Lua/INI)")

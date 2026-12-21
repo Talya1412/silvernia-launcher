@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const TRANSLATE_BASE: &str =
     "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverPalaceToolbox/1.7.4";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.5";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TranslateReqItem {
@@ -433,6 +433,8 @@ struct GbFile {
     desc: String,
     #[serde(rename = "_bIsArchived", default)]
     archived: bool,
+    #[serde(rename = "_tsDateAdded", default)]
+    added_ts: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -457,6 +459,8 @@ fn archive_ext(file_name: &str) -> Option<&'static str> {
         Some("lua")
     } else if lower.ends_with(".ini") {
         Some("ini")
+    } else if lower.ends_with(".dll") {
+        Some("dll")
     } else {
         None
     }
@@ -558,6 +562,10 @@ fn pick_best_gb_file<'a>(
 
     let combined_hint = format!("{} {}", title, variant);
     let (hint_tokens, avoid_phrases) = expand_variant_hints(&combined_hint);
+    let is_generic_pick = expected_size == 0 && variant.trim().is_empty();
+    let max_ts = candidates.iter().map(|f| f.added_ts).max().unwrap_or(0);
+    let min_ts = candidates.iter().map(|f| f.added_ts).min().unwrap_or(0);
+    let has_distinct_ts = max_ts > 0 && max_ts > min_ts;
     let mut best = candidates[0];
     let mut best_score: i64 = i64::MIN;
 
@@ -579,6 +587,7 @@ fn pick_best_gb_file<'a>(
             score += ((min_s / max_s) * 25.0).round() as i64;
         }
         // Token overlap with filename + description
+        let file_low = f.file.to_ascii_lowercase();
         let meta_low = format!("{} {}", f.file, f.desc).to_ascii_lowercase();
         let f_toks = tokenize_ascii(&meta_low);
         let overlap = hint_tokens.intersection(&f_toks).count() as i64;
@@ -587,6 +596,51 @@ fn pick_best_gb_file<'a>(
         for bad in &avoid_phrases {
             if meta_low.contains(bad) {
                 score -= 60;
+            }
+        }
+        // Deprioritize non-mod auxiliary packages (media packs, readme-only zips, helper stubs, icons-only)
+        let is_aux_media = file_low.contains("images_and_videos")
+            || file_low.contains("screenshot")
+            || file_low.contains("preview")
+            || meta_low.contains("images and videos")
+            || file_low.contains("readme")
+            || meta_low.contains("readme file only")
+            || meta_low.contains("source only");
+        let is_helper_stub = (file_low == "splocalcontent.zip" || file_low.starts_with("splocalcontent"))
+            && f.size > 0
+            && f.size < 4096;
+        if is_aux_media || is_helper_stub {
+            score -= 95;
+        }
+        if file_low.contains("iconsonly")
+            || meta_low.contains("icons-only")
+            || meta_low.contains("icons only")
+        {
+            score -= 45;
+        }
+        // Deprioritize known-broken modular ASI builds (e.g. #756954 SP_SideKeys.asi, which
+        // the author explicitly warned breaks game startup and recommends the original exe zip).
+        if file_low.contains("sidekeys-asi")
+            || file_low.contains("sidekeys_asi")
+            || file_low.contains("sp_sidekeys")
+        {
+            score -= 120;
+        }
+        if is_generic_pick {
+            // Prefer native PAK / Aurora / Everlight builds when no specific variant was requested
+            // (do NOT blindly boost experimental "-asi" packages over working standalone tools).
+            if f_toks.contains("aurora")
+                || f_toks.contains("everlight")
+                || f_toks.contains("pak")
+            {
+                score += 35;
+            }
+            // Prefer the most recently uploaded archive when no specific variant/size was requested
+            if has_distinct_ts && f.added_ts == max_ts {
+                score += 18;
+            }
+            if meta_low.contains("firstmod") || meta_low.contains("withsplocalcontent") {
+                score -= 15;
             }
         }
         // Slight tie-breaker toward first (primary) file
@@ -1232,6 +1286,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/1".into(),
                 desc: "Standard body".into(),
                 archived: false,
+                added_ts: 100,
             },
             GbFile {
                 file: "gothic_thicc.zip".into(),
@@ -1239,6 +1294,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/2".into(),
                 desc: "Thicc body".into(),
                 archived: false,
+                added_ts: 100,
             },
         ];
         let picked = pick_best_gb_file(&files, 12_299_852, "Cinderella Gothic", "Thicc Body").unwrap();
@@ -1254,6 +1310,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/1942941".into(),
                 desc: "no toggle".into(),
                 archived: false,
+                added_ts: 100,
             },
             GbFile {
                 file: "muninv8_full.7z".into(),
@@ -1261,6 +1318,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/1944904".into(),
                 desc: String::new(),
                 archived: false,
+                added_ts: 200,
             },
         ];
         assert_eq!(
@@ -1288,6 +1346,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/1944685".into(),
                 desc: "Unzip in SilverPalace\\Mods\\SpLocalContent\\Content\\Paks\\WindowsClient".into(),
                 archived: false,
+                added_ts: 100,
             },
             GbFile {
                 file: "morelikeaaa_firstmod_withsplocalcontent_v1_0.zip".into(),
@@ -1295,6 +1354,7 @@ mod tests {
                 url: "https://gamebanana.com/dl/1944686".into(),
                 desc: "Unzip in SilverPalace".into(),
                 archived: false,
+                added_ts: 100,
             },
         ];
         assert_eq!(
@@ -1302,6 +1362,122 @@ mod tests {
                 .unwrap()
                 .file,
             "morelikeaaa_v1_0.zip"
+        );
+    }
+
+    #[test]
+    fn prefers_safe_working_files_and_avoids_broken_asi_and_aux_media() {
+        // Mod 756954: Streamlined Sprinting and Dodging — prefer working original SideKeys.exe zip
+        // over broken SP_SideKeys.asi modular build (author explicitly warned ASI breaks game launch)
+        let sidekeys = vec![
+            GbFile {
+                file: "silverpalace-sidekeys.zip".into(),
+                size: 55_133,
+                url: "https://gamebanana.com/dl/1936245".into(),
+                desc: String::new(),
+                archived: false,
+                added_ts: 1_797_299_662,
+            },
+            GbFile {
+                file: "silverpalace-sidekeys-asi-v10.zip".into(),
+                size: 8_675,
+                url: "https://gamebanana.com/dl/1939955".into(),
+                desc: String::new(),
+                archived: false,
+                added_ts: 1_797_504_501,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(&sidekeys, 0, "Chạy nước rút và né tránh", "")
+                .unwrap()
+                .file,
+            "silverpalace-sidekeys.zip"
+        );
+
+        // Mod 759453: Avoid newer images_and_videos.zip media pack
+        let loading = vec![
+            GbFile {
+                file: "myloadingscreens_20261219.zip".into(),
+                size: 66_624_957,
+                url: "https://gamebanana.com/dl/1".into(),
+                desc: String::new(),
+                archived: false,
+                added_ts: 1_797_663_439,
+            },
+            GbFile {
+                file: "images_and_videos.zip".into(),
+                size: 68_830_200,
+                url: "https://gamebanana.com/dl/2".into(),
+                desc: "Images and videos in the mod".into(),
+                archived: false,
+                added_ts: 1_797_732_508,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(&loading, 0, "Cinderella Custom Loading Screens", "")
+                .unwrap()
+                .file,
+            "myloadingscreens_20261219.zip"
+        );
+
+        // Mod 756981: Prefer newest full DualSense safe edition over older v13 & iconsonly stub
+        let dualsense = vec![
+            GbFile {
+                file: "sp_dualsense_v13.zip".into(),
+                size: 233_246,
+                url: "https://gamebanana.com/dl/1".into(),
+                desc: String::new(),
+                archived: false,
+                added_ts: 1_797_578_999,
+            },
+            GbFile {
+                file: "sp_dualsense_v131_safe.zip".into(),
+                size: 237_047,
+                url: "https://gamebanana.com/dl/2".into(),
+                desc: "Fixed PS5 button icons not appearing in Safe Edition".into(),
+                archived: false,
+                added_ts: 1_797_788_163,
+            },
+            GbFile {
+                file: "sp_ps5_iconsonly_v131.zip".into(),
+                size: 4_186,
+                url: "https://gamebanana.com/dl/3".into(),
+                desc: "Icons-Only".into(),
+                archived: false,
+                added_ts: 1_797_788_163,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(&dualsense, 0, "Native PS5/4 Controller", "")
+                .unwrap()
+                .file,
+            "sp_dualsense_v131_safe.zip"
+        );
+
+        // Mod 758712: Avoid tiny splocalcontent.zip helper
+        let anticensor = vec![
+            GbFile {
+                file: "anticensor_11.zip".into(),
+                size: 1_801_947,
+                url: "https://gamebanana.com/dl/1".into(),
+                desc: "Main file".into(),
+                archived: false,
+                added_ts: 1_797_614_791,
+            },
+            GbFile {
+                file: "splocalcontent.zip".into(),
+                size: 307,
+                url: "https://gamebanana.com/dl/2".into(),
+                desc: "Only if you do not want to use a launcher".into(),
+                archived: false,
+                added_ts: 1_797_540_031,
+            },
+        ];
+        assert_eq!(
+            pick_best_gb_file(&anticensor, 0, "Anticensor", "")
+                .unwrap()
+                .file,
+            "anticensor_11.zip"
         );
     }
 }
