@@ -705,7 +705,7 @@ pub fn download_workshop_mod(
     let gb_id = extract_gamebanana_mod_id(gb_url)
         .ok_or_else(|| "No public GameBanana download link found for this mod.".to_string())?;
 
-    let agent = build_agent(120);
+    let agent = build_agent(600);
     let profile_url = format!("https://gamebanana.com/apiv11/Mod/{}/ProfilePage", gb_id);
     let mut resp = agent
         .get(&profile_url)
