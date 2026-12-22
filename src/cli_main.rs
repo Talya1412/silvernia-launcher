@@ -15,7 +15,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const CLI_VERSION: &str = "1.7.6.7";
+const CLI_VERSION: &str = "1.7.6.8";
 
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
@@ -988,6 +988,7 @@ fn agent_info() -> Value {
         },
         "commands": [
             "status --json",
+            "detect --json",
             "doctor --json",
             "repair [--fix <id>|--all] [--dry-run] --json",
             "config get|backup|restore --json",
@@ -1178,6 +1179,7 @@ fn usage() {
         "silvernia-cli v{} — Silvernia Launcher Agent CLI & MCP Server\n\n\
 USAGE:\n  \
   silvernia-cli status [--json]\n  \
+  silvernia-cli detect [--json]\n  \
   silvernia-cli doctor [--json]\n  \
   silvernia-cli repair [--fix <id> | --all] [--dry-run] [--json]\n  \
   silvernia-cli config <get|backup|restore> [--json]\n  \
@@ -1212,6 +1214,19 @@ fn main() {
             let v = build_status();
             print_val(&v, as_json);
             0
+        }
+        "detect" => {
+            let gd = detect::auto_detect_game_dir();
+            let lch = gd.as_ref().and_then(|d| detect::auto_detect_launcher_exe(d));
+            let v = json!({
+                "found": gd.is_some(),
+                "gameDir": gd.as_ref().map(|p| p.to_string_lossy().to_string()),
+                "gameExe": gd.as_ref().map(|p| p.join("SilverPalaceClient.exe").to_string_lossy().to_string()),
+                "launcherExe": lch.as_ref().map(|p| p.to_string_lossy().to_string()),
+                "valid": gd.as_ref().map(|p| detect::is_valid_game_dir(p)).unwrap_or(false)
+            });
+            print_val(&v, as_json);
+            if gd.is_some() { 0 } else { 2 }
         }
         "doctor" => {
             let v = run_doctor_or_repair(false, false, None);

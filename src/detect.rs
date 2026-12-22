@@ -45,16 +45,28 @@ pub fn is_valid_game_dir(dir: &Path) -> bool {
 }
 
 pub fn auto_detect_game_dir() -> Option<PathBuf> {
+    let mut cands: Vec<(i32, PathBuf)> = Vec::new();
+    let mut add = |pb: PathBuf, bonus: i32| {
+        if !is_valid_game_dir(&pb) {
+            return;
+        }
+        let low = pb.to_string_lossy().to_lowercase();
+        if cands.iter().any(|(_, existing)| existing.to_string_lossy().to_lowercase() == low) {
+            return;
+        }
+        let has_lch = if auto_detect_launcher_exe(&pb).is_some() { 20 } else { 0 };
+        let has_cli = if pb.join("SilverPalaceClient.exe").is_file() { 15 } else { 0 };
+        let has_rs = if pb.join("SilverPalace").join("Binaries").join("Win64").join("d3d12.dll").is_file() { 5 } else { 0 };
+        cands.push((bonus + has_lch + has_cli + has_rs, pb));
+    };
+
     // 1. Check SilverPalaceViTools config.json
     if let Some(local) = dirs::data_local_dir() {
         let p = local.join("SilverPalaceViTools").join("config.json");
         if let Ok(s) = std::fs::read_to_string(p) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
                 if let Some(d) = v.get("game_dir").and_then(|x| x.as_str()) {
-                    let pb = PathBuf::from(d);
-                    if is_valid_game_dir(&pb) {
-                        return Some(pb);
-                    }
+                    add(PathBuf::from(d), 75);
                 }
             }
         }
@@ -62,25 +74,20 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
 
     // 2. Check SilverPalaceToolbox silver/config.json (+ config.lastgood.json fallback)
     if let Some(roaming) = dirs::config_dir() {
-        for fname in ["config.json", "config.lastgood.json"] {
+        for (fname, bonus) in [("config.json", 90), ("config.lastgood.json", 85)] {
             let p = roaming.join("SilverPalaceToolbox").join("silver").join(fname);
             if let Ok(s) = std::fs::read_to_string(p) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
                     if let Some(exe) = v.get("gameExe").and_then(|x| x.as_str()) {
                         if !exe.trim().is_empty() {
                             if let Some(parent) = Path::new(exe).parent() {
-                                if is_valid_game_dir(parent) {
-                                    return Some(parent.to_path_buf());
-                                }
+                                add(parent.to_path_buf(), bonus);
                             }
                         }
                     }
                     for key in ["gameDir", "game_dir", "dir"] {
                         if let Some(d) = v.get(key).and_then(|x| x.as_str()) {
-                            let pb = PathBuf::from(d);
-                            if is_valid_game_dir(&pb) {
-                                return Some(pb);
-                            }
+                            add(PathBuf::from(d), bonus);
                         }
                     }
                 }
@@ -102,10 +109,7 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
                     if let Ok(raw) = std::fs::read_to_string(&p) {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                             if let Some(loc) = v.get("InstallLocation").and_then(|x| x.as_str()) {
-                                let pb = PathBuf::from(loc);
-                                if is_valid_game_dir(&pb) {
-                                    return Some(pb);
-                                }
+                                add(PathBuf::from(loc), 70);
                             }
                         }
                     }
@@ -114,14 +118,18 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
         }
     }
 
-    // 4. Scan Steam libraryfolders.vdf + common drives (Native, Steam, Epic)
-    for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
+    // 4. Scan ALL mounted drives A-Z (Steam libraryfolders.vdf + common paths + bounded shallow scan)
+    for drive in 'A'..='Z' {
+        let root = PathBuf::from(format!("{}:\\", drive));
+        if !root.exists() {
+            continue;
+        }
         for vdf_sub in [
             r"Program Files (x86)\Steam\steamapps\libraryfolders.vdf",
             r"SteamLibrary\steamapps\libraryfolders.vdf",
             r"Steam\steamapps\libraryfolders.vdf",
         ] {
-            let vdf = PathBuf::from(format!("{}:\\{}", drive, vdf_sub));
+            let vdf = root.join(vdf_sub);
             if let Ok(txt) = std::fs::read_to_string(&vdf) {
                 for line in txt.lines() {
                     let t = line.trim();
@@ -129,10 +137,7 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
                         let val = rest.trim().trim_matches('"').replace("\\\\", "\\");
                         if !val.is_empty() {
                             for name in ["Silver Palace", "SilverPalace"] {
-                                let cand = PathBuf::from(&val).join("steamapps").join("common").join(name);
-                                if is_valid_game_dir(&cand) {
-                                    return Some(cand);
-                                }
+                                add(PathBuf::from(&val).join("steamapps").join("common").join(name), 70);
                             }
                         }
                     }
@@ -142,6 +147,7 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
         for sub in [
             r"SilverPalaceLauncherGlobal\Silver Palace",
             r"Silver Palace",
+            r"SilverPalace",
             r"Games\Silver Palace",
             r"Games\SilverPalaceLauncherGlobal\Silver Palace",
             r"Program Files\Silver Palace",
@@ -152,14 +158,42 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
             r"Epic Games\Silver Palace",
             r"Program Files (x86)\Steam\steamapps\common\Silver Palace",
             r"SteamLibrary\steamapps\common\Silver Palace",
+            r"TapTap\PC Games\Silver Palace",
         ] {
-            let pb = PathBuf::from(format!("{}:\\{}", drive, sub));
-            if is_valid_game_dir(&pb) {
-                return Some(pb);
+            add(root.join(sub), 50);
+        }
+        // Depth-1 scan for Silver/Game/Steam/Epic/TapTap folders
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for ent in rd.flatten() {
+                let p1 = ent.path();
+                if !p1.is_dir() {
+                    continue;
+                }
+                let nm = ent.file_name().to_string_lossy().to_lowercase();
+                if matches!(nm.as_str(), "windows" | "$recycle.bin" | "system volume information" | "recovery" | "appdata") {
+                    continue;
+                }
+                if nm.contains("silver") || nm.contains("game") || nm.contains("steam") || nm.contains("epic") || nm.contains("taptap") {
+                    add(p1.clone(), 45);
+                    if let Ok(rd2) = std::fs::read_dir(&p1) {
+                        for ent2 in rd2.flatten() {
+                            let p2 = ent2.path();
+                            if p2.is_dir() {
+                                let nm2 = ent2.file_name().to_string_lossy().to_lowercase();
+                                if nm2.contains("silver") || nm2.contains("palace") {
+                                    add(p2.clone(), 45);
+                                    add(p2.join("Silver Palace"), 45);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    None
+
+    cands.sort_by(|a, b| b.0.cmp(&a.0));
+    cands.into_iter().next().map(|(_, p)| p)
 }
 
 pub fn auto_detect_launcher_exe(game_dir: &Path) -> Option<PathBuf> {

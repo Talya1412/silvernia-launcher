@@ -11,6 +11,15 @@ addon/include/
 *.bin
 *.orig
 *.log
+*.corrupt-*
+*.lastgood.json
+*.bak-*
+*.part
+*.tmp
+agent-bridge.json
+silvernia-agent.json
+silvernia-star.json
+silvernia-update.json
 __pycache__/
 node_modules/
 .DS_Store
