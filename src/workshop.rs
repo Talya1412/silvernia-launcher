@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const TRANSLATE_BASE: &str =
     "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6.1";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TranslateReqItem {
@@ -154,6 +154,13 @@ fn replace_case_insensitive_ascii(haystack: &str, needle: &str, repl: &str) -> S
 
 fn pre_normalize_en_for_vi(s: &str) -> String {
     let mut out = s.to_string();
+    // Collapse decorative underscores often used in GameBanana mod titles (e.g. Cinderella____Flora)
+    while out.contains("____") {
+        out = out.replace("____", " - ");
+    }
+    while out.contains("___") {
+        out = out.replace("___", " - ");
+    }
     for (from, to) in [
         ("Hot Spring", "onsen bath"),
         ("hot spring", "onsen bath"),
@@ -173,10 +180,56 @@ fn pre_normalize_en_for_vi(s: &str) -> String {
         ("Stockings", "thigh-high stockings"),
         ("Pantyhose", "tights"),
         ("Garter", "garter belt"),
+        ("stock-bust", "default bust size"),
+        ("Stock-bust", "default bust size"),
+        ("Stock-Bust", "default bust size"),
+        ("stock bust", "default bust size"),
+        ("thicc-body", "curvier body"),
+        ("Thicc-body", "curvier body"),
+        ("Bedroom Eyes", "alluring sleepy eyes"),
+        ("bedroom eyes", "alluring sleepy eyes"),
+        ("Keybind Unlocker", "hotkey unlocker"),
+        ("keybind unlocker", "hotkey unlocker"),
+        ("Treasure Highlight", "treasure radar"),
+        ("pure PAK", "standalone PAK file"),
+        ("body mesh", "character 3D mesh"),
+        ("triangles", "polygons"),
+        ("retexture", "recolor textures"),
+        ("Retexture", "Recolor textures"),
+        ("minimap", "mini-map"),
+        ("Minimap", "Mini-map"),
+        ("semi-nude", "partially unclothed"),
+        ("Semi-Nude", "partially unclothed"),
+        ("Semi Nude", "partially unclothed"),
     ] {
         out = out.replace(from, to);
     }
     out
+}
+
+fn map_category_vi(cat: &str) -> &'static str {
+    let c = cat.trim().to_ascii_lowercase();
+    if c.starts_with("skin") {
+        "Trang phục"
+    } else if c == "gameplay" {
+        "Lối chơi"
+    } else if c == "ui" || c == "gui" || c == "hud" {
+        "Giao diện"
+    } else if c.starts_with("tool") || c == "utilities" {
+        "Công cụ"
+    } else if c.starts_with("char") {
+        "Nhân vật"
+    } else if c.starts_with("tex") {
+        "Texture"
+    } else if c == "audio" || c == "sound" || c == "music" {
+        "Âm thanh"
+    } else if c == "patches" || c == "fixes" {
+        "Bản vá"
+    } else if c == "presets" || c == "reshade" || c == "shaders" {
+        "Cấu hình đồ họa"
+    } else {
+        "Khác"
+    }
 }
 
 fn protect_tokens(s: &str) -> (String, Vec<String>) {
@@ -187,14 +240,66 @@ fn protect_tokens(s: &str) -> (String, Vec<String>) {
         format!("SPTK{}X", id)
     };
 
+    // Preserve structured metadata (never translate Author usernames; map Category deterministically)
+    let mut pre = String::with_capacity(s.len());
+    let mut rem = s;
+    while !rem.is_empty() {
+        let mut matched_meta = false;
+        for (lbl, is_author) in [
+            ("Author: ", true),
+            ("Author:", true),
+            ("Tác giả: ", true),
+            ("Tác giả:", true),
+            ("Category: ", false),
+            ("Category:", false),
+        ] {
+            if rem.starts_with(lbl) {
+                let after = &rem[lbl.len()..];
+                let end = after.find(|c| c == '|' || c == '\n' || c == '\r').unwrap_or(after.len());
+                let raw_val = &after[..end];
+                let val = raw_val.trim();
+                let trailing = if raw_val.ends_with(' ') { " " } else { "" };
+                if is_author && !val.is_empty() {
+                    pre.push_str("Tác giả: ");
+                    pre.push_str(&push_tok(val));
+                    pre.push_str(trailing);
+                    rem = &after[end..];
+                    matched_meta = true;
+                    break;
+                } else if !is_author && !val.is_empty() {
+                    pre.push_str("Danh mục: ");
+                    pre.push_str(&push_tok(map_category_vi(val)));
+                    pre.push_str(trailing);
+                    rem = &after[end..];
+                    matched_meta = true;
+                    break;
+                }
+            }
+        }
+        if !matched_meta {
+            if rem.starts_with("Source: ") || rem.starts_with("Source:") {
+                let len = if rem.starts_with("Source: ") { 8 } else { 7 };
+                pre.push_str("Nguồn: ");
+                rem = &rem[len..];
+            } else {
+                let ch = rem.chars().next().unwrap();
+                pre.push(ch);
+                rem = &rem[ch.len_utf8()..];
+            }
+        }
+    }
+
     // Preserve URLs, filenames, inline code, hotkeys, and proper/framework names verbatim
-    let mut out = String::with_capacity(s.len());
-    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(pre.len());
+    let chars: Vec<char> = pre.chars().collect();
     let mut i = 0usize;
     let protected_phrases = [
         "Silver Palace Graphics Toolbox",
         "Silver Palace",
         "SpLocalContent",
+        "Emberlit Elegance",
+        "Lilia Mare",
+        "Midnight Thorns",
         "AutoReload",
         "FreeCamDither",
         "GameBanana",
@@ -211,9 +316,14 @@ fn protect_tokens(s: &str) -> (String, Vec<String>) {
         "Cinderella",
         "Bentham",
         "Cordelia",
+        "Morgane",
+        "Ashley",
         "Gratia",
         "Munin",
         "Firtho",
+        "Yidhari",
+        "Flora",
+        "Alf",
         "BC7",
     ];
     while i < chars.len() {
@@ -326,6 +436,30 @@ fn clean_vi_terms(s: &str) -> String {
         ("Nội dung địa phương Sp", "SpLocalContent"),
         ("Hào quang Mod", "Aurora Mod"),
         ("Mod Hào quang", "Aurora Mod"),
+        ("Danh mục: Da", "Danh mục: Trang phục"),
+        ("Thể loại: Trò chơi", "Danh mục: Lối chơi"),
+        ("Khác/Khác", "Khác"),
+        ("Mắt phòng ngủ", "Mắt quyến rũ"),
+        ("mắt phòng ngủ", "mắt quyến rũ"),
+        ("trình mở khóa liên kết phím", "Mở khóa gán phím"),
+        ("Trình mở khóa liên kết phím", "Mở khóa gán phím"),
+        ("Hệ thực vật", "Flora"),
+        ("hình tam giác", "đa giác"),
+        ("lưới cơ thể", "mô hình cơ thể"),
+        ("kết cấu và vật lý", "texture và vật lý"),
+        ("bản đồ nhỏ", "minimap"),
+        ("định dạng PAK thuần túy", "tệp PAK thuần"),
+        ("không có áo ngực", "không áo lót"),
+        ("Không có áo ngực", "Không áo lót"),
+        ("Giá đỡ khởi động", "Ủng"),
+        ("Đổi màu họa tiết", "Đổi màu texture"),
+        ("đổi màu họa tiết", "đổi màu texture"),
+        ("trên bộ điều khiển", "trên tay cầm"),
+        ("bộ điều khiển", "tay cầm"),
+        ("phím menu?", "menu phím ?"),
+        ("Muning", "Munin"),
+        ("- Bán thân", "- Ngực mặc định"),
+        ("bộ đồ thỏ", "trang phục thỏ"),
         ("bộ công cụ", "launcher"),
         ("Bộ công cụ", "Launcher"),
         ("tập tin", "tệp"),
@@ -345,7 +479,7 @@ fn clean_vi_terms(s: &str) -> String {
 }
 
 fn item_sig(it: &TranslateReqItem) -> String {
-    format!("v2|{}|{}|{}", it.updated_at, it.name, it.name_en)
+    format!("v3|{}|{}|{}", it.updated_at, it.name, it.name_en)
 }
 
 fn pick_src_title(it: &TranslateReqItem) -> String {
@@ -1720,6 +1854,21 @@ mod tests {
         );
         assert_eq!(clean_vi_terms("Munin – Hình cong"), "Munin – Đường cong");
         assert_eq!(clean_vi_terms("Munin – Thiệt hại chiến đấu"), "Munin – Chiến tổn");
+        let sample_meta = "Category: Skins | Author: DreamBreakup | Source: https://gamebanana.com/mods/756935";
+        let (pm, tm) = protect_tokens(sample_meta);
+        assert!(!pm.contains("DreamBreakup"), "Author username must be protected from MT");
+        assert!(pm.contains("Danh mục: "));
+        assert!(pm.contains("Nguồn: "));
+        assert_eq!(
+            restore_tokens(&pm, &tm),
+            "Danh mục: Trang phục | Tác giả: DreamBreakup | Nguồn: https://gamebanana.com/mods/756935"
+        );
+
+        assert_eq!(clean_vi_terms("Danh mục: Da | Khác/Khác"), "Danh mục: Trang phục | Khác");
+        assert_eq!(clean_vi_terms("Mắt phòng ngủ Munin"), "Mắt quyến rũ Munin");
+        assert_eq!(clean_vi_terms("trình mở khóa liên kết phím"), "Mở khóa gán phím");
+        assert_eq!(clean_vi_terms("Gratia - Chuyển đổi trang phục - Bán thân"), "Gratia - Chuyển đổi trang phục - Ngực mặc định");
+
         assert!(item_sig(&TranslateReqItem {
             id: 1,
             updated_at: "2026-12-22".into(),
@@ -1730,6 +1879,6 @@ mod tests {
             variant: String::new(),
             collection: String::new(),
         })
-        .starts_with("v2|"));
+        .starts_with("v3|"));
     }
 }

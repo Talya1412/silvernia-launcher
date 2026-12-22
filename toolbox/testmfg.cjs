@@ -61,12 +61,13 @@ for (const panelName of ['ModAuroraManagerPanel', 'ScreenshotManagerPanel', 'Adv
 assert(js.includes('jsxRuntimeExports.jsx(Image$1, { size: 22 })'), 'ScreenshotManagerPanel must use Image$1 Lucide icon, never global window.Image');
 // UX Polish checks: auto-translated ReleaseNotes (Tiếng Việt default), HotkeyAvoidGuide, End default hint, live conflict warning, Plugin FG: Tắt
 assert(preload.includes('translateText:') && cjs.includes('silver:translate-text'), 'Missing silver:translate-text IPC for auto-translated release notes');
-assert(js.includes('sp_rn_vi_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
+assert(js.includes('sp_rn_vi3_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
 assert(js.includes('function HotkeyAvoidGuide(') && js.includes('HotkeyAvoidGuide, {}'), 'KeysPage must render HotkeyAvoidGuide on both tabs');
 assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS5 NR hint must reflect End default and conflict advice');
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
-assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && js.includes('sp-vfx-toggle'), 'Missing interactive Obsidian-Gold VFX engine in renderer');
+assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle'), 'VFX engine must be active without topbar toggle button');
+assert(js.includes('?? "1.7.6.1"'), 'Renderer fallback version must use 1.7.6.1 sub-versioning');
 for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide']) {
   const fnIdx = js.indexOf(`function ${panelName}(`);
   assert(fnIdx > 0, `Missing UX polish function: ${panelName}`);

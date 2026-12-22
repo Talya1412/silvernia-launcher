@@ -189,9 +189,6 @@ EXTRA_CSS = (
     '@media(prefers-reduced-motion:reduce){.content-stage::before,.page,.notes,.pr-split,.sp-web-pane,.gpanel,.play-button,.play-button::after,.nav-item.active::before,.keycap.capturing,.sp-rn-badge,.sp-notes-swap,.fx-cover-modal,.wd-view,.wsx-toast-dock>*{animation:none!important}.gpanel,.pbtn,.play-button,.tog,.tog::after,.nav-item,.sw-card,.pr-row,.sp-hk-row{transition:none!important}}\n'
     # --- v2 Live VFX Engine Styles (cursor orb, spotlight glass, shimmering borders, stagger, title sheen, VFX pill) ---
     '#sp-cursor-orb{position:fixed;top:0;left:0;width:380px;height:380px;border-radius:50%;pointer-events:none;z-index:1;background:radial-gradient(circle,rgba(246,208,124,.15) 0%,rgba(222,168,82,.07) 36%,transparent 70%);filter:blur(10px);transition:opacity .4s ease;will-change:transform}\n'
-    '#sp-vfx-toggle{position:fixed;top:10px;right:238px;z-index:9999;height:24px;padding:0 10px;border-radius:999px;border:1px solid rgba(232,192,108,.48);background:linear-gradient(180deg,rgba(48,36,22,.88),rgba(24,18,12,.9));color:#ffe5a8;font:600 10.5px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.6px;cursor:pointer;box-shadow:0 0 14px rgba(226,184,98,.24);backdrop-filter:blur(8px);transition:all .2s cubic-bezier(.22,1,.36,1);-webkit-app-region:no-drag}\n'
-    '#sp-vfx-toggle:hover{transform:translateY(-1px) scale(1.04);border-color:rgba(255,224,148,.85);box-shadow:0 0 20px rgba(242,202,118,.42)}\n'
-    '#sp-vfx-toggle.is-off{color:rgba(218,206,186,.55);border-color:rgba(255,255,255,.16);background:rgba(20,16,13,.75);box-shadow:none}\n'
     # Stronger blurred silky page transitions & staggered rows inside panels
     '@keyframes sp-page-silk{0%{opacity:0;transform:translate3d(0,18px,0) scale(.986);filter:blur(4px)}100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}}\n'
     '@keyframes sp-row-in{0%{opacity:0;transform:translate3d(-8px,0,0)}100%{opacity:1;transform:translate3d(0,0,0)}}\n'
@@ -234,6 +231,10 @@ for n, v in walk(h):
         data = local.read_bytes()
     if n == 'out/preload/index.cjs' and P('localized-preload.cjs').exists():
         data = P('localized-preload.cjs').read_bytes()
+    if n == 'package.json':
+        pkg = json.loads(data.decode('utf-8'))
+        pkg['version'] = '1.7.6.1'
+        data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (
             data.replace(b'zh-CN', b'vi-VN')

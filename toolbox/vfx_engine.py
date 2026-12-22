@@ -38,27 +38,13 @@ try {
       orb.setAttribute("aria-hidden", "true");
       document.body.appendChild(orb);
 
-      // Sleek topbar toggle pill so users can toggle VFX anytime
-      const tog = document.createElement("button");
-      tog.id = "sp-vfx-toggle";
-      tog.type = "button";
-      tog.title = "Bật/tắt hiệu ứng hình ảnh & chuyển động (VFX)";
+      // Optional programmatic hook (no visible topbar toggle button)
       const syncBtn = () => {
         const on = enabled && !reduce();
-        tog.textContent = on ? "✦ VFX" : "✧ VFX";
-        tog.classList.toggle("is-off", !on);
         cv.style.opacity = on ? "1" : "0";
         orb.style.opacity = on ? "1" : "0";
         document.documentElement.classList.toggle("sp-vfx-off", !on);
       };
-      tog.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        enabled = !enabled;
-        try { localStorage.setItem("sp_vfx", enabled ? "on" : "off"); } catch {}
-        syncBtn();
-        if (enabled && !reduce()) spawnBurst(ev.clientX, ev.clientY, true);
-      });
-      document.body.appendChild(tog);
       syncBtn();
 
       let w = 0, h = 0, dpr = 1;
@@ -82,22 +68,20 @@ try {
       ];
       const mkMote = (randY) => {
         const col = PAL[(Math.random() * PAL.length) | 0];
-        const star = Math.random() < 0.28;
         return {
           x: Math.random() * Math.max(w, 1280),
           y: randY ? Math.random() * Math.max(h, 720) : Math.max(h, 720) + 18 + Math.random() * 60,
-          vx: (Math.random() - 0.5) * 0.22,
-          vy: -(0.24 + Math.random() * 0.55),
-          r: star ? (2.2 + Math.random() * 2.8) : (1.0 + Math.random() * 2.2),
-          a: 0.22 + Math.random() * 0.55,
+          vx: (Math.random() - 0.5) * 0.2,
+          vy: -(0.18 + Math.random() * 0.42),
+          r: 1.0 + Math.random() * 1.9,
+          a: 0.16 + Math.random() * 0.38,
           ph: Math.random() * Math.PI * 2,
-          sp: 0.012 + Math.random() * 0.025,
-          sway: 0.18 + Math.random() * 0.32,
-          star,
+          sp: 0.012 + Math.random() * 0.022,
+          sway: 0.14 + Math.random() * 0.26,
           col
         };
       };
-      const motes = Array.from({ length: 56 }, () => mkMote(true));
+      const motes = Array.from({ length: 38 }, () => mkMote(true));
       const sparks = [];
       const rings = [];
       let comet = null;
@@ -182,7 +166,6 @@ try {
       // Tactile sparkle burst on every button / tab / switch / keycap click
       window.addEventListener("pointerdown", (ev) => {
         if (!enabled || reduce()) return;
-        if (ev.target && ev.target.closest && ev.target.closest("#sp-vfx-toggle")) return;
         const cta = ev.target && ev.target.closest ? ev.target.closest(".play-button,.pbtn.gold") : null;
         const interactive = ev.target && ev.target.closest ? ev.target.closest("button,a,[role='tab'],[role='switch'],.pr-row,.sw-card") : null;
         if (cta || interactive) spawnBurst(ev.clientX, ev.clientY, !!cta);
@@ -204,7 +187,7 @@ try {
         mvx *= 0.92;
         mvy *= 0.92;
 
-        // Rising golden embers & twinkling diamond motes
+        // Soft ambient golden ember dust (no 4-point diamond stars)
         for (let i = 0; i < motes.length; i++) {
           const m = motes[i];
           m.ph += m.sp;
@@ -217,22 +200,18 @@ try {
           const tw = 0.62 + 0.38 * Math.sin(m.ph * 1.9);
           const alpha = m.a * tw;
           const [r0, g0, b0] = m.col;
-          const grad = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r * 4.4);
-          grad.addColorStop(0, `rgba(${r0},${g0},${b0},${alpha * 0.72})`);
-          grad.addColorStop(0.35, `rgba(${r0},${g0},${b0},${alpha * 0.24})`);
+          const grad = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r * 3.8);
+          grad.addColorStop(0, `rgba(${r0},${g0},${b0},${alpha * 0.65})`);
+          grad.addColorStop(0.35, `rgba(${r0},${g0},${b0},${alpha * 0.2})`);
           grad.addColorStop(1, `rgba(${r0},${g0},${b0},0)`);
           ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(m.x, m.y, m.r * 4.4, 0, Math.PI * 2);
+          ctx.arc(m.x, m.y, m.r * 3.8, 0, Math.PI * 2);
           ctx.fill();
-          if (m.star) {
-            drawDiamond(m.x, m.y, m.r, m.ph * 0.25, m.col, Math.min(1, alpha * 1.25));
-          } else {
-            ctx.fillStyle = `rgba(255,246,220,${Math.min(1, alpha * 1.2)})`;
-            ctx.beginPath();
-            ctx.arc(m.x, m.y, m.r * 0.62, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          ctx.fillStyle = `rgba(255,246,220,${Math.min(1, alpha * 1.1)})`;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, m.r * 0.56, 0, Math.PI * 2);
+          ctx.fill();
         }
 
         // Periodic pale-gold shooting star comet
@@ -264,7 +243,10 @@ try {
             ctx.moveTo(comet.x, comet.y);
             ctx.lineTo(tx, ty);
             ctx.stroke();
-            drawDiamond(comet.x, comet.y, 3.2, Math.PI * 0.25, [255, 246, 214], comet.life * 0.95);
+            ctx.fillStyle = `rgba(255,246,214,${comet.life * 0.92})`;
+            ctx.beginPath();
+            ctx.arc(comet.x, comet.y, 2.4, 0, Math.PI * 2);
+            ctx.fill();
           }
         }
 
@@ -312,6 +294,8 @@ try {
 
 
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
-    if 'SP_VFX_ENGINE_V1' in js:
-        return js
+    marker = '/* SP_VFX_ENGINE_V1 */'
+    idx = js.find(marker)
+    if idx >= 0:
+        return js[:idx].rstrip() + nl + VFX_JS.replace("\n", nl)
     return js + nl + VFX_JS.replace("\n", nl)

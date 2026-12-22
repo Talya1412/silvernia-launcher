@@ -22,15 +22,23 @@ def apply_preload(pre: str) -> str:
 
 MAIN_BLOCK = r'''
 const _uxTrCache=new Map();
-const _uxProtect=s=>{const toks=[];const rep=(re,src)=>src.replace(re,m2=>{toks.push(m2);return`__SPTK${toks.length-1}__`});let out=String(s||"");out=rep(/https?:\/\/\S+/g,out);out=rep(/\b(?:Ctrl|Shift|Alt)\+(?:Ctrl|Shift|Alt\+)*[A-Za-z0-9\[\]\\]+/g,out);out=rep(/\b(?:F(?:1[0-2]|[1-9])|Home|End|Insert|Backspace|Delete|Escape|Anti-Dither|FreeCam|Hot\s?Reload|AutoReload|ReShade|DLSS5|DLSS|MFG|PAK|Mod|Overlay|MuninMenu|BenthamMenu|Bilibili|LuaAppOld)\b/g,out);return{out,toks}};
+const _uxProtect=s=>{const toks=[];const rep=(re,src)=>src.replace(re,m2=>{toks.push(m2);return`__SPTK${toks.length-1}__`});let out=String(s||"");out=out.replace(/\b(Author|Tác giả)\s*[:：]\s*([^|\r\n]{1,64})/gi,(_m,lbl,name)=>{toks.push(name.trim());return`Tác giả: __SPTK${toks.length-1}__`});out=out.replace(/\bCategory\s*[:：]\s*(Skins?|Gameplay|Misc\/Other|Other\/Misc|Misc|Other|UI|GUI|HUD|Tools?|Utilities|Characters?|Textures?|Presets?|ReShade|Shaders?|Audio|Sound|Patches|Fixes)\b/gi,(_m,cat)=>{const c=cat.toLowerCase();const vi=c.startsWith("skin")?"Trang phục":c==="gameplay"?"Lối chơi":c==="ui"||c==="gui"||c==="hud"?"Giao diện":c.startsWith("tool")||c==="utilities"?"Công cụ":c.startsWith("char")?"Nhân vật":c.startsWith("tex")?"Texture":c==="audio"||c==="sound"?"Âm thanh":c==="patches"||c==="fixes"?"Bản vá":c==="presets"||c==="reshade"||c==="shaders"?"Cấu hình đồ họa":"Khác";return`Danh mục: ${vi}`});out=out.replace(/\bSource\s*[:：]/gi,"Nguồn:");out=rep(/https?:\/\/\S+/g,out);out=rep(/\b(?:Ctrl|Shift|Alt)\+(?:Ctrl|Shift|Alt\+)*[A-Za-z0-9\[\]\\]+/g,out);out=rep(/\b(?:F(?:1[0-2]|[1-9])|Home|End|Insert|Backspace|Delete|Escape|Anti-Dither|FreeCam|Hot\s?Reload|AutoReload|ReShade|DLSS5|DLSS|MFG|PAK|Mod|Overlay|MuninMenu|BenthamMenu|Bilibili|LuaAppOld|SpLocalContent|GameBanana|Nexus Mods)\b/g,out);return{out,toks}};
+const _uxPreNorm=s=>String(s||"").replace(/____+/g," - ").replace(/\bstock[- ]bust\b/gi,"default bust size").replace(/\bthicc[- ]body\b/gi,"curvier body").replace(/\bBedroom Eyes\b/gi,"alluring sleepy eyes").replace(/\bKeybind Unlocker\b/gi,"hotkey unlocker").replace(/\bTreasure Highlight\b/gi,"treasure radar").replace(/\bpure PAK\b/gi,"standalone PAK file").replace(/\bbody mesh\b/gi,"character 3D mesh").replace(/\btriangles\b/gi,"polygons").replace(/\bretexture\b/gi,"recolor textures").replace(/\bminimap\b/gi,"mini-map").replace(/\bHot Spring\b/gi,"onsen bath").replace(/\bBattle Damage\b/gi,"battle-worn outfit").replace(/\bBraless\b/gi,"no bra").replace(/\bSkirtless\b/gi,"no skirt");
 const _uxRestore=(s,toks)=>String(s||"").replace(/__\s*SPTK\s*(\d+)\s*__/gi,(_m,i)=>toks[Number(i)]??_m);
-const _uxPostVi=s=>String(s||"").replace(/\btập tin\b/gi,"tệp").replace(/\bbộ công cụ\b/gi,"launcher").replace(/\btrò chơi\b/gi,"game").replace(/\bTrang phục\s+Mods?\b/gi,"mod ngoại trang").replace(/\bMods\s+chức năng\b/gi,"Mod chức năng").replace(/\bchìa khóa\b/gi,"phím tắt").replace(/\s+([,.;:!?])/g,"$1").replace(/[ \t]{2,}/g," ").trim();
-const _uxTranslateOne=async(txt,sl)=>{const src=String(txt||"").trim();if(!src)return"";const ck=`${sl}|${src}`;if(_uxTrCache.has(ck))return _uxTrCache.get(ck);const{out,toks}=_uxProtect(src);const url=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl==="zh"?"zh-CN":"en"}&tl=vi&dt=t&q=${encodeURIComponent(out)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),6500);try{const res=await fetch(url,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}});if(!res.ok)return src;const j=await res.json();const joined=Array.isArray(j?.[0])?j[0].map(p=>Array.isArray(p)?String(p[0]||""):"").join(""):"";const cleaned=_uxPostVi(_uxRestore(joined||out,toks));if(cleaned)_uxTrCache.set(ck,cleaned);return cleaned||src}catch{return src}finally{clearTimeout(tm)}};
+const _uxPostVi=s=>String(s||"").replace(/Danh mục:\s*Da\b/gi,"Danh mục: Trang phục").replace(/Thể loại:\s*Trò chơi\b/gi,"Danh mục: Lối chơi").replace(/Khác\/Khác/gi,"Khác").replace(/\bMắt phòng ngủ\b/gi,"Mắt quyến rũ").replace(/\btrình mở khóa liên kết phím\b/gi,"Mở khóa gán phím").replace(/\bhình tam giác\b/gi,"đa giác").replace(/\blưới cơ thể\b/gi,"mô hình cơ thể").replace(/\bbản đồ nhỏ\b/gi,"minimap").replace(/\bđịnh dạng PAK thuần túy\b/gi,"tệp PAK thuần").replace(/\bkhông có áo ngực\b/gi,"không áo lót").replace(/\bCởi váy\b/gi,"Bỏ váy").replace(/\bMuning\b/g,"Munin").replace(/\bMáy Nước Nóng\b/gi,"Suối nước nóng").replace(/\btập tin\b/gi,"tệp").replace(/\bbộ công cụ\b/gi,"launcher").replace(/\btrò chơi\b/gi,"game").replace(/\bchìa khóa\b/gi,"phím tắt").replace(/\s+([,.;:!?])/g,"$1").replace(/[ \t]{2,}/g," ").trim();
+const _uxTranslateOne=async(txt,sl)=>{const src=String(txt||"").trim();if(!src)return"";const ck=`v3|${sl}|${src}`;if(_uxTrCache.has(ck))return _uxTrCache.get(ck);const pre=sl==="en"?_uxPreNorm(src):src;const{out,toks}=_uxProtect(pre);const url=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl==="zh"?"zh-CN":"en"}&tl=vi&dt=t&q=${encodeURIComponent(out)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),6500);try{const res=await fetch(url,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}});if(!res.ok)return src;const j=await res.json();const joined=Array.isArray(j?.[0])?j[0].map(p=>Array.isArray(p)?String(p[0]||""):"").join(""):"";const cleaned=_uxPostVi(_uxRestore(joined||out,toks));if(cleaned)_uxTrCache.set(ck,cleaned);return cleaned||src}catch{return src}finally{clearTimeout(tm)}};
 n("silver:translate-text",async o=>{const req=g.z.object({text:g.z.string().max(12000),sourceLang:g.z.enum(["en","zh"]).optional()}).parse(o);const sl=req.sourceLang||"en";const lines=req.text.split(/\r?\n/);const out=[];for(let i=0;i<lines.length;){let chunk="",j=i;while(j<lines.length&&chunk.length+lines[j].length+1<=1400){chunk+=(chunk?"\n":"")+lines[j];j++}if(!chunk.trim()){out.push(chunk)}else{const tr=await _uxTranslateOne(chunk,sl);out.push(tr)}i=j}return{ok:!0,text:out.join("\n")}});
 '''
 
 
 def apply_main(cjs: str) -> str:
+    old_idx = cjs.find('const _uxTrCache=new Map();')
+    if old_idx >= 0 and 'silver:translate-text' in cjs:
+        end_idx = cjs.find('return{ok:!0,text:out.join("\\n")}});', old_idx)
+        if end_idx > old_idx:
+            payload = ''.join(line.strip() for line in MAIN_BLOCK.splitlines() if line.strip())
+            return cjs[:old_idx] + payload + cjs[end_idx + len('return{ok:!0,text:out.join("\\n")}});'):]
+        return cjs
     if 'silver:translate-text' in cjs:
         return cjs
     anchor = 'n("silver:launch-args-set",'
@@ -81,7 +89,7 @@ RELEASE_NOTES_NEW = r'''function ReleaseNotes({ notes }) {
       });
       return;
     }
-    const cacheKey = "sp_rn_vi_" + sig.length + "_" + Array.from(sig.slice(0, 120)).reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 0).toString(16);
+    const cacheKey = "sp_rn_vi3_" + sig.length + "_" + Array.from(sig.slice(0, 120)).reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 0).toString(16);
     try {
       const hit = JSON.parse(localStorage.getItem(cacheKey) || "null");
       if (hit && hit.body) { setAutoVi({ key: sig, busy: false, title: hit.title || enLoc.title, body: hit.body }); return; }
@@ -152,7 +160,7 @@ function HotkeyAvoidGuide() {
 
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
     # 1. Replace ReleaseNotes with Tiếng Việt default + auto-translate
-    if 'sp_rn_vi_' not in js:
+    if 'sp_rn_vi3_' not in js:
         start = js.find('function ReleaseNotes({ notes }) {')
         end_marker = '\n_enum(["zh", "en"]);'
         end = js.find(end_marker, start)
