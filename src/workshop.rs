@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const TRANSLATE_BASE: &str =
     "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.5";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TranslateReqItem {

@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#cài-đặt-nhanh)
 [![License](https://img.shields.io/badge/License-MIT-4AAD78?style=for-the-badge)](LICENSE)
 
-*File đơn di động `SilverniaLauncher-1.7.5.exe` — không cần giải nén thủ công, không cần cài Python/PowerShell.*
+*File đơn di động `SilverniaLauncher-1.7.6.exe` — không cần giải nén thủ công, không cần cài Python/PowerShell.*
 
 </div>
 
@@ -31,7 +31,7 @@
 ## Cài đặt nhanh
 
 1. Đóng game **Silver Palace** hoàn toàn.
-2. Tải **`SilverniaLauncher-1.7.5.exe`** từ [**GitHub Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest) và chạy trực tiếp ở bất kỳ đâu:
+2. Tải **`SilverniaLauncher-1.7.6.exe`** từ [**GitHub Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest) và chạy trực tiếp ở bất kỳ đâu:
    - Lần đầu tự giải nén bằng zstd đa luồng vào `%LOCALAPPDATA%\SilverniaLauncher-Cache\` (~1.5 giây).
    - Các lần sau khởi chạy trực tiếp từ cache trong **< 3 ms**.
    - Dữ liệu cấu hình, gói GPU, danh sách mod và phiên đăng nhập web được giữ an toàn trong `%APPDATA%\SilverPalaceToolbox\`.
@@ -47,7 +47,9 @@
 | `Alt + Home` | Mở / đóng bảng **MFG 6× Unlock** (giao diện gốc, chỉnh trực tiếp) |
 | `F6` | Bật / tắt nhanh DLSS 5 Neural Rendering |
 | `Ctrl + [` / `Ctrl + ]` | Chuyển nhanh bộ lọc màu ReShade |
-| `F9` / `F10` / `F11` | FreeCam / Chống mờ (Anti-Dither) / Khóa góc nhìn |
+| `F9` / `F8` / `F11` | FreeCam / Chống mờ của FreeCam (Anti-Dither) / Khóa góc nhìn |
+| `Alt + W` | Mở / đóng bảng phủ Mod nhanh (Mod Overlay) |
+| `F7` / `F10` | Hot reload Mod: hoàn nguyên–áp lại / ép reload |
 | `Ctrl + Shift + F10` | Quét & nạp nóng các mod `.pak` mới qua `sp_pak_mount.asi` v1.3 |
 
 ---
@@ -100,8 +102,8 @@ python toolbox\pack.py
 # 5. Đóng gói thành 1 file .exe di động duy nhất
 target\release\sp-helper.exe pack-sfx `
   --stub target\release\sp-sfx-stub.exe `
-  --dir path\to\SilverPalace-VI-1.7.5 `
-  --out SilverniaLauncher-1.7.5.exe `
+  --dir path\to\SilverPalace-VI-1.7.6 `
+  --out SilverniaLauncher-1.7.6.exe `
   --level 19
 ```
 

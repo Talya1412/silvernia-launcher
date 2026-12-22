@@ -471,7 +471,7 @@ pub fn fetch_remote_manifest() -> Result<ViRemoteManifest, String> {
     let agent = ureq::Agent::new_with_defaults();
     let mut resp = agent
         .get(VI_TOOLS_MANIFEST_URL)
-        .header("User-Agent", "SilverniaLauncher/1.7.5")
+        .header("User-Agent", "SilverniaLauncher/1.7.6")
         .call()
         .map_err(|e| format!("Failed to reach silverpalacetools.com: {}", e))?;
     resp.body_mut()
@@ -545,7 +545,7 @@ pub fn download_and_run_vitools_setup() -> Result<String, String> {
         let agent = ureq::Agent::new_with_defaults();
         let resp = agent
             .get(&manifest.installer.url)
-            .header("User-Agent", "SilverniaLauncher/1.7.5")
+            .header("User-Agent", "SilverniaLauncher/1.7.6")
             .call()
             .map_err(|e| format!("Download failed: {}", e))?;
         let mut reader = resp.into_body().into_reader();

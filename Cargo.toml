@@ -1,6 +1,6 @@
 [package]
 name = "silvernia-launcher"
-version = "1.7.5"
+version = "1.7.6"
 edition = "2021"
 description = "Silvernia Launcher — Native Rust helper and single-EXE SFX launcher for Silver Palace (Vietnamese Edition: MFG 6x, DLSS 5 NR VRAM Bypass, FastLaunch, Multi-Source Workshop, sp_pak_mount.asi)"
 license = "MIT"

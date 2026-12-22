@@ -1,6 +1,6 @@
 # Silvernia Launcher — Electron Patch & Packaging Pipeline
 
-Thư mục này chứa 3 công cụ cốt lõi để vá, kiểm thử và đóng gói lớp giao diện Electron (`resources/app.asar`) của **Silvernia Launcher v1.7.5**:
+Thư mục này chứa 3 công cụ cốt lõi để vá, kiểm thử và đóng gói lớp giao diện Electron (`resources/app.asar`) của **Silvernia Launcher v1.7.6**:
 
 | Tệp | Chức năng |
 | --- | --- |
@@ -8,7 +8,7 @@ Thư mục này chứa 3 công cụ cốt lõi để vá, kiểm thử và đón
 | `testmfg.cjs` | Bộ kiểm thử Node.js (Acorn AST check cho cả 3 bundle, round-trip `ReShade.ini`, test end-to-end MFG 6× / UE5 FastBoot / Overlay gốc / xung đột `.utoc` / Extra Mods / `sp_pak_mount.asi` / webview allowlist). |
 | `pack.py` | Đóng gói lại `resources/app.asar` độc lập (kèm CSS giao diện & CSP sạch) và xác minh SHA-256 toàn bộ mục bên trong. |
 
-## Quy trình chạy (trong thư mục work `v175`)
+## Quy trình chạy (trong thư mục work `v176`)
 
 ```powershell
 python mfg6x.py

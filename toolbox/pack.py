@@ -16,7 +16,7 @@ def walk(d, p=''):
             yield n, v
 
 
-dest = P('../../outputs/SilverPalace-VI-1.7.5')
+dest = P('../../outputs/SilverPalace-VI-1.7.6')
 sha = lambda x: hashlib.sha256(x).hexdigest()
 
 EXTRA_CSS = (
@@ -46,6 +46,8 @@ EXTRA_CSS = (
     '.sp-web-progress{position:absolute;top:0;left:0;right:0;height:2px;z-index:10;background:linear-gradient(90deg,transparent,#d8b36a,transparent);animation:sp-web-load 1.1s linear infinite}'
     '@keyframes sp-web-load{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}'
     '.sp-spin{animation:sp-rot .8s linear infinite}@keyframes sp-rot{to{transform:rotate(360deg)}}\n'
+    '.sidebar.nav:not(.is-collapsed) .nav-item{padding-right:8px;gap:9px}'
+    '.sidebar.nav .nav-item .nav-label{letter-spacing:-0.015em}\n'
 ).encode('utf-8')
 
 body = bytearray()
@@ -55,7 +57,7 @@ for n, v in walk(h):
     i = off + int(v['offset'])
     data = b[i:i + v['size']]
     local = P('localized-' + P(n).name)
-    if n in ('out/main/index.cjs', 'out/renderer/assets/index-dbcWqAnE.js'):
+    if n in ('out/main/index.cjs', 'out/renderer/assets/index-BKBZt0e8.js'):
         data = local.read_bytes()
     if n == 'out/preload/index.cjs' and P('localized-preload.cjs').exists():
         data = P('localized-preload.cjs').read_bytes()
