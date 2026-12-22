@@ -22,8 +22,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    SetPriorityClass, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
+    HIGH_PRIORITY_CLASS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
 use windows::Win32::UI::HiDpi::{
@@ -513,13 +514,73 @@ fn find_main_hwnd(pid: u32) -> Option<HWND> {
     find_main_hwnd_opt(pid, false)
 }
 
-fn find_launcher_pid_and_hwnd(include_minimized: bool) -> Option<(u32, HWND)> {
+fn normalize_exe_path(path: &str) -> String {
+    let s = path.trim().replace('/', "\\");
+    let stripped = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+    stripped.to_lowercase()
+}
+
+fn process_image_path(pid: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn launcher_image_matches(actual: Option<&str>, expected_exe: &Path, candidate_name: &str) -> bool {
+    let is_generic = candidate_name.eq_ignore_ascii_case("launcher.exe");
+    let exp_norm = normalize_exe_path(&expected_exe.to_string_lossy());
+    let Some(act) = actual else {
+        return !is_generic;
+    };
+    let act_norm = normalize_exe_path(act);
+    if !exp_norm.is_empty() && act_norm == exp_norm {
+        return true;
+    }
+    if is_generic {
+        return false;
+    }
+    if exp_norm.is_empty() {
+        return true;
+    }
+    if let Some(parent) = expected_exe.parent() {
+        let parent_norm = normalize_exe_path(&parent.to_string_lossy());
+        if !parent_norm.is_empty() {
+            let prefix = if parent_norm.ends_with('\\') {
+                parent_norm
+            } else {
+                format!("{}\\", parent_norm)
+            };
+            return act_norm.starts_with(&prefix);
+        }
+    }
+    false
+}
+
+fn find_launcher_pid_and_hwnd(include_minimized: bool, expected_exe: &Path) -> Option<(u32, HWND)> {
     for name in [
         "silverpalacelauncherglobal.exe",
         "silverpalacelauncher.exe",
         "launcher.exe",
     ] {
         for pid in find_all_pids_by_names(&[name]) {
+            let img = process_image_path(pid);
+            if !launcher_image_matches(img.as_deref(), expected_exe, name) {
+                continue;
+            }
             if let Some(hwnd) = find_main_hwnd_opt(pid, include_minimized) {
                 return Some((pid, hwnd));
             }
@@ -1014,7 +1075,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     apply_boot_tuning(game_dir, &mut log);
 
     // Start or locate official Launcher (including minimized windows!)
-    let mut launcher = find_launcher_pid_and_hwnd(true);
+    let mut launcher = find_launcher_pid_and_hwnd(true, launcher_exe);
     let spawned_launcher = launcher.is_none();
     let extra_args = sanitize_launch_args(&load_prefs().launch_args);
     if !extra_args.is_empty() {
@@ -1045,7 +1106,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
 
     if launcher.is_none() {
         for _ in 0..900 {
-            launcher = find_launcher_pid_and_hwnd(true);
+            launcher = find_launcher_pid_and_hwnd(true, launcher_exe);
             if launcher.is_some() {
                 break;
             }
@@ -1058,7 +1119,11 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         return Err("Official launcher window not found.".into());
     };
     let _ = boost_priority(lpid, false);
-    log(&format!("Launcher window ready (PID {}, priority boosted)", lpid));
+    let limg = process_image_path(lpid).unwrap_or_else(|| "unknown".into());
+    log(&format!(
+        "Launcher window ready (PID {}, exe={}, priority boosted)",
+        lpid, limg
+    ));
 
     // Launch with cached instant click -> UIA fallback + Detours startup-deadlock auto-recovery
     let mut game_pid_hwnd: Option<(u32, HWND)> = None;
@@ -1385,5 +1450,46 @@ mod tests {
         // Loading black screen & warm 3D world must exit both enter and stay
         assert!(!title_matches_stay(10.0, 10.0, 12.0, 12.0));
         assert!(!title_matches_stay(120.0, 115.0, 95.0, 90.0));
+    }
+
+    #[test]
+    fn launcher_match_ignores_unrelated_launcher_exe() {
+        let expected = Path::new(r"D:\SilverPalaceLauncherGlobal\Launcher.exe");
+        // Foreign Launcher.exe (e.g. from another app) or unreadable path must be rejected
+        assert!(!launcher_image_matches(
+            Some(r"C:\Users\hoang\AppData\Local\rustyfiles\Launcher.exe"),
+            expected,
+            "launcher.exe"
+        ));
+        assert!(!launcher_image_matches(None, expected, "launcher.exe"));
+        assert!(!launcher_image_matches(
+            Some(r"D:\SilverPalaceLauncherGlobal\Launcher.exe"),
+            Path::new(""),
+            "launcher.exe"
+        ));
+        // Exact path match (case-insensitive, slash-normalized, extended-length prefix) passes
+        assert!(launcher_image_matches(
+            Some(r"\\?\d:/silverpalacelauncherglobal/Launcher.exe"),
+            expected,
+            "launcher.exe"
+        ));
+        // Versioned SilverPalaceLauncherGlobal.exe under the same root passes
+        assert!(launcher_image_matches(
+            Some(r"D:\SilverPalaceLauncherGlobal\1.2.8.2345\SilverPalaceLauncherGlobal.exe"),
+            expected,
+            "silverpalacelauncherglobal.exe"
+        ));
+        // Unrelated directory even with specific name is rejected when expected_exe is known
+        assert!(!launcher_image_matches(
+            Some(r"C:\Other\SilverPalaceLauncherGlobal.exe"),
+            expected,
+            "silverpalacelauncherglobal.exe"
+        ));
+        // Prefix boundary: sibling directory must not match
+        assert!(!launcher_image_matches(
+            Some(r"D:\SilverPalaceLauncherGlobal2\SilverPalaceLauncherGlobal.exe"),
+            expected,
+            "silverpalacelauncherglobal.exe"
+        ));
     }
 }
