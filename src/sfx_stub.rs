@@ -257,7 +257,7 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
         );
 
         let static_cls = to_wide("STATIC");
-        let lbl_txt = to_wide("Đang chuẩn bị Silvernia Launcher v1.7.6 (lần chạy đầu)...");
+        let lbl_txt = to_wide("Preparing Silvernia Launcher v1.7.6 (first launch)...");
         let hlbl = CreateWindowExW(
             Default::default(),
             PCWSTR(static_cls.as_ptr()),
@@ -346,7 +346,7 @@ fn main() {
 
     if !ready_flag.is_file() || !target_exe.is_file() {
         if let Err(e) = extract_with_ui(&exe_path, &trailer, &cache_dir) {
-            show_error(&format!("Không thể giải nén Silvernia Launcher: {}", e));
+            show_error(&format!("Failed to extract Silvernia Launcher: {}", e));
             std::process::exit(1);
         }
     }
@@ -357,7 +357,7 @@ fn main() {
         .current_dir(&cache_dir)
         .spawn()
     {
-        show_error(&format!("Không thể khởi chạy SilverniaLauncher.exe: {}", e));
+        show_error(&format!("Failed to start SilverniaLauncher.exe: {}", e));
         std::process::exit(1);
     }
 }

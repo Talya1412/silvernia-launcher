@@ -68,7 +68,7 @@ assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
 assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle') && !js.includes('sp-cursor-orb'), 'VFX engine must have no topbar toggle button and no cursor glow orb');
-assert(js.includes('?? "1.7.6.8"'), 'Renderer fallback version must use 1.7.6.8 sub-versioning');
+assert(js.includes('?? "1.7.6.9"'), 'Renderer fallback version must use 1.7.6.9 sub-versioning');
 assert(preload.includes('geminiKeyGet:') && preload.includes('geminiKeySet:') && cjs.includes('silver:gemini-key-get') && cjs.includes('silver:gemini-key-set'), 'Missing optional Gemini translation key IPCs');
 assert(js.includes('typeof installWorkshopMod === "function"'), 'silvernia:// one-click handler must trigger direct install when mod is in catalog');
 assert(preload.includes('fpsOsdGet:') && preload.includes('fpsOsdSet:') && cjs.includes('silver:fps-osd-get') && cjs.includes('silver:fps-osd-set'), 'Missing ReShade 6.8 FPS OSD IPCs');

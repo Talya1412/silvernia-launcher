@@ -24,8 +24,10 @@ EXTRA_CSS = (
     'html[lang="zh-CN"] body{font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",sans-serif}'
     'html[lang="vi-VN"] :is(button,input,select,textarea),html[lang="en-US"] :is(button,input,select,textarea),html[lang="zh-CN"] :is(button,input,select,textarea){font-family:inherit}'
     'html[lang="vi-VN"] .h-sw-name,html[lang="en-US"] .h-sw-name{letter-spacing:0;font-size:12px}\n'
-    '.sp-lang-dd{position:relative;z-index:40;display:inline-flex;align-items:center;margin-right:6px;-webkit-app-region:no-drag}\n'
-    '.sp-star-btn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:6px;padding:0;border-radius:999px;border:1px solid rgba(255,240,210,.22);background:linear-gradient(160deg,rgba(255,244,220,.12),rgba(20,14,11,.36));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:rgba(246,232,196,.82);cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,250,234,.28);transition:transform .18s cubic-bezier(.22,1,.36,1),color .18s ease,border-color .18s ease,box-shadow .2s ease;-webkit-app-region:no-drag}\n'
+    '.sp-lang-dd{position:relative;z-index:40;display:inline-flex;align-items:center;align-self:center;margin-right:6px;-webkit-app-region:no-drag}\n'
+    '.titlebar-actions{align-items:center!important}\n'
+    '.sp-star-btn{display:inline-flex;align-items:center;justify-content:center;align-self:center;flex:none;box-sizing:border-box;width:28px;height:28px;margin:0 6px 0 0;padding:0;line-height:0;border-radius:999px;border:1px solid rgba(255,240,210,.22);background:linear-gradient(160deg,rgba(255,244,220,.12),rgba(20,14,11,.36));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:rgba(246,232,196,.82);cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,250,234,.28);transition:transform .18s cubic-bezier(.22,1,.36,1),color .18s ease,border-color .18s ease,box-shadow .2s ease;-webkit-app-region:no-drag}\n'
+    '.sp-star-btn svg{display:block;flex:none}\n'
     '.sp-star-btn:hover{color:#ffe28a;border-color:rgba(248,214,136,.62);box-shadow:inset 0 1px 0 rgba(255,252,240,.46),0 0 14px rgba(248,208,108,.32);transform:scale(1.08)}\n'
     '.sp-star-btn.is-starred{color:#ffd86b;border-color:rgba(255,216,107,.68);background:linear-gradient(145deg,rgba(255,216,107,.28),rgba(204,148,48,.16));box-shadow:inset 0 1px 0 rgba(255,250,224,.56),0 0 16px rgba(255,212,96,.36)}\n'
     '@keyframes sp-star-pop{0%{transform:scale(1)}40%{transform:scale(1.38) rotate(-14deg)}72%{transform:scale(.94) rotate(6deg)}100%{transform:scale(1) rotate(0)}}\n'
@@ -38,7 +40,7 @@ EXTRA_CSS = (
     '.sp-star-actions{display:flex;justify-content:center}\n'
     '.sp-star-ok{height:34px;padding:0 24px;border-radius:999px;border:1px solid rgba(255,232,176,.62);background:linear-gradient(135deg,rgba(248,212,126,.34),rgba(204,154,62,.24));color:#fff8e4;font:600 13px/1 "Segoe UI",sans-serif;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,252,240,.52);transition:transform .16s ease,filter .16s ease}\n'
     '.sp-star-ok:hover{transform:translateY(-1px);filter:brightness(1.1)}\n'
-    '.sp-lang-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,240,210,.22);background:linear-gradient(160deg,rgba(255,244,220,.12),rgba(20,14,11,.36));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:#f6eedb;font:600 11.5px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,250,234,.32);transition:border-color .16s ease,background .16s ease,box-shadow .16s ease;-webkit-app-region:no-drag}\n'
+    '.sp-lang-btn{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;height:28px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,240,210,.22);background:linear-gradient(160deg,rgba(255,244,220,.12),rgba(20,14,11,.36));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:#f6eedb;font:600 11.5px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,250,234,.32);transition:border-color .16s ease,background .16s ease,box-shadow .16s ease;-webkit-app-region:no-drag}\n'
     '.sp-lang-btn:hover,.sp-lang-btn.is-open{border-color:rgba(248,214,136,.58);background:linear-gradient(145deg,rgba(248,214,136,.24),rgba(26,18,14,.52));box-shadow:inset 0 1px 0 rgba(255,252,240,.46),0 4px 16px rgba(0,0,0,.28)}\n'
     '.sp-lang-chev{transition:transform .2s cubic-bezier(.22,1,.36,1);opacity:.82}\n'
     '.sp-lang-chev.is-open{transform:rotate(180deg)}\n'
@@ -390,7 +392,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.8'
+        pkg['version'] = '1.7.6.9'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (

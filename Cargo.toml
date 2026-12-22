@@ -2,7 +2,7 @@
 name = "silvernia-launcher"
 version = "1.7.6"
 edition = "2021"
-description = "Silvernia Launcher — Native Rust helper and single-EXE SFX launcher for Silver Palace (Vietnamese Edition: MFG 6x, DLSS 5 NR VRAM Bypass, FastLaunch, Multi-Source Workshop, sp_pak_mount.asi)"
+description = "Silvernia Launcher — Native Rust helper, Agent CLI/MCP server, and single-EXE SFX launcher for Silver Palace (EN / VI / ZH: MFG 6x, DLSS 5 NR VRAM Bypass, FastLaunch v2, Auto-Repair v2, Multi-Source Workshop, sp_pak_mount.asi)"
 license-file = "LICENSE"
 
 [[bin]]

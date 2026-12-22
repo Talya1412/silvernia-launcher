@@ -328,7 +328,7 @@ function SilverniaAutoUpdatePanel() {
   const [downloading, setDownloading] = reactExports.useState(false);
   const [progress, setProgress] = reactExports.useState(null);
   const [err, setErr] = reactExports.useState("");
-  const curVer = status?.version?.replace(/\.0$/, "") || "1.7.6.8";
+  const curVer = status?.version?.replace(/\.0$/, "") || "1.7.6.9";
 
   const check = reactExports.useCallback(async (quiet = false) => {
     if (!window.silver?.appUpdateCheck) return;
