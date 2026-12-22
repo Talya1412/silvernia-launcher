@@ -32,6 +32,17 @@ assert(js.includes('armDelId === item.id'), 'ExtraModsSection must guard delete 
 for (const badVi of ['ký tự hay da', 'ký tự tự riêng', 'chặt chẽ nhất mod', '1.5. 5', 'BC7 là mất mát', 'tập tin', 'bộ công cụ']) {
   assert(!js.toLowerCase().includes(badVi.toLowerCase()), `Awkward MT phrase leaked into renderer: ${badVi}`);
 }
+// Clean-room Aurora-inspired feature suite assertions (Bulk, Notes/Hide/Rename/Grid, Screenshots, One-click, mod.json/Restart, Launch Args, Safe Proxy DLL)
+for (const auChan of [
+  'silver:mod-meta-get', 'silver:mod-meta-set', 'silver:mod-rename', 'silver:mod-bulk-action',
+  'silver:screenshots-list', 'silver:screenshot-thumb', 'silver:screenshots-delete', 'silver:screenshots-open-dir', 'silver:screenshot-set-cover',
+  'silver:proxy-dll-status', 'silver:proxy-dll-set', 'silver:launch-args-get', 'silver:launch-args-set',
+]) {
+  assert(cjs.includes(auChan) && preload.includes(auChan), `Missing Aurora-suite IPC: ${auChan}`);
+}
+assert(preload.includes('onOneClick:') && cjs.includes('setAsDefaultProtocolClient("silvernia")') && js.includes('window.__spOcBound'), 'One-click silvernia:// protocol handler missing');
+assert(js.includes('function ModAuroraManagerPanel(') && js.includes('function ScreenshotManagerPanel(') && js.includes('function AdvancedBootProxyPanel('), 'Missing Aurora-suite UI panels');
+assert(cjs.includes('["dwmapi.dll","xinput1_4.dll","d3d12.dll"].includes(nm)'), 'Proxy DLL switcher must protect dwmapi.dll (UE4SS), xinput1_4.dll (Viet Hoa), and d3d12.dll (ReShade)');
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki

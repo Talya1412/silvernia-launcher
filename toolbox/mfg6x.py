@@ -3436,6 +3436,10 @@ import sys as _sys
 _tb_dir = str(Path(__file__).resolve().parent)
 if _tb_dir not in _sys.path:
     _sys.path.insert(0, _tb_dir)
+import aurora_suite as _aurora_suite
+preload_dst.write_text(_aurora_suite.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_aurora_suite.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_aurora_suite.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import polish_vi as _polish_vi
 _polish_vi.polish_main(cjs_path)
 _polish_vi.polish_renderer(js_path)

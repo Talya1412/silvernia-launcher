@@ -1,4 +1,4 @@
-use crate::config::{app_data_dir, ini_get, ini_merge_section};
+use crate::config::{app_data_dir, ini_get, ini_merge_section, load_prefs, sanitize_launch_args};
 use chrono::Local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -303,6 +303,114 @@ pub(crate) fn apply_boot_tuning(game_dir: &Path, log: &mut dyn FnMut(&str)) {
             }
         }
     }
+
+    persist_or_restore_gfx_configs(&win64, log);
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct GfxPersist {
+    reshade_sections: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    mfg_ada_ini: Option<String>,
+}
+
+fn gfx_persist_path() -> std::path::PathBuf {
+    app_data_dir().join("gfx_persist.json")
+}
+
+fn extract_ini_section_pairs(content: &str, section: &str) -> Vec<(String, String)> {
+    let mut in_sec = false;
+    let mut pairs = Vec::new();
+    for raw in content.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with(';') || t.starts_with('#') {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            in_sec = t[1..t.len() - 1].eq_ignore_ascii_case(section);
+            continue;
+        }
+        if in_sec {
+            if let Some((k, v)) = t.split_once('=') {
+                pairs.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    pairs
+}
+
+/// Persist user's ReShade DLSS5/MFG sections & MFGAdaUnlock.ini across game launches,
+/// and restore them automatically if a game update wipes them.
+pub(crate) fn persist_or_restore_gfx_configs_at(
+    win64: &Path,
+    store_path: &Path,
+    log: &mut dyn FnMut(&str),
+) {
+    let mut saved: GfxPersist = fs::read_to_string(store_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut dirty = false;
+
+    let tracked_sections = ["RenoDX.DLSS5", "RenoDX.MFGUnlock"];
+    let rs_path = win64.join("ReShade.ini");
+    if rs_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&rs_path) {
+            let mut next = raw.clone();
+            let mut restored_any = false;
+            for sec in tracked_sections {
+                let live_pairs = extract_ini_section_pairs(&next, sec);
+                if live_pairs.is_empty() {
+                    if let Some(prev) = saved.reshade_sections.get(sec) {
+                        if !prev.is_empty() {
+                            let borrowed: Vec<(&str, String)> = prev
+                                .iter()
+                                .map(|(k, v)| (k.as_str(), v.clone()))
+                                .collect();
+                            next = ini_merge_section(&next, sec, &borrowed);
+                            restored_any = true;
+                        }
+                    }
+                } else {
+                    if saved.reshade_sections.get(sec) != Some(&live_pairs) {
+                        saved.reshade_sections.insert(sec.to_string(), live_pairs);
+                        dirty = true;
+                    }
+                }
+            }
+            if restored_any && next != raw {
+                if fs::write(&rs_path, &next).is_ok() {
+                    log("Boot tuning: restored wiped ReShade [RenoDX.DLSS5/MFGUnlock] settings");
+                }
+            }
+        }
+    }
+
+    let mfg_path = win64.join("MFGAdaUnlock.ini");
+    if mfg_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&mfg_path) {
+            if raw.contains("[Panel]") && saved.mfg_ada_ini.as_deref() != Some(raw.as_str()) {
+                saved.mfg_ada_ini = Some(raw);
+                dirty = true;
+            }
+        }
+    } else if let Some(prev_mfg) = saved.mfg_ada_ini.as_deref() {
+        if fs::write(&mfg_path, prev_mfg).is_ok() {
+            log("Boot tuning: restored missing MFGAdaUnlock.ini from persist cache");
+        }
+    }
+
+    if dirty {
+        if let Some(p) = store_path.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&saved) {
+            let _ = fs::write(store_path, json);
+        }
+    }
+}
+
+fn persist_or_restore_gfx_configs(win64: &Path, log: &mut dyn FnMut(&str)) {
+    persist_or_restore_gfx_configs_at(win64, &gfx_persist_path(), log);
 }
 
 pub fn launch_standard(launcher_exe: &Path) -> Result<String, String> {
@@ -895,11 +1003,18 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     // Start or locate official Launcher (including minimized windows!)
     let mut launcher = find_launcher_pid_and_hwnd(true);
     let spawned_launcher = launcher.is_none();
+    let extra_args = sanitize_launch_args(&load_prefs().launch_args);
+    if !extra_args.is_empty() {
+        log(&format!("Configured launch args: {}", extra_args.join(" ")));
+    }
     if spawned_launcher && launcher_exe.is_file() {
         log(&format!("Starting {}", launcher_exe.display()));
-        let _ = Command::new(launcher_exe)
-            .current_dir(launcher_exe.parent().unwrap_or(Path::new(".")))
-            .spawn();
+        let mut cmd = Command::new(launcher_exe);
+        cmd.current_dir(launcher_exe.parent().unwrap_or(Path::new(".")));
+        if !extra_args.is_empty() {
+            cmd.args(&extra_args);
+        }
+        let _ = cmd.spawn();
     }
 
     // Clean stale UE backup logs while official Launcher is initializing (zero critical-path delay)
@@ -1194,6 +1309,44 @@ mod tests {
         apply_boot_tuning(&tmp, &mut |_| {});
         let eng2 = fs::read_to_string(cfg.join("Engine.ini")).unwrap();
         assert!(!eng2.contains("s.AsyncLoadingThreadEnabled=1"));
+
+        let _ = fs::remove_file(cfg.join("Engine.ini"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gfx_persist_saves_and_restores_wiped_sections() {
+        let tmp = std::env::temp_dir().join(format!("sp-gfx-persist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let store = tmp.join("gfx_persist.json");
+        let rs = tmp.join("ReShade.ini");
+        let mfg = tmp.join("MFGAdaUnlock.ini");
+        fs::write(
+            &rs,
+            "[GENERAL]\r\nPresetPath=Disabled.ini\r\n[RenoDX.DLSS5]\r\nNRPasses=2\r\nNRToggleKey=35\r\n[RenoDX.MFGUnlock]\r\nForceMultiplier=6\r\n",
+        )
+        .unwrap();
+        fs::write(&mfg, "[Panel]\r\nWindow=1\r\n").unwrap();
+
+        // First run saves sections
+        persist_or_restore_gfx_configs_at(&tmp, &store, &mut |_| {});
+        assert!(store.is_file());
+
+        // Simulate game update wiping [RenoDX.DLSS5] & deleting MFGAdaUnlock.ini
+        fs::write(&rs, "[GENERAL]\r\nPresetPath=Disabled.ini\r\n").unwrap();
+        fs::remove_file(&mfg).unwrap();
+
+        persist_or_restore_gfx_configs_at(&tmp, &store, &mut |_| {});
+        let restored = fs::read_to_string(&rs).unwrap();
+        assert!(restored.contains("NRPasses=2"));
+        assert!(restored.contains("NRToggleKey=35"));
+        assert!(restored.contains("ForceMultiplier=6"));
+        assert_eq!(fs::read_to_string(&mfg).unwrap(), "[Panel]\r\nWindow=1\r\n");
+
+        // Verify sanitize_launch_args strips shell metacharacters and non-flag tokens
+        let args = crate::config::sanitize_launch_args("-dx11 -windowed foo &&evil; |bad -LOG");
+        assert_eq!(args, vec!["-dx11", "-windowed", "-LOG"]);
 
         let _ = fs::remove_dir_all(&tmp);
     }

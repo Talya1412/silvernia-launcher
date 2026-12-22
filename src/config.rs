@@ -9,6 +9,8 @@ pub struct AppPreferences {
     pub launcher_exe: String,
     pub fast_launch: bool,
     pub lang: String, // "en" or "vi"
+    #[serde(default)]
+    pub launch_args: String,
 }
 
 impl Default for AppPreferences {
@@ -18,8 +20,30 @@ impl Default for AppPreferences {
             launcher_exe: String::new(),
             fast_launch: true,
             lang: "en".into(),
+            launch_args: String::new(),
         }
     }
+}
+
+/// Split and sanitize user-supplied UE5 launch arguments (rejecting shell metacharacters).
+pub fn sanitize_launch_args(raw: &str) -> Vec<String> {
+    const BLOCKED: &[char] = &['&', '|', ';', '<', '>', '`', '$', '\r', '\n'];
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        let t = tok.trim();
+        if t.is_empty() || t.len() > 96 || t.chars().any(|c| BLOCKED.contains(&c)) {
+            continue;
+        }
+        // Only allow standard flag prefixes (-flag, /flag) or simple key=val follow-ups
+        if !(t.starts_with('-') || t.starts_with('/')) {
+            continue;
+        }
+        out.push(t.to_string());
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
 }
 
 pub fn app_data_dir() -> PathBuf {

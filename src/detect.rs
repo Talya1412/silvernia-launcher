@@ -77,8 +77,57 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
         }
     }
 
-    // 3. Scan common drives
+    // 3. Scan Epic Games manifests (ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item)
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        let manifests = PathBuf::from(pd)
+            .join("Epic")
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests");
+        if let Ok(rd) = std::fs::read_dir(manifests) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("item")).unwrap_or(false) {
+                    if let Ok(raw) = std::fs::read_to_string(&p) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(loc) = v.get("InstallLocation").and_then(|x| x.as_str()) {
+                                let pb = PathBuf::from(loc);
+                                if is_valid_game_dir(&pb) {
+                                    return Some(pb);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Scan Steam libraryfolders.vdf + common drives (Native, Steam, Epic)
     for drive in ['C', 'D', 'E', 'F', 'G', 'H'] {
+        for vdf_sub in [
+            r"Program Files (x86)\Steam\steamapps\libraryfolders.vdf",
+            r"SteamLibrary\steamapps\libraryfolders.vdf",
+            r"Steam\steamapps\libraryfolders.vdf",
+        ] {
+            let vdf = PathBuf::from(format!("{}:\\{}", drive, vdf_sub));
+            if let Ok(txt) = std::fs::read_to_string(&vdf) {
+                for line in txt.lines() {
+                    let t = line.trim();
+                    if let Some(rest) = t.strip_prefix("\"path\"") {
+                        let val = rest.trim().trim_matches('"').replace("\\\\", "\\");
+                        if !val.is_empty() {
+                            for name in ["Silver Palace", "SilverPalace"] {
+                                let cand = PathBuf::from(&val).join("steamapps").join("common").join(name);
+                                if is_valid_game_dir(&cand) {
+                                    return Some(cand);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for sub in [
             r"SilverPalaceLauncherGlobal\Silver Palace",
             r"Silver Palace",
@@ -86,6 +135,12 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
             r"Games\SilverPalaceLauncherGlobal\Silver Palace",
             r"Program Files\Silver Palace",
             r"Program Files (x86)\Silver Palace",
+            r"Program Files\Epic Games\SilverPalace",
+            r"Program Files\Epic Games\Silver Palace",
+            r"Epic Games\SilverPalace",
+            r"Epic Games\Silver Palace",
+            r"Program Files (x86)\Steam\steamapps\common\Silver Palace",
+            r"SteamLibrary\steamapps\common\Silver Palace",
         ] {
             let pb = PathBuf::from(format!("{}:\\{}", drive, sub));
             if is_valid_game_dir(&pb) {
