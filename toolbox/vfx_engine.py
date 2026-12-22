@@ -32,17 +32,10 @@ try {
       document.body.appendChild(cv);
       const ctx = cv.getContext("2d");
 
-      // Soft cursor glow orb riding behind cards
-      const orb = document.createElement("div");
-      orb.id = "sp-cursor-orb";
-      orb.setAttribute("aria-hidden", "true");
-      document.body.appendChild(orb);
-
-      // Optional programmatic hook (no visible topbar toggle button)
+      // Optional programmatic hook (no visible topbar toggle button, no cursor glow orb)
       const syncBtn = () => {
         const on = enabled && !reduce();
         cv.style.opacity = on ? "1" : "0";
-        orb.style.opacity = on ? "1" : "0";
         document.documentElement.classList.toggle("sp-vfx-off", !on);
       };
       syncBtn();
@@ -125,9 +118,9 @@ try {
         if (big) rings.push({ x, y, r: 2, maxR: 54, life: 0.85, big: false });
       };
 
-      // Cursor tracking (lerped orb + glass card spotlight + magnetic 3D tilt)
-      let mx = w * 0.5, my = h * 0.4, ox = mx, oy = my, mvx = 0, mvy = 0;
-      let lastCard = null, lastTilt = null, ptrRaf = 0;
+      // Cursor inertia breeze + magnetic 3D tilt on mod cards (no cursor spotlight/orb)
+      let mx = w * 0.5, my = h * 0.4, mvx = 0, mvy = 0;
+      let lastTilt = null, ptrRaf = 0;
       window.addEventListener("pointermove", (ev) => {
         const dx = ev.clientX - mx, dy = ev.clientY - my;
         mvx = Math.max(-2.5, Math.min(2.5, mvx * 0.6 + dx * 0.035));
@@ -137,16 +130,6 @@ try {
         if (!enabled || reduce() || ptrRaf) return;
         ptrRaf = requestAnimationFrame(() => {
           ptrRaf = 0;
-          const el = ev.target && ev.target.closest ? ev.target.closest(".gpanel,.notes,.pr-detail,.sw-card,.sp-hk-row") : null;
-          if (lastCard && lastCard !== el) { lastCard.classList.remove("sp-lit"); }
-          if (el) {
-            const rc = el.getBoundingClientRect();
-            el.style.setProperty("--sp-mx", `${(mx - rc.left).toFixed(1)}px`);
-            el.style.setProperty("--sp-my", `${(my - rc.top).toFixed(1)}px`);
-            el.classList.add("sp-lit");
-          }
-          lastCard = el;
-
           const card = ev.target && ev.target.closest ? ev.target.closest(".sw-card") : null;
           if (lastTilt && lastTilt !== card) { lastTilt.style.removeProperty("transform"); }
           if (card) {
@@ -159,7 +142,6 @@ try {
         });
       }, { passive: true });
       window.addEventListener("pointerleave", () => {
-        if (lastCard) { lastCard.classList.remove("sp-lit"); lastCard = null; }
         if (lastTilt) { lastTilt.style.removeProperty("transform"); lastTilt = null; }
       }, { passive: true });
 
@@ -180,10 +162,6 @@ try {
         }
         ctx.clearRect(0, 0, w, h);
 
-        // Smooth ambient cursor orb
-        ox += (mx - ox) * 0.085;
-        oy += (my - oy) * 0.085;
-        orb.style.transform = `translate3d(${(ox - 190).toFixed(1)}px,${(oy - 190).toFixed(1)}px,0)`;
         mvx *= 0.92;
         mvy *= 0.92;
 

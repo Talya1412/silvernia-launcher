@@ -430,6 +430,16 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
         if (ans !== "confirm") return;
         useStore.getState().setPage("mods");
         useWorkshop.setState({ focus: oc.id });
+        try {
+          const ws = useWorkshop.getState();
+          const allMods = [...(ws.items || []), ...(ws.extraItems || [])];
+          const hit = allMods.find((m) => Number(m?.id) === Number(oc.id) || (oc.source === "gb" && String(m?.gbModUrl || "").endsWith("/" + oc.id)) || (oc.source === "nexus" && Number(m?.nexusModId) === Number(oc.id)));
+          if (hit && typeof installWorkshopMod === "function") {
+            void installWorkshopMod(hit, ws.autoEnable);
+          } else {
+            useStore.getState().showToast("info", `Đã mở mod #${oc.id} trong Kho mod — nhấn tải trực tiếp khi danh sách tải xong.`, 3600);
+          }
+        } catch {}
       }
     });
   }
@@ -439,5 +449,21 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
         marker = 'const silverPages = {'
         assert marker in js, "aurora_suite oneclick anchor not found"
         js = js.replace(marker, oc_listener.replace("\n", nl) + marker, 1)
+    else:
+        old_oc = '        useStore.getState().setPage("mods");' + nl + '        useWorkshop.setState({ focus: oc.id });' + nl + '      }'
+        new_oc = (
+            '        useStore.getState().setPage("mods");' + nl +
+            '        useWorkshop.setState({ focus: oc.id });' + nl +
+            '        try {' + nl +
+            '          const ws = useWorkshop.getState();' + nl +
+            '          const allMods = [...(ws.items || []), ...(ws.extraItems || [])];' + nl +
+            '          const hit = allMods.find((m) => Number(m?.id) === Number(oc.id) || (oc.source === "gb" && String(m?.gbModUrl || "").endsWith("/" + oc.id)) || (oc.source === "nexus" && Number(m?.nexusModId) === Number(oc.id)));' + nl +
+            '          if (hit && typeof installWorkshopMod === "function") { void installWorkshopMod(hit, ws.autoEnable); }' + nl +
+            '          else { useStore.getState().showToast("info", `Đã mở mod #${oc.id} trong Kho mod — nhấn tải trực tiếp khi danh sách tải xong.`, 3600); }' + nl +
+            '        } catch {}' + nl +
+            '      }'
+        )
+        if 'typeof installWorkshopMod === "function"' not in js and old_oc in js:
+            js = js.replace(old_oc, new_oc, 1)
 
     return js

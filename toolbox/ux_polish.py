@@ -9,12 +9,14 @@
 """
 from __future__ import annotations
 
-PRELOAD_ADD = 'translateText:e=>s("silver:translate-text",e),'
+PRELOAD_ADD = 'translateText:e=>s("silver:translate-text",e),geminiKeyGet:()=>s("silver:gemini-key-get"),geminiKeySet:e=>s("silver:gemini-key-set",e),'
 
 
 def apply_preload(pre: str) -> str:
-    if 'translateText:' in pre:
+    if 'geminiKeyGet:' in pre:
         return pre
+    if 'translateText:' in pre:
+        return pre.replace('translateText:e=>s("silver:translate-text",e),', PRELOAD_ADD, 1)
     anchor = 'onOneClick:e=>u("silver:oneclick",e),'
     assert pre.count(anchor) == 1, f"ux_polish preload anchor count: {pre.count(anchor)}"
     return pre.replace(anchor, anchor + PRELOAD_ADD, 1)
@@ -22,11 +24,16 @@ def apply_preload(pre: str) -> str:
 
 MAIN_BLOCK = r'''
 const _uxTrCache=new Map();
+const _uxGeminiKeyPath=()=>B.resolve(m.app.getPath("userData"),"gemini-api-key.txt");
+const _uxReadGeminiKey=async()=>{try{if(process.env.GEMINI_API_KEY)return process.env.GEMINI_API_KEY.trim();const k=(await w.readFile(_uxGeminiKeyPath(),"utf8")).trim();return k.length>=16?k:""}catch{return""}};
+const _uxGeminiTranslate=async(txt,key)=>{const url=`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),9000);try{const res=await fetch(url,{method:"POST",signal:ctl.signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:"Dịch đoạn sau sang tiếng Việt tự nhiên, súc tích chuẩn cộng đồng mod game. Giữ nguyên tên riêng, username, URL, phím tắt (F1-F12, Alt+O, End...), tên tệp và thuật ngữ như Bikini, Gothic, PAK, ReShade, DLSS5, FreeCam, Anti-Dither, UI, HUD, FPS, UID. Chỉ trả về bản dịch:\n\n"+txt}]}],generationConfig:{temperature:0.15}})});if(!res.ok)return"";const j=await res.json();return _uxPostVi(String(j?.candidates?.[0]?.content?.parts?.[0]?.text||"").trim())}catch{return""}finally{clearTimeout(tm)}};
 const _uxProtect=s=>{const toks=[];const rep=(re,src)=>src.replace(re,m2=>{toks.push(m2);return`__SPTK${toks.length-1}__`});let out=String(s||"");out=out.replace(/\b(Author|Tác giả)\s*[:：]\s*([^|\r\n]{1,64})/gi,(_m,lbl,name)=>{toks.push(name.trim());return`Tác giả: __SPTK${toks.length-1}__`});out=out.replace(/\bCategory\s*[:：]\s*(Skins?|Gameplay|Misc\/Other|Other\/Misc|Misc|Other|UI|GUI|HUD|Tools?|Utilities|Characters?|Textures?|Presets?|ReShade|Shaders?|Audio|Sound|Patches|Fixes)\b/gi,(_m,cat)=>{const c=cat.toLowerCase();const vi=c.startsWith("skin")?"Trang phục":c==="gameplay"?"Lối chơi":c==="ui"||c==="gui"||c==="hud"?"Giao diện":c.startsWith("tool")||c==="utilities"?"Công cụ":c.startsWith("char")?"Nhân vật":c.startsWith("tex")?"Texture":c==="audio"||c==="sound"?"Âm thanh":c==="patches"||c==="fixes"?"Bản vá":c==="presets"||c==="reshade"||c==="shaders"?"Cấu hình đồ họa":"Khác";return`Danh mục: ${vi}`});out=out.replace(/\bSource\s*[:：]/gi,"Nguồn:");out=rep(/https?:\/\/\S+/g,out);out=rep(/\b(?:Ctrl|Shift|Alt)\+(?:Ctrl|Shift|Alt\+)*[A-Za-z0-9\[\]\\]+/g,out);out=rep(/\b(?:F(?:1[0-2]|[1-9])|Home|End|Insert|Backspace|Delete|Escape|Anti-Dither|FreeCam|Hot\s?Reload|AutoReload|ReShade|DLSS5|DLSS|MFG|PAK|Mod|Overlay|MuninMenu|BenthamMenu|Bilibili|LuaAppOld|SpLocalContent|GameBanana|Nexus Mods)\b/g,out);return{out,toks}};
 const _uxPreNorm=s=>String(s||"").replace(/____+/g," - ").replace(/\bstock[- ]bust\b/gi,"default bust size").replace(/\bthicc[- ]body\b/gi,"curvier body").replace(/\bBedroom Eyes\b/gi,"alluring sleepy eyes").replace(/\bKeybind Unlocker\b/gi,"hotkey unlocker").replace(/\bTreasure Highlight\b/gi,"treasure radar").replace(/\bpure PAK\b/gi,"standalone PAK file").replace(/\bbody mesh\b/gi,"character 3D mesh").replace(/\btriangles\b/gi,"polygons").replace(/\bretexture\b/gi,"recolor textures").replace(/\bminimap\b/gi,"mini-map").replace(/\bHot Spring\b/gi,"onsen bath").replace(/\bBattle Damage\b/gi,"battle-worn outfit").replace(/\bBraless\b/gi,"no bra").replace(/\bSkirtless\b/gi,"no skirt");
 const _uxRestore=(s,toks)=>String(s||"").replace(/__\s*SPTK\s*(\d+)\s*__/gi,(_m,i)=>toks[Number(i)]??_m);
 const _uxPostVi=s=>String(s||"").replace(/Danh mục:\s*Da\b/gi,"Danh mục: Trang phục").replace(/Thể loại:\s*Trò chơi\b/gi,"Danh mục: Lối chơi").replace(/Khác\/Khác/gi,"Khác").replace(/\bMắt phòng ngủ\b/gi,"Mắt quyến rũ").replace(/\btrình mở khóa liên kết phím\b/gi,"Mở khóa gán phím").replace(/\bhình tam giác\b/gi,"đa giác").replace(/\blưới cơ thể\b/gi,"mô hình cơ thể").replace(/\bbản đồ nhỏ\b/gi,"minimap").replace(/\bđịnh dạng PAK thuần túy\b/gi,"tệp PAK thuần").replace(/\bkhông có áo ngực\b/gi,"không áo lót").replace(/\bCởi váy\b/gi,"Bỏ váy").replace(/\bMuning\b/g,"Munin").replace(/\bMáy Nước Nóng\b/gi,"Suối nước nóng").replace(/\btập tin\b/gi,"tệp").replace(/\bbộ công cụ\b/gi,"launcher").replace(/\btrò chơi\b/gi,"game").replace(/\bchìa khóa\b/gi,"phím tắt").replace(/\s+([,.;:!?])/g,"$1").replace(/[ \t]{2,}/g," ").trim();
-const _uxTranslateOne=async(txt,sl)=>{const src=String(txt||"").trim();if(!src)return"";const ck=`v3|${sl}|${src}`;if(_uxTrCache.has(ck))return _uxTrCache.get(ck);const pre=sl==="en"?_uxPreNorm(src):src;const{out,toks}=_uxProtect(pre);const url=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl==="zh"?"zh-CN":"en"}&tl=vi&dt=t&q=${encodeURIComponent(out)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),6500);try{const res=await fetch(url,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}});if(!res.ok)return src;const j=await res.json();const joined=Array.isArray(j?.[0])?j[0].map(p=>Array.isArray(p)?String(p[0]||""):"").join(""):"";const cleaned=_uxPostVi(_uxRestore(joined||out,toks));if(cleaned)_uxTrCache.set(ck,cleaned);return cleaned||src}catch{return src}finally{clearTimeout(tm)}};
+const _uxTranslateOne=async(txt,sl)=>{const src=String(txt||"").trim();if(!src)return"";const ck=`v4|${sl}|${src}`;if(_uxTrCache.has(ck))return _uxTrCache.get(ck);const gKey=await _uxReadGeminiKey();if(gKey){const gm=await _uxGeminiTranslate(src,gKey);if(gm){_uxTrCache.set(ck,gm);return gm}}const pre=sl==="en"?_uxPreNorm(src):src;const{out,toks}=_uxProtect(pre);const url=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl==="zh"?"zh-CN":"en"}&tl=vi&dt=t&q=${encodeURIComponent(out)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),6500);try{const res=await fetch(url,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}});if(!res.ok)return src;const j=await res.json();const joined=Array.isArray(j?.[0])?j[0].map(p=>Array.isArray(p)?String(p[0]||""):"").join(""):"";const cleaned=_uxPostVi(_uxRestore(joined||out,toks));if(cleaned)_uxTrCache.set(ck,cleaned);return cleaned||src}catch{return src}finally{clearTimeout(tm)}};
+n("silver:gemini-key-get",async()=>({ok:!0,hasKey:!!(await _uxReadGeminiKey())}));
+n("silver:gemini-key-set",async raw=>{const k=String(raw??"").trim();const fp=_uxGeminiKeyPath();if(!k){await w.rm(fp,{force:!0}).catch(()=>{});_uxTrCache.clear();return{ok:!0,hasKey:!1}}if(/\s/.test(k)||k.length<16||k.length>200)throw new Error("API key Gemini không hợp lệ.");await w.mkdir(B.dirname(fp),{recursive:!0});await w.writeFile(fp,k,"utf8");_uxTrCache.clear();return{ok:!0,hasKey:!0}});
 n("silver:translate-text",async o=>{const req=g.z.object({text:g.z.string().max(12000),sourceLang:g.z.enum(["en","zh"]).optional()}).parse(o);const sl=req.sourceLang||"en";const lines=req.text.split(/\r?\n/);const out=[];for(let i=0;i<lines.length;){let chunk="",j=i;while(j<lines.length&&chunk.length+lines[j].length+1<=1400){chunk+=(chunk?"\n":"")+lines[j];j++}if(!chunk.trim()){out.push(chunk)}else{const tr=await _uxTranslateOne(chunk,sl);out.push(tr)}i=j}return{ok:!0,text:out.join("\n")}});
 '''
 
@@ -207,5 +214,51 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
 
     # 5. Fix leftover 'Plugin FG: Đóng' -> 'Plugin FG: Tắt' in Presets detail card
     js = js.replace('] }) : t2("关闭", "Đóng") })', '] }) : t2("关闭", "Tắt") })')
+
+    # 6. Optional Gemini API key row inside AdvancedBootProxyPanel
+    gem_comp = r'''
+function GeminiTranslateRow() {
+  const [hasKey, setHasKey] = reactExports.useState(false);
+  const [draft, setDraft] = reactExports.useState("");
+  const [busy, setBusy] = reactExports.useState(false);
+  reactExports.useEffect(() => {
+    window.silver?.geminiKeyGet?.().then((r) => { if (r?.ok && r.value) setHasKey(!!r.value.hasKey); }).catch(() => {});
+  }, []);
+  const save = async (val) => {
+    if (!window.silver?.geminiKeySet || busy) return;
+    setBusy(true);
+    try {
+      const r = await window.silver.geminiKeySet(val);
+      if (r?.ok && r.value) {
+        setHasKey(!!r.value.hasKey);
+        setDraft("");
+        useStore.getState().showToast("ok", r.value.hasKey ? "Đã lưu Gemini API key — auto-dịch sẽ ưu tiên Gemini 2.5 Flash Lite!" : "Đã xóa Gemini key — dùng lại bộ dịch nhanh có sẵn.", 3200);
+      } else {
+        useStore.getState().showToast("warn", r?.error?.message?.en || "API key Gemini không hợp lệ.", 3200);
+      }
+    } finally { setBusy(false); }
+  };
+  return /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
+    title: hasKey ? "Dịch AI bằng Gemini (đang bật)" : "Dịch AI bằng Gemini (tùy chọn)",
+    hint: "Dán API key miễn phí từ Google AI Studio (gemini-2.5-flash-lite) để dịch mod mượt như người thật; để trống sẽ tự bỏ qua tên riêng & dùng bộ dịch nhanh.",
+    children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "password", className: "sp-mini-input", placeholder: hasKey ? "Đã lưu key (nhập để đổi)" : "AIza…", value: draft, onChange: (e) => setDraft(e.target.value), style: { width: "170px" } }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", disabled: busy || !draft.trim(), onClick: () => void save(draft.trim()), children: "Lưu" }),
+      hasKey && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void save(""), children: "Xóa" })
+    ] })
+  });
+}
+'''
+    if 'function GeminiTranslateRow(' not in js:
+        anc = 'function AdvancedBootProxyPanel('
+        if anc in js:
+            js = js.replace(anc, gem_comp.replace("\n", nl) + anc, 1)
+    if 'GeminiTranslateRow, {}' not in js:
+        mount_g = 'proxy.proxies?.length > 0 &&'
+        idx_p = js.find('function AdvancedBootProxyPanel(')
+        if idx_p >= 0:
+            mg = js.find(mount_g, idx_p)
+            if mg > idx_p:
+                js = js[:mg] + '/* @__PURE__ */ jsxRuntimeExports.jsx(GeminiTranslateRow, {}),' + nl + '      ' + js[mg:]
 
     return js

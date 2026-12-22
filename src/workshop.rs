@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const TRANSLATE_BASE: &str =
     "https://translate.googleapis.com/translate_a/single?client=gtx&tl=vi&dt=t";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6.1";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6.2";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TranslateReqItem {
@@ -478,8 +478,131 @@ fn clean_vi_terms(s: &str) -> String {
     out
 }
 
+fn has_vi_diacritics(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            'ă' | 'Ă' | 'â' | 'Â' | 'đ' | 'Đ' | 'ê' | 'Ê' | 'ô' | 'Ô' | 'ơ' | 'Ơ' | 'ư' | 'Ư'
+                | 'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ấ' | 'ầ' | 'ẩ' | 'ẫ' | 'ậ'
+                | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ'
+                | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' | 'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị'
+                | 'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ'
+                | 'ớ' | 'ờ' | 'ở' | 'ỡ' | 'ợ' | 'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ'
+                | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' | 'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ'
+        )
+    })
+}
+
+/// Skip translating strings that do not benefit from MT (proper nouns, short mod codenames,
+/// acronyms, versions, URLs, filenames, or already-Vietnamese text).
+fn should_skip_translate(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || has_vi_diacritics(t) {
+        return true;
+    }
+    // Always translate Chinese text
+    if t.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) {
+        return false;
+    }
+    let low = t.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") {
+        return true;
+    }
+    // Short titles: skip if all tokens are proper names / versions / gaming loanwords
+    let tokens: Vec<&str> = t
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let keep_words = [
+        "munin", "cinderella", "bentham", "cordelia", "morgane", "ashley", "gratia", "firtho",
+        "alf", "yidhari", "flora", "lilia", "mare", "bianxin", "morelikeaaa", "aurora",
+        "silver", "palace", "reshade", "dlss", "dlss5", "mfg", "ue4ss", "freecam", "antidither",
+        "bikini", "gothic", "valkyrie", "maid", "og", "mod", "mods", "pak", "ui", "hud", "fps",
+        "uid", "hdr", "beta", "alpha", "pro", "hd", "4k", "v1", "v2", "v3", "v4", "v5", "fix",
+        "dlc", "alt", "var", "og", "mesh", "lua", "asi", "ini", "dds", "bc7", "emberlit",
+        "elegance", "midnight", "thorns", "full", "toggle", "slim", "curvy", "thicc",
+    ];
+    if tokens.len() <= 4
+        && tokens.iter().all(|tok| {
+            let wl = tok.to_ascii_lowercase();
+            let is_ver = wl
+                .trim_start_matches('v')
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+                && wl.chars().any(|c| c.is_ascii_digit());
+            let is_acronym = tok.len() <= 5 && tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            is_ver || is_acronym || keep_words.contains(&wl.as_str())
+        })
+    {
+        return true;
+    }
+    false
+}
+
+fn load_gemini_key(cache_path: &Path) -> Option<String> {
+    if let Ok(k) = std::env::var("GEMINI_API_KEY") {
+        let t = k.trim().to_string();
+        if t.len() >= 16 {
+            return Some(t);
+        }
+    }
+    let key_file = cache_path.parent()?.join("gemini-api-key.txt");
+    let raw = fs::read_to_string(key_file).ok()?;
+    let t = raw.trim().to_string();
+    if t.len() >= 16 && !t.chars().any(|c| c.is_whitespace()) {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+/// Optional Gemini 2.5 Flash Lite batch translation for natural gaming-community Vietnamese.
+fn gemini_translate_batch(agent: &ureq::Agent, key: &str, texts: &[String]) -> Option<Vec<String>> {
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key={}",
+        percent_encode(key)
+    );
+    let input_json = serde_json::to_string(texts).ok()?;
+    let prompt = format!(
+        "Dịch mảng JSON sau sang tiếng Việt tự nhiên, ngắn gọn chuẩn cộng đồng mod game Silver Palace. \
+Giữ nguyên tên nhân vật, username sau 'Author:' (đổi thành 'Tác giả:'), URL, phím tắt (F1-F12, Alt+O, End...), \
+tên tệp và thuật ngữ như Bikini, Gothic, PAK, ReShade, DLSS5, FreeCam, Anti-Dither, UI, HUD, FPS, UID. \
+Ánh xạ Category: Skins -> Trang phục, Gameplay -> Lối chơi, Misc/Other -> Khác. \
+Chỉ trả về mảng JSON thuần gồm đúng {} chuỗi, không giải thích:\n{}",
+        texts.len(),
+        input_json
+    );
+    let body = serde_json::json!({
+        "contents": [{ "parts": [{ "text": prompt }] }],
+        "generationConfig": { "temperature": 0.15, "responseMimeType": "application/json" }
+    });
+    let mut resp = agent
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .send_json(body)
+        .ok()?;
+    let val: serde_json::Value = resp.body_mut().read_json().ok()?;
+    let raw_txt = val
+        .get("candidates")?
+        .get(0)?
+        .get("content")?
+        .get("parts")?
+        .get(0)?
+        .get("text")?
+        .as_str()?;
+    let parsed: Vec<String> = serde_json::from_str(raw_txt.trim()).ok()?;
+    if parsed.len() == texts.len() {
+        Some(parsed.into_iter().map(|s| clean_vi_terms(&s)).collect())
+    } else {
+        None
+    }
+}
+
 fn item_sig(it: &TranslateReqItem) -> String {
-    format!("v3|{}|{}|{}", it.updated_at, it.name, it.name_en)
+    format!("v4|{}|{}|{}", it.updated_at, it.name, it.name_en)
 }
 
 fn pick_src_title(it: &TranslateReqItem) -> String {
@@ -612,14 +735,15 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
 
     if !pending.is_empty() {
         let agent = build_agent(15);
-        // Split non-empty fields strictly by source language (en vs zh-CN) so Google Translate
-        // translates both English titles/descriptions and Chinese variant/collection names cleanly!
+        let gemini_key = load_gemini_key(cache_path);
+        // Split non-empty fields strictly by source language (en vs zh-CN), skipping proper nouns / already-VI text
         let mut en_refs: Vec<(usize, u8)> = Vec::new();
         let mut en_texts: Vec<String> = Vec::new();
         let mut zh_refs: Vec<(usize, u8)> = Vec::new();
         let mut zh_texts: Vec<String> = Vec::new();
         let mut auto_refs: Vec<(usize, u8)> = Vec::new();
         let mut auto_texts: Vec<String> = Vec::new();
+        let mut kept: Vec<(usize, u8, String)> = Vec::new();
 
         for (pi, it) in pending.iter().enumerate() {
             for (fk, txt) in [
@@ -629,6 +753,10 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
                 (3u8, it.collection.trim().to_string()),
             ] {
                 if txt.is_empty() {
+                    continue;
+                }
+                if should_skip_translate(&txt) {
+                    kept.push((pi, fk, clean_vi_terms(&txt)));
                     continue;
                 }
                 match detect_source_lang(&txt) {
@@ -648,18 +776,37 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
             }
         }
 
+        let translate_group = |texts: &[String], sl: &str| -> Vec<String> {
+            if let Some(ref gk) = gemini_key {
+                let mut out = Vec::with_capacity(texts.len());
+                let mut all_ok = true;
+                for chunk in texts.chunks(12) {
+                    if let Some(res) = gemini_translate_batch(&agent, gk, chunk) {
+                        out.extend(res);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok && out.len() == texts.len() {
+                    return out;
+                }
+            }
+            translate_batch_lang(&agent, texts, sl)
+        };
+
         let en_done = if !en_texts.is_empty() {
-            translate_batch_lang(&agent, &en_texts, "en")
+            translate_group(&en_texts, "en")
         } else {
             Vec::new()
         };
         let zh_done = if !zh_texts.is_empty() {
-            translate_batch_lang(&agent, &zh_texts, "zh-CN")
+            translate_group(&zh_texts, "zh-CN")
         } else {
             Vec::new()
         };
         let auto_done = if !auto_texts.is_empty() {
-            translate_batch_lang(&agent, &auto_texts, "auto")
+            translate_group(&auto_texts, "auto")
         } else {
             Vec::new()
         };
@@ -671,6 +818,15 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
                 ..Default::default()
             })
             .collect();
+
+        for (pi, fk, val) in kept {
+            match fk {
+                0 => entries[pi].name_vi = val,
+                1 => entries[pi].desc_vi = val,
+                2 => entries[pi].variant_vi = val,
+                _ => entries[pi].collection_vi = val,
+            }
+        }
 
         for ((pi, fk), val) in en_refs
             .into_iter()
@@ -1869,6 +2025,16 @@ mod tests {
         assert_eq!(clean_vi_terms("trình mở khóa liên kết phím"), "Mở khóa gán phím");
         assert_eq!(clean_vi_terms("Gratia - Chuyển đổi trang phục - Bán thân"), "Gratia - Chuyển đổi trang phục - Ngực mặc định");
 
+        // Smart skip filter avoids mangling proper nouns, short codenames, acronyms & Vietnamese text
+        assert!(should_skip_translate("Munin OG"));
+        assert!(should_skip_translate("Gratia - Bikini"));
+        assert!(should_skip_translate("Cinderella - Flora"));
+        assert!(should_skip_translate("MoreLikeAAA"));
+        assert!(should_skip_translate("Bianxin"));
+        assert!(should_skip_translate("Áo dài trắng"));
+        assert!(!should_skip_translate("Removes skirt and adds stockings for Morgane"));
+        assert!(!should_skip_translate("女性角色清凉外观"));
+
         assert!(item_sig(&TranslateReqItem {
             id: 1,
             updated_at: "2026-12-22".into(),
@@ -1879,6 +2045,6 @@ mod tests {
             variant: String::new(),
             collection: String::new(),
         })
-        .starts_with("v3|"));
+        .starts_with("v4|"));
     }
 }
