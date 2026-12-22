@@ -19,7 +19,9 @@ assert(cjs.includes('...!e?[["Everlight/Modules/sp_pak_mount.asi"'), 'ka() must 
 assert(cjs.includes('_spP=u.length===1'), 'FM() pre-launch check must accept pure .pak mods in SpLocalContent');
 assert(preload.includes('isModOverlay:') && preload.includes('modOverlay:') && preload.includes('onModsChanged:') && preload.includes('modShortcut:'), 'Preload must preserve 1.7.6 Mod Overlay & HotReload APIs');
 assert(js.includes('while (res?.modWarning)') && js.includes('window.silver.fastLaunch({ token,'), 'launchGame must preserve 1.7.6 modWarning Repair & launch loop with FastLaunch v2');
-assert(js.includes('"Alt+Home"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+W"') && js.includes('"F7/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect 1.7.6 bindings');
+assert(js.includes('"Alt+Home"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+W"') && js.includes('"F6/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect 1.7.6 bindings');
+assert(cjs.includes('eE={toggle:"F6",reload:"F10"}') && cjs.includes('async function _spSyncLiveHotkeys('), 'HotReload must default toggle to F6 and auto-migrate colliding freecam.ini key_dither');
+assert(js.includes('const DEFAULT_LIVE_KEYS = { toggle: "F6", reload: "F10" };'), 'Renderer DEFAULT_LIVE_KEYS must use F6/F10 to avoid colliding with F7 wardrobe-menu mods');
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki
@@ -525,6 +527,52 @@ const CoreCls = new Function(
     assert.strictEqual((await fsp.stat(evCfgFile)).mtimeMs, mtimeBefore, '_wsEverlightCfg must not rewrite unchanged Everlight.cfg');
 
     console.log('Extra Mods (README INI patch, multi-variant ASI, Win64 DLL, UE4SS Lua, Tool EXE, Broken ASI guard) tests PASSED!');
+
+    // 6. Regression test: _spSyncLiveHotkeys writes F6 F10 keys.txt when absent and migrates colliding freecam.ini key_dither=F10 -> F8
+    const hkStart = cjs.indexOf('async function _spSyncLiveHotkeys(');
+    const hkEnd = cjs.indexOf('function ka(t,A,e=!1){', hkStart);
+    assert(hkStart > 0 && hkEnd > hkStart, 'Could not locate _spSyncLiveHotkeys block');
+    const hkDir = path.join(tmp, 'hk-win64');
+    const hkAr = path.join(hkDir, 'ue4ss', 'Mods', 'AutoReload');
+    const hkFc = path.join(hkDir, 'ue4ss', 'Mods', 'FreeCamDither');
+    await fsp.mkdir(hkAr, { recursive: true });
+    await fsp.mkdir(hkFc, { recursive: true });
+    const hkIniPath = path.join(hkFc, 'freecam.ini');
+    await fsp.writeFile(hkIniPath, '# keep comment\r\nkey_toggle=F9\r\nkey_dither=F10\r\nkey_lock=F11\r\nspeed=600\r\n', 'utf8');
+    let savedKeys = null;
+    const hkFn = new Function('deps', `
+      const { B, w, J, R, AA, ve, Ai, OM, ta, MA, $o, QM, eE, fe, ia, ye } = deps;
+      ${cjs.slice(hkStart, hkEnd)}
+      return _spSyncLiveHotkeys;
+    `)({
+      B: path,
+      w: fsp,
+      J: async (a, b) => path.join(a, b),
+      R: async p => fsp.stat(p).then(s => s.isFile()).catch(() => false),
+      AA: async p => fsp.access(p).then(() => true).catch(() => false),
+      ve: async () => true,
+      Ai: async () => 'enabled',
+      OM: async (_i, k) => { savedKeys = k; await fsp.writeFile(path.join(hkAr, 'keys.txt'), k.toggle + ' ' + k.reload, 'utf8'); },
+      ta: async () => { const s = await fsp.readFile(path.join(hkAr, 'keys.txt'), 'utf8'); const [toggle, reload] = s.split(' '); return { toggle, reload }; },
+      MA: async (p, c) => fsp.writeFile(p, c, 'utf8'),
+      $o: txt => Object.fromEntries(txt.split(/\r?\n/).filter(l => l.includes('=') && !l.trim().startsWith('#')).map(l => l.split('=').map(x => x.trim()))),
+      QM: (txt, patch) => txt.replace(/key_dither=\S+/, 'key_dither=' + patch.key_dither),
+      eE: { toggle: 'F6', reload: 'F10' },
+      fe: 'ue4ss/Mods/AutoReload',
+      ia: 'keys.txt',
+      ye: 'FreeCamDither',
+    });
+    await hkFn('game.exe', hkDir);
+    assert.deepStrictEqual(savedKeys, { toggle: 'F6', reload: 'F10' }, 'Missing keys.txt must be initialized to F6/F10');
+    const migratedIni = await fsp.readFile(hkIniPath, 'utf8');
+    assert(migratedIni.includes('# keep comment') && migratedIni.includes('key_toggle=F9') && migratedIni.includes('key_dither=F8') && migratedIni.includes('key_lock=F11') && migratedIni.includes('speed=600'), 'freecam.ini must migrate key_dither F10 -> F8 without losing comments or other settings');
+    // Respect explicit user keys.txt on subsequent call
+    await fsp.writeFile(path.join(hkAr, 'keys.txt'), 'F5 F12', 'utf8');
+    savedKeys = null;
+    await hkFn('game.exe', hkDir);
+    assert.strictEqual(savedKeys, null, 'Explicit keys.txt must never be overwritten');
+    assert.strictEqual(await fsp.readFile(path.join(hkAr, 'keys.txt'), 'utf8'), 'F5 F12');
+    console.log('HotReload F6/F10 & FreeCamDither F10->F8 hotkey migration tests PASSED!');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }

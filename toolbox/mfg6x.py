@@ -410,11 +410,63 @@ if jm_new not in cjs:
 
 # 1l. Deploy & track clean-room Rust sp_pak_mount.asi inside Everlight\Modules\ ONLY when HotReload is OFF (!e),
 #     so 1.7.6 Everlight <-> ModLoader HotReload chain transitions remain 100% atomic and conflict-free!
+#     (Verified via EverlightEngineLib-x64.log: HotReloadEngineLib-x64.asi natively mounts & live-unmounts AuroraMods.)
 ka_old = 'return[["dbghelp.dll",B.join(t,"dbghelp.dll")],["dbghelp.dll",B.join(A,"dbghelp.dll")],["Everlight/Everlight.asi",i("Everlight/Everlight.asi")],["Everlight/Configuration/Everlight.cfg",i("Everlight/Configuration/Everlight.cfg")],[Ge,i(Ge)]]}'
 ka_new = 'return[["dbghelp.dll",B.join(t,"dbghelp.dll")],["dbghelp.dll",B.join(A,"dbghelp.dll")],["Everlight/Everlight.asi",i("Everlight/Everlight.asi")],["Everlight/Configuration/Everlight.cfg",i("Everlight/Configuration/Everlight.cfg")],[Ge,i(Ge)],...!e?[["Everlight/Modules/sp_pak_mount.asi",i("Everlight/Modules/sp_pak_mount.asi")]]:[]]}'
 if ka_new not in cjs:
     assert cjs.count(ka_old) == 1, "ka() anchor not found"
     cjs = cjs.replace(ka_old, ka_new, 1)
+
+# 1l-hk. Avoid F7/F10 hotkey collisions in 1.7.6 HotReload mode:
+#   - Default AutoReload toggle key F7 -> F6 (F7 is used by 11 Workshop wardrobe menus incl. Bentham-Braless #10936;
+#     AutoReload main.lua only exempts MuninMenu and keys.txt overrides it cleanly without modifying main.lua's hash).
+#   - Auto-migrate legacy 1.7.5 FreeCamDither freecam.ini key_dither=F10 -> F8 whenever it collides with AutoReload.
+ee_old = 'eE={toggle:"F7",reload:"F10"}'
+ee_new = 'eE={toggle:"F6",reload:"F10"}'
+if ee_new not in cjs:
+    assert cjs.count(ee_old) == 1, "eE default live keys anchor not found"
+    cjs = cjs.replace(ee_old, ee_new, 1)
+
+kg_keys_old = 'if(i){const M=ji.parse(i);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
+kg_keys_new = '{const M=ji.parse(i??eE);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
+if kg_keys_new not in cjs:
+    assert cjs.count(kg_keys_old) == 1, "kg() keys.txt anchor not found"
+    cjs = cjs.replace(kg_keys_old, kg_keys_new, 1)
+
+sync_fn_anchor = 'function ka(t,A,e=!1){'
+sync_fn_def = (
+    'async function _spSyncLiveHotkeys(t,i){'
+    'try{'
+    'if(!await ve(i)||await Ai(i)!=="enabled")return;'
+    'const kp=await J(i,fe+"/"+ia);'
+    'if(!await AA(kp))await OM(i,eE);'
+    'const lk=await ta(i).catch(()=>eE),fc=B.join(i,"ue4ss","Mods",ye,"freecam.ini");'
+    'if(await R(fc)){'
+    'const raw=await w.readFile(fc,"utf8").catch(()=>"");'
+    'if(raw){'
+    'const cfg=$o(raw);'
+    'if(cfg.key_dither===lk.reload||cfg.key_dither===lk.toggle){'
+    'const used=new Set([lk.toggle,lk.reload,cfg.key_toggle,cfg.key_lock]);'
+    'const next=["F8","F12","F5","F4"].find(k=>!used.has(k));'
+    'if(next)await MA(fc,QM(raw,{key_dither:next}))'
+    '}}}'
+    '}catch{}}'
+)
+if 'async function _spSyncLiveHotkeys(' not in cjs:
+    assert cjs.count(sync_fn_anchor) == 1, "_spSyncLiveHotkeys anchor not found"
+    cjs = cjs.replace(sync_fn_anchor, sync_fn_def + sync_fn_anchor, 1)
+
+wb_old = 'await kg(t,e,!0,await i?.savedLiveKeys(t))}'
+wb_new = 'await kg(t,e,!0,await i?.savedLiveKeys(t)),await _spSyncLiveHotkeys(t,A)}'
+if wb_new not in cjs:
+    assert cjs.count(wb_old) == 1, "wB() _spSyncLiveHotkeys hook anchor not found"
+    cjs = cjs.replace(wb_old, wb_new, 1)
+
+ts_old = 'return!a.length&&l==="update"?(await Fg(i),{state:"repaired",files:[B.join(i,fe,"AutoReload.dll"),B.join(i,fe,"Scripts/main.lua")]}):(l!=="enabled"&&a.push(B.join(i,fe)),{state:a.length?"changed":"ok",files:a})'
+ts_new = 'return!a.length&&l==="update"?(await Fg(i),await _spSyncLiveHotkeys(t,i),{state:"repaired",files:[B.join(i,fe,"AutoReload.dll"),B.join(i,fe,"Scripts/main.lua")]}):(l==="enabled"&&!a.length&&await _spSyncLiveHotkeys(t,i),l!=="enabled"&&a.push(B.join(i,fe)),{state:a.length?"changed":"ok",files:a})'
+if ts_new not in cjs:
+    assert cjs.count(ts_old) == 1, "tS() _spSyncLiveHotkeys hook anchor not found"
+    cjs = cjs.replace(ts_old, ts_new, 1)
 
 es_old = 'const eS={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"]};'
 es_new = 'const eS={"Everlight/Everlight.asi":["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],"Everlight/Configuration/Everlight.sig":["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],"Everlight/Modules/sp_pak_mount.asi":["d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51","7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05","b3570b9b701048599c32c13667ca8a910e160bd256b1f25816714106d2d22115"]};'
@@ -964,7 +1016,7 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                 ["Ctrl+[ / ]", "Đổi bộ lọc"],
                 ["F9/F8/F11", "FreeCam / Mờ / Khóa"],
                 ["Alt+W", "Bảng phủ Mod"],
-                ["F7/F10", "Nạp nóng"],
+                ["F6/F10", "Nạp nóng"],
                 ["Ctrl+Shift+F10", "Nạp PAK mới"]
               ].map(([k, desc]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-kbd-chip", children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx("kbd", { className: "sp-kbd", children: k }),
@@ -3125,6 +3177,13 @@ bili_old = 'function isBiliPak(stem2) {\n  return stem2.toLowerCase() === BILI_P
 bili_new = 'function isBiliPak() {\n  return false;\n}'
 if bili_old.replace("\n", nl) in js:
     js = js.replace(bili_old.replace("\n", nl), bili_new.replace("\n", nl), 1)
+
+# 2k-9. Default live reload toggle key F7 -> F6 (frees F7 for BenthamMenu/MuninMenu/11 Workshop wardrobe mods)
+dlk_old = 'const DEFAULT_LIVE_KEYS = { toggle: "F7", reload: "F10" };'
+dlk_new = 'const DEFAULT_LIVE_KEYS = { toggle: "F6", reload: "F10" };'
+if dlk_new not in js:
+    assert js.count(dlk_old) == 1, "DEFAULT_LIVE_KEYS anchor not found"
+    js = js.replace(dlk_old, dlk_new, 1)
 
 js_path.write_text(js, "utf8")
 print("Patched localized-index-BKBZt0e8.js (Silvernia Launcher v1.7.6: Silver Palace only, VI-only, no Azur/Quark/PikPak/Bilibili + MFG 6x + FastLaunch + Multi-Source Workshop + In-Game Mod Queue + Priority + Conflicts + ASI/Lua/INI)")

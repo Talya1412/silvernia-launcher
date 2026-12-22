@@ -140,7 +140,7 @@ RENDERER_EXACT_PAIRS: list[tuple[str, str]] = [
 
     # Hotkey summary (no raw English "Hot reload")
     ('F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F7/F10 (Hot reload), Ctrl+Shift+F10 (nạp mod PAK mới).',
-     'F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F7/F10 (nạp nóng), Ctrl+Shift+F10 (nạp mod PAK mới).'),
+     'F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F6/F10 (nạp nóng), Ctrl+Shift+F10 (nạp mod PAK mới).'),
 
     # Remaining English t2(...) dynamic / concatenated / template-literal calls (all 40+)
     ('`Add “${name2}” to the Start menu?`',
