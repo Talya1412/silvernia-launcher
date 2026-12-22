@@ -417,15 +417,33 @@ if ka_new not in cjs:
     assert cjs.count(ka_old) == 1, "ka() anchor not found"
     cjs = cjs.replace(ka_old, ka_new, 1)
 
-# 1l-hk. Avoid F7/F10 hotkey collisions in 1.7.6 HotReload mode:
-#   - Default AutoReload toggle key F7 -> F6 (F7 is used by 11 Workshop wardrobe menus incl. Bentham-Braless #10936;
-#     AutoReload main.lua only exempts MuninMenu and keys.txt overrides it cleanly without modifying main.lua's hash).
-#   - Auto-migrate legacy 1.7.5 FreeCamDither freecam.ini key_dither=F10 -> F8 whenever it collides with AutoReload.
+# 1l-hk. Zero-conflict hotkey defaults & auto-migration (audited against Silver Palace F1-F6 + Alt+WASD & 90 Workshop mods):
+#   - Silver Palace binds F1..F6 (F6 = Photo Mode!), and 11 Workshop wardrobe mods use F7 (incl. Bentham-Braless #10936).
+#   - AutoReload live toggle: F12 (F7/F6 -> F12 via keys.txt without modifying AutoReload main.lua's hash). Reload: F10.
+#   - DLSS 5 NR toggle: Insert (VK 45, migrated from F6 / VK 117 so Photo Mode never conflicts).
+#   - Mod Overlay: Alt+O (VK 79, migrated from Alt+W so Alt+walk never accidentally triggers overlay).
+#   - FreeCamDither: F9 toggle / F8 anti-dither (auto-migrated from legacy 1.7.5 F10) / F11 lock.
 ee_old = 'eE={toggle:"F7",reload:"F10"}'
-ee_new = 'eE={toggle:"F6",reload:"F10"}'
+ee_prev = 'eE={toggle:"F6",reload:"F10"}'
+ee_new = 'eE={toggle:"F12",reload:"F10"}'
 if ee_new not in cjs:
-    assert cjs.count(ee_old) == 1, "eE default live keys anchor not found"
-    cjs = cjs.replace(ee_old, ee_new, 1)
+    if ee_prev in cjs:
+        cjs = cjs.replace(ee_prev, ee_new, 1)
+    else:
+        assert cjs.count(ee_old) == 1, "eE default live keys anchor not found"
+        cjs = cjs.replace(ee_old, ee_new, 1)
+
+te_old = 'const tE="87,0,0,1";'
+te_new = 'const tE="79,0,0,1";'
+if te_new not in cjs:
+    assert cjs.count(te_old) == 1, "tE default overlay key anchor not found"
+    cjs = cjs.replace(te_old, te_new, 1)
+
+nrk_old = 'nrToggleKey:"117,0,0,0"'
+nrk_new = 'nrToggleKey:"45,0,0,0"'
+if nrk_new not in cjs:
+    assert cjs.count(nrk_old) == 1, "Le.nrToggleKey default anchor not found"
+    cjs = cjs.replace(nrk_old, nrk_new, 1)
 
 kg_keys_old = 'if(i){const M=ji.parse(i);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
 kg_keys_new = '{const M=ji.parse(i??eE);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
@@ -437,22 +455,42 @@ sync_fn_anchor = 'function ka(t,A,e=!1){'
 sync_fn_def = (
     'async function _spSyncLiveHotkeys(t,i){'
     'try{'
+    'const rs=B.join(i,"ReShade.ini");'
+    'if(await R(rs)){'
+    'const rraw=await w.readFile(rs,"utf8").catch(()=>"");'
+    'if(/^\\s*NRToggleKey\\s*=\\s*117\\s*$/im.test(rraw))await MA(rs,ie(rraw,"RenoDX.DLSS5",{NRToggleKey:"45"}))'
+    '}'
     'if(!await ve(i)||await Ai(i)!=="enabled")return;'
     'const kp=await J(i,fe+"/"+ia);'
     'if(!await AA(kp))await OM(i,eE);'
+    'else{'
+    'const kcur=await ta(i).catch(()=>null);'
+    'if(kcur&&(kcur.toggle==="F7"||kcur.toggle==="F6")&&kcur.reload==="F10")await OM(i,{...kcur,toggle:"F12"})'
+    '}'
     'const lk=await ta(i).catch(()=>eE),fc=B.join(i,"ue4ss","Mods",ye,"freecam.ini");'
     'if(await R(fc)){'
     'const raw=await w.readFile(fc,"utf8").catch(()=>"");'
     'if(raw){'
-    'const cfg=$o(raw);'
+    'const cfg=$o(raw),patch={};'
     'if(cfg.key_dither===lk.reload||cfg.key_dither===lk.toggle){'
     'const used=new Set([lk.toggle,lk.reload,cfg.key_toggle,cfg.key_lock]);'
-    'const next=["F8","F12","F5","F4"].find(k=>!used.has(k));'
-    'if(next)await MA(fc,QM(raw,{key_dither:next}))'
-    '}}}'
+    'const next=["F8","F12","F11","F9"].find(k=>!used.has(k));'
+    'if(next)patch.key_dither=next'
+    '}'
+    'if(cfg.key_toggle===lk.reload||cfg.key_toggle===lk.toggle){'
+    'const used=new Set([lk.toggle,lk.reload,patch.key_dither??cfg.key_dither,cfg.key_lock]);'
+    'const next=["F9","F11","F8","F12"].find(k=>!used.has(k));'
+    'if(next)patch.key_toggle=next'
+    '}'
+    'if(Object.keys(patch).length)await MA(fc,QM(raw,patch))'
+    '}}'
     '}catch{}}'
 )
-if 'async function _spSyncLiveHotkeys(' not in cjs:
+if 'async function _spSyncLiveHotkeys(' in cjs:
+    _ss = cjs.index('async function _spSyncLiveHotkeys(')
+    _se = cjs.index(sync_fn_anchor, _ss)
+    cjs = cjs[:_ss] + sync_fn_def + cjs[_se:]
+else:
     assert cjs.count(sync_fn_anchor) == 1, "_spSyncLiveHotkeys anchor not found"
     cjs = cjs.replace(sync_fn_anchor, sync_fn_def + sync_fn_anchor, 1)
 
@@ -1012,11 +1050,11 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
               /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-kbd-grid", children: [
                 ["Home", "Bảng DLSS 5 NR"],
                 ["Alt+Home", "Bảng MFG 6×"],
-                ["F6", "Bật/tắt NR"],
+                ["Insert", "Bật/tắt NR"],
                 ["Ctrl+[ / ]", "Đổi bộ lọc"],
                 ["F9/F8/F11", "FreeCam / Mờ / Khóa"],
-                ["Alt+W", "Bảng phủ Mod"],
-                ["F6/F10", "Nạp nóng"],
+                ["Alt+O", "Bảng phủ Mod"],
+                ["F12/F10", "Nạp nóng"],
                 ["Ctrl+Shift+F10", "Nạp PAK mới"]
               ].map(([k, desc]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-kbd-chip", children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx("kbd", { className: "sp-kbd", children: k }),
@@ -3178,12 +3216,25 @@ bili_new = 'function isBiliPak() {\n  return false;\n}'
 if bili_old.replace("\n", nl) in js:
     js = js.replace(bili_old.replace("\n", nl), bili_new.replace("\n", nl), 1)
 
-# 2k-9. Default live reload toggle key F7 -> F6 (frees F7 for BenthamMenu/MuninMenu/11 Workshop wardrobe mods)
-dlk_old = 'const DEFAULT_LIVE_KEYS = { toggle: "F7", reload: "F10" };'
-dlk_new = 'const DEFAULT_LIVE_KEYS = { toggle: "F6", reload: "F10" };'
-if dlk_new not in js:
-    assert js.count(dlk_old) == 1, "DEFAULT_LIVE_KEYS anchor not found"
-    js = js.replace(dlk_old, dlk_new, 1)
+# 2k-9. Zero-conflict hotkey defaults in renderer (mirrors main.cjs):
+#   - AutoReload live keys: F12/F10 (avoids Silver Palace Photo Mode F6 & 11 Workshop F7 wardrobe menus)
+#   - DLSS 5 NR toggle: Insert (VK 45, avoids Silver Palace Photo Mode F6)
+#   - Mod Overlay: Alt+O (VK 79, avoids Alt+W when holding Alt cursor + walking)
+for _old, _new in [
+    ('const DEFAULT_LIVE_KEYS = { toggle: "F7", reload: "F10" };', 'const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };'),
+    ('const DEFAULT_LIVE_KEYS = { toggle: "F6", reload: "F10" };', 'const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };'),
+    ('const DEFAULT_OVERLAY_KEY = "87,0,0,1";', 'const DEFAULT_OVERLAY_KEY = "79,0,0,1";'),
+    ('nrToggleKey: "117,0,0,0",', 'nrToggleKey: "45,0,0,0",'),
+    ('// F6 (default NRToggleKey in dlss5-nr)', '// Insert (default NRToggleKey; avoids Silver Palace Photo Mode F6)'),
+    ('mặc định F6, nhấp để đổi', 'mặc định Insert, nhấp để đổi'),
+    ('按 Backspace 恢复 Alt+W。', '按 Backspace 恢复 Alt+O。'),
+    ('khôi phục Alt+W.', 'khôi phục Alt+O.'),
+    ('并启用 Alt+W。', '并启用 Alt+O。'),
+    ('và bật Alt+W.', 'và bật Alt+O.'),
+    ('["F8", "F4", "F3", "F2"]', '["F12", "F8", "F9", "F11"]'),
+]:
+    if _old in js:
+        js = js.replace(_old, _new)
 
 js_path.write_text(js, "utf8")
 print("Patched localized-index-BKBZt0e8.js (Silvernia Launcher v1.7.6: Silver Palace only, VI-only, no Azur/Quark/PikPak/Bilibili + MFG 6x + FastLaunch + Multi-Source Workshop + In-Game Mod Queue + Priority + Conflicts + ASI/Lua/INI)")

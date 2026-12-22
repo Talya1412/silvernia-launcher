@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Talya1412/silvernia-launcher?label=Silvernia&color=D8B36A&style=for-the-badge)](https://github.com/Talya1412/silvernia-launcher/releases/latest)
 [![Rust](https://img.shields.io/badge/Core%20%26%20SFX-Rust-DEA584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#cài-đặt-nhanh)
-[![License](https://img.shields.io/badge/License-MIT-4AAD78?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-MIT--NC-D8B36A?style=for-the-badge)](LICENSE)
 
 *File đơn di động `SilverniaLauncher-1.7.6.exe` — không cần giải nén thủ công, không cần cài Python/PowerShell.*
 
@@ -41,16 +41,21 @@
 
 ## Phím tắt trong game
 
+Đã rà soát toàn bộ để **không trùng phím mặc định của Silver Palace** (`F1` Sự kiện, `F2` Lịch trình, `F3` Khải thị, `F4` Menu phụ, `F5` Cửa hàng, `F6` Chế độ chụp ảnh, `Alt` + `WASD`) và **không trùng phím menu tủ đồ của các mod Workshop** (`F7` / `` ` ``).
+
 | Phím tắt | Chức năng |
 | --- | --- |
 | `Home` | Mở / đóng bảng **DLSS 5 Neural Rendering** (giao diện gốc, chỉnh trực tiếp) |
 | `Alt + Home` | Mở / đóng bảng **MFG 6× Unlock** (giao diện gốc, chỉnh trực tiếp) |
-| `F6` | Bật / tắt nhanh DLSS 5 Neural Rendering |
+| `Shift + Home` | Mở / đóng menu ReShade gốc (chỉnh bộ lọc) |
+| `Insert` | Bật / tắt nhanh DLSS 5 Neural Rendering *(đã dời từ `F6` để tránh đụng Photo Mode)* |
 | `Ctrl + [` / `Ctrl + ]` | Chuyển nhanh bộ lọc màu ReShade |
-| `F9` / `F8` / `F11` | FreeCam / Chống mờ của FreeCam (Anti-Dither) / Khóa góc nhìn |
-| `Alt + W` | Mở / đóng bảng phủ Mod nhanh (Mod Overlay) |
-| `F7` / `F10` | Hot reload Mod: hoàn nguyên–áp lại / ép reload |
-| `Ctrl + Shift + F10` | Quét & nạp nóng các mod `.pak` mới qua `sp_pak_mount.asi` v1.3 |
+| `F9` / `F8` / `F11` | FreeCam / Chống mờ (Anti-Dither) / Khóa góc nhìn |
+| `Alt + O` | Mở / đóng bảng phủ Mod nhanh (Mod Overlay) *(đã dời từ `Alt+W` tránh đụng `Alt` + đi tới)* |
+| `F12` / `F10` | Hot reload Mod: bật/tắt tạm toàn bộ mod / ép nạp nóng lại *(giữ trống `F7` cho menu tủ đồ)* |
+| `Ctrl + Shift + F10` | Quét & nạp nóng các mod `.pak` mới qua `sp_pak_mount.asi` v1.3 (khi tắt HotReload) |
+| `F1`–`F6` | *(Giữ nguyên cho game Silver Palace)* |
+| `F7` / `` ` `` | *(Giữ nguyên cho menu tủ đồ trong mod: BenthamMenu, MuninMenu, Gratia…)* |
 
 ---
 
@@ -116,5 +121,9 @@ target\release\sp-helper.exe pack-sfx `
 - **SilverPalaceTools (Tiếng Việt & Việt hóa)**: [silverpalacetools.com/vi](https://silverpalacetools.com/vi)
 - **Silver Palace Wiki Việt Nam**: [silverpalacewikivietnam.com](https://silverpalacewikivietnam.com/)
 - **ReShade**: crosire (BSD 3-Clause) · **NVIDIA Streamline & DLSS**: NVIDIA Corporation
+
+## Giấy phép
+
+Phát hành theo **[MIT-NC (MIT License with Non-Commercial Clause)](LICENSE)** — miễn phí sử dụng, chỉnh sửa và chia sẻ cho mục đích **cá nhân, học tập, nghiên cứu và cộng đồng phi thương mại**. Nghiêm cấm bán, thu phí hoặc sử dụng thương mại khi chưa có sự cho phép bằng văn bản của tác giả (`Talya1412`). Các thành phần bên thứ ba giữ nguyên giấy phép gốc của tác giả tương ứng.
 
 > Dự án cộng đồng không chính thức, độc lập với nhà phát triển game. Mọi chỉnh sửa tệp game đều tự sao lưu vào `_Backups\` và có thể hoàn tác trong mục **Khôi phục**.

@@ -138,9 +138,9 @@ RENDERER_EXACT_PAIRS: list[tuple[str, str]] = [
     ('`Tìm "${searchHintTerm}" trên Workshop Web`',
      '`Tìm "${searchHintTerm}" trên kho mod web`'),
 
-    # Hotkey summary (no raw English "Hot reload")
+    # Hotkey summary (no raw English "Hot reload", zero conflict with Silver Palace F1-F6 & mod F7)
     ('F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F7/F10 (Hot reload), Ctrl+Shift+F10 (nạp mod PAK mới).',
-     'F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F6/F10 (nạp nóng), Ctrl+Shift+F10 (nạp mod PAK mới).'),
+     'F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+O (Bảng phủ Mod), F12/F10 (nạp nóng), Ctrl+Shift+F10 (nạp mod PAK mới).'),
 
     # Remaining English t2(...) dynamic / concatenated / template-literal calls (all 40+)
     ('`Add “${name2}” to the Start menu?`',
