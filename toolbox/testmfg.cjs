@@ -59,6 +59,24 @@ for (const panelName of ['ModAuroraManagerPanel', 'ScreenshotManagerPanel', 'Adv
   }
 }
 assert(js.includes('jsxRuntimeExports.jsx(Image$1, { size: 22 })'), 'ScreenshotManagerPanel must use Image$1 Lucide icon, never global window.Image');
+// UX Polish checks: auto-translated ReleaseNotes (Tiếng Việt default), HotkeyAvoidGuide, End default hint, live conflict warning, Plugin FG: Tắt
+assert(preload.includes('translateText:') && cjs.includes('silver:translate-text'), 'Missing silver:translate-text IPC for auto-translated release notes');
+assert(js.includes('sp_rn_vi_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
+assert(js.includes('function HotkeyAvoidGuide(') && js.includes('HotkeyAvoidGuide, {}'), 'KeysPage must render HotkeyAvoidGuide on both tabs');
+assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS5 NR hint must reflect End default and conflict advice');
+assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
+assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
+for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide']) {
+  const fnIdx = js.indexOf(`function ${panelName}(`);
+  assert(fnIdx > 0, `Missing UX polish function: ${panelName}`);
+  const fnEnd = js.indexOf('\nfunction ', fnIdx + 10);
+  const chunk = js.slice(fnIdx, fnEnd > 0 ? fnEnd : fnIdx + 8000);
+  for (const m of chunk.matchAll(/jsxRuntimeExports\.jsxs?\(\s*([A-Z][A-Za-z0-9_$]*)\s*,/g)) {
+    const sym = m[1];
+    const esc = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert(new RegExp(`(?:const|let|var|function)\\s+${esc}(?![A-Za-z0-9_$])`).test(js), `Undefined JSX symbol ${sym} in ${panelName}`);
+  }
+}
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki
