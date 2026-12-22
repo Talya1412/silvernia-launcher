@@ -81,6 +81,34 @@ fn pack_sfx(stub_path: &Path, src_dir: &Path, out_exe: &Path, zstd_level: i32) -
     .to_string())
 }
 
+fn extract_sfx(exe_path: &Path, out_dir: &Path) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TRAILER_LEN: u64 = 56;
+    let mut f = File::open(exe_path).map_err(|e| format!("Failed to open SFX exe: {}", e))?;
+    let total = f.metadata().map_err(|e| e.to_string())?.len();
+    if total < TRAILER_LEN {
+        return Err("Invalid SFX exe (too small).".into());
+    }
+    f.seek(SeekFrom::End(-(TRAILER_LEN as i64))).map_err(|e| e.to_string())?;
+    let mut trailer = [0u8; 56];
+    f.read_exact(&mut trailer).map_err(|e| e.to_string())?;
+    if &trailer[48..56] != SFX_MAGIC {
+        return Err("Invalid SFX magic signature.".into());
+    }
+    let offset = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
+    let len = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
+    if offset + len + TRAILER_LEN != total {
+        return Err("Corrupted SFX payload bounds.".into());
+    }
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let limited = f.take(len);
+    let dec = zstd::stream::read::Decoder::new(limited).map_err(|e| format!("zstd init failed: {}", e))?;
+    let mut ar = tar::Archive::new(dec);
+    ar.unpack(out_dir).map_err(|e| format!("tar unpack failed: {}", e))?;
+    Ok(serde_json::json!({ "ok": true, "exe": exe_path.to_string_lossy(), "out_dir": out_dir.to_string_lossy(), "archive_bytes": len }).to_string())
+}
+
 fn run_cmd(args: &[String]) -> Result<String, String> {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
     match cmd {
@@ -217,6 +245,11 @@ fn run_cmd(args: &[String]) -> Result<String, String> {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(11);
             pack_sfx(&stub, &dir, &out, level)
+        }
+        "extract-sfx" => {
+            let exe = PathBuf::from(arg_val(args, "--exe").ok_or("Missing --exe")?);
+            let out = PathBuf::from(arg_val(args, "--out-dir").ok_or("Missing --out-dir")?);
+            extract_sfx(&exe, &out)
         }
         _ => Err(format!("Unknown command: {}", cmd)),
     }

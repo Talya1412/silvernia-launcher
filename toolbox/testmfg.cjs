@@ -68,7 +68,7 @@ assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
 assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle') && !js.includes('sp-cursor-orb'), 'VFX engine must have no topbar toggle button and no cursor glow orb');
-assert(js.includes('?? "1.7.6.6"'), 'Renderer fallback version must use 1.7.6.6 sub-versioning');
+assert(js.includes('?? "1.7.6.7"'), 'Renderer fallback version must use 1.7.6.7 sub-versioning');
 assert(preload.includes('geminiKeyGet:') && preload.includes('geminiKeySet:') && cjs.includes('silver:gemini-key-get') && cjs.includes('silver:gemini-key-set'), 'Missing optional Gemini translation key IPCs');
 assert(js.includes('typeof installWorkshopMod === "function"'), 'silvernia:// one-click handler must trigger direct install when mod is in catalog');
 assert(preload.includes('fpsOsdGet:') && preload.includes('fpsOsdSet:') && cjs.includes('silver:fps-osd-get') && cjs.includes('silver:fps-osd-set'), 'Missing ReShade 6.8 FPS OSD IPCs');
@@ -76,10 +76,11 @@ assert(js.includes('function ReShadeFpsOsdPanel(') && js.includes('ReShadeFpsOsd
 assert(js.includes('spw-char-box') && js.includes('shownCards.map') && js.includes('decoding: "async"'), 'Missing scalable character picker and progressive Workshop grid');
 assert(js.indexOf('}, p.name)) })') < js.indexOf('GeminiTranslateRow, {}'), 'GeminiTranslateRow must render AFTER Proxy DLL status pills');
 assert(preload.includes('appUpdateCheck:') && cjs.includes('Talya1412/silvernia-launcher') && js.includes('function SilverniaAutoUpdatePanel(') && js.includes('function SilverniaReleaseNotes(') && cjs.includes('targetLang:g.z.enum(["vi","en","zh"])'), 'Missing Silvernia GitHub auto-updater or formatted multilingual release notes');
-assert(preload.includes('autoRepairScan:') && cjs.includes('silver:auto-repair-run') && js.includes('function AutoRepairPanel('), 'Missing Auto-Repair engine');
+assert(preload.includes('autoRepairScan:') && preload.includes('autoRepairLog:') && cjs.includes('silver:auto-repair-export') && cjs.includes('config.lastgood.json') && js.includes('function AutoRepairPanel('), 'Missing Auto-Repair v2 engine');
+assert(preload.includes('agentBridgeStatus:') && cjs.includes('silver:agent-bridge-status') && cjs.includes('timingSafeEqual') && js.includes('function AgentBridgePanel('), 'Missing loopback Agent Bridge');
 assert(preload.includes('securityStatus:') && cjs.includes('silver:security-status') && cjs.includes('safeStorage?.isEncryptionAvailable') && cjs.includes('sandbox:!0'), 'Missing security hardening');
 assert(js.includes('sp-lang-dd') && js.includes('sp-lang-menu'), 'SpLangSwitcher must render as a dropdown');
-for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide', 'ReShadeFpsOsdPanel', 'SilverniaReleaseNotes', 'SilverniaAutoUpdatePanel', 'AutoRepairPanel', 'SpLangSwitcher']) {
+for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide', 'ReShadeFpsOsdPanel', 'SilverniaReleaseNotes', 'SilverniaAutoUpdatePanel', 'AutoRepairPanel', 'AgentBridgePanel', 'SpLangSwitcher']) {
   const fnIdx = js.indexOf(`function ${panelName}(`);
   assert(fnIdx > 0, `Missing UX polish function: ${panelName}`);
   const fnEnd = js.indexOf('\nfunction ', fnIdx + 10);

@@ -1,210 +1,511 @@
 # -*- coding: utf-8 -*-
-"""Comprehensive Self-Healing Auto-Repair Engine for Silvernia Launcher.
+"""Comprehensive Self-Healing Auto-Repair Engine for Silvernia Launcher (v2).
 
-Runs 8 real read-only diagnostics + safe, backup-backed automatic repairs:
-1. Game executable & Win64 layout
-2. Protected Proxy DLLs & loaders (Everlight, UE4SS, ViMod, ReShade, broken ASI)
-3. ReShade.ini integrity, duplicate [FGStats] suppression, search paths & forbidden Insert migration
-4. UE5 Engine.ini hygiene (null bytes, malformed control chars)
-5. Mod trio integrity (.pak/.ucas/.utoc) & stale .tmp/.part cleanup
-6. App JSON configs & caches self-heal (quarantines corrupt JSON as .corrupt-<ts>)
-7. API key DPAPI encryption migration (nexus-api-key.txt, gemini-api-key.txt)
-8. Deep-link protocol (silvernia://) HKCU check & repair
+Runs 12 real read-only diagnostics + safe, backup-backed automatic repairs
+(supports full repair, selective single-check fix, dry-run preview, JSONL audit log,
+and redacted diagnostic report export):
+  1. Wiped/incomplete silver/config.json recovery + rolling config.lastgood.json backups
+  2. Game executable & Launcher.exe layout
+  3. Protected Proxy DLLs & loaders (Everlight, UE4SS, ViMod, ReShade, broken sp_sidekeys.asi)
+  4. DLSS5 NR / MFG 6x runtime integrity & MFGAdaUnlock.ini restore from gfx_persist.json
+  5. ReShade.ini health ([FGStats], search paths, SkipLoadingDisabledEffects, Insert->End, snapshot restore)
+  6. UE5 Engine.ini & GameUserSettings.ini hygiene (null bytes, control chars)
+  7. Stale .tmp/.part cleanup across ~mods, AuroraMods & SpLocalContent
+  8. Mod trio integrity (.pak/.ucas/.utoc) & 0-byte .pak detection across all mod dirs
+  9. Corrupt JSON configs/caches quarantine + stale silver/.sp-*.tmp cleanup (after backup!)
+ 10. Plaintext API key DPAPI encryption migration (nexus-api-key.txt, gemini-api-key.txt)
+ 11. Deep-link protocol (silvernia://) HKCU verification & repair
+ 12. Free disk space check on game & AppData drives
 """
 
 PRELOAD_SNIPPET = (
     'autoRepairScan:()=>s("silver:auto-repair-scan"),'
-    'autoRepairRun:()=>s("silver:auto-repair-run"),'
+    'autoRepairRun:e=>s("silver:auto-repair-run",e),'
+    'autoRepairLog:()=>s("silver:auto-repair-log"),'
+    'autoRepairExport:()=>s("silver:auto-repair-export"),'
 )
 
 MAIN_HANDLERS = r'''
-const _arScanAndFix = async (applyFix) => {
+const _arExists = async (p) => { try { await w.access(p); return true; } catch { return false; } };
+const _arLogPath = () => B.join(m.app.getPath("userData"), "silver", "logs", "auto-repair.log");
+const _arLastGoodPath = () => B.join(m.app.getPath("userData"), "silver", "config.lastgood.json");
+const _arBackupsDir = () => B.join(m.app.getPath("userData"), "silver", "backups");
+const _arAppendLog = async (entry) => {
+  try {
+    const lp = _arLogPath();
+    await w.mkdir(B.dirname(lp), { recursive: true });
+    await w.appendFile(lp, JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf8");
+  } catch {}
+};
+const _arReadJsonSafe = async (fp) => {
+  try { return JSON.parse(await w.readFile(fp, "utf8")); } catch { return null; }
+};
+const _arSaveRollingBackup = async (cfgObj) => {
+  try {
+    if (!cfgObj || typeof cfgObj.gameExe !== "string" || !cfgObj.gameExe.trim()) return false;
+    const lg = _arLastGoodPath();
+    await w.mkdir(B.dirname(lg), { recursive: true });
+    await w.writeFile(lg, JSON.stringify(cfgObj, null, 2), "utf8");
+    const bd = _arBackupsDir();
+    await w.mkdir(bd, { recursive: true });
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const bp = B.join(bd, `config-${ts}.json`);
+    if (!await _arExists(bp)) await w.writeFile(bp, JSON.stringify(cfgObj, null, 2), "utf8");
+    const list = (await w.readdir(bd).catch(() => [])).filter((x) => /^config-.*\.json$/.test(x)).sort();
+    while (list.length > 5) {
+      const old = list.shift();
+      if (old) await w.rm(B.join(bd, old), { force: true }).catch(() => {});
+    }
+    return true;
+  } catch { return false; }
+};
+const _arFindBestConfigBackup = async (userData, mgrDir) => {
+  const cands = [];
+  const pushFile = async (fp, src) => {
+    const j = await _arReadJsonSafe(fp);
+    if (j && typeof j.gameExe === "string" && j.gameExe.trim()) {
+      const stf = await w.stat(fp).catch(() => null);
+      cands.push({ src, fp, data: j, score: (j.gpuPack ? 4 : 0) + (j.games && Object.keys(j.games).length ? 3 : 0), mtime: stf?.mtimeMs || 0 });
+    }
+  };
+  await pushFile(_arLastGoodPath(), "config.lastgood.json");
+  const bd = _arBackupsDir();
+  if (await _arExists(bd)) {
+    const bfs = (await w.readdir(bd).catch(() => [])).filter((x) => /^config-.*\.json$/.test(x)).sort().reverse();
+    for (const f of bfs.slice(0, 5)) await pushFile(B.join(bd, f), `backups/${f}`);
+  }
+  const silverDir = B.join(userData, "silver");
+  if (await _arExists(silverDir)) {
+    const tmps = (await w.readdir(silverDir).catch(() => [])).filter((x) => /^\.sp-.*\.tmp$/i.test(x));
+    for (const f of tmps) await pushFile(B.join(silverDir, f), `silver/${f}`);
+  }
+  if (cands.length) {
+    cands.sort((a, b) => b.score - a.score || b.mtime - a.mtime);
+    return cands[0];
+  }
+  const mgr = await _arReadJsonSafe(B.join(mgrDir, "settings.json"));
+  if (mgr && typeof mgr.game_dir === "string" && mgr.game_dir.trim()) {
+    const exe = B.join(mgr.game_dir, "SilverPalaceClient.exe");
+    if (await z(exe)) {
+      return { src: "SilverPalaceManager/settings.json", fp: B.join(mgrDir, "settings.json"), data: { schemaVersion: 1, gameExe: exe, lang: mgr.lang || "en", games: {}, gpuPack: "rtx2040" }, score: 1, mtime: 0 };
+    }
+  }
+  const snapsDir = B.join(userData, "snapshots");
+  if (await _arExists(snapsDir)) {
+    const sds = (await w.readdir(snapsDir).catch(() => [])).filter((x) => x.startsWith("backup-")).sort().reverse();
+    for (const sd of sds.slice(0, 3)) {
+      const mf = await _arReadJsonSafe(B.join(snapsDir, sd, "manifest.json"));
+      if (mf?.gameDir) {
+        const exe = B.join(mf.gameDir, "SilverPalaceClient.exe");
+        if (await z(exe)) {
+          return { src: `snapshots/${sd}`, fp: B.join(snapsDir, sd, "manifest.json"), data: { schemaVersion: 1, gameExe: exe, lang: "en", games: {}, gpuPack: "rtx2040" }, score: 1, mtime: 0 };
+        }
+      }
+    }
+  }
+  return null;
+};
+const _arWalkModDir = async (dir, depth = 0, out = { orphans: [], tmps: [], zeroPaks: [] }) => {
+  if (depth > 3 || !await _arExists(dir)) return out;
+  const ents = await w.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const fileSet = new Set();
+  const files = [];
+  for (const e of ents) {
+    if (e.isDirectory()) {
+      await _arWalkModDir(B.join(dir, e.name), depth + 1, out);
+    } else if (e.isFile()) {
+      fileSet.add(e.name.toLowerCase());
+      files.push(e.name);
+    }
+  }
+  for (const f of files) {
+    const fl = f.toLowerCase();
+    const fp = B.join(dir, f);
+    if (fl.endsWith(".tmp") || fl.endsWith(".part")) {
+      const stf = await w.stat(fp).catch(() => null);
+      if (stf && Date.now() - stf.mtimeMs > 300000) out.tmps.push(fp);
+    } else if (fl.endsWith(".pak")) {
+      const stf = await w.stat(fp).catch(() => null);
+      if (stf && stf.size === 0) out.zeroPaks.push(fp);
+    } else if (fl.endsWith(".utoc") || fl.endsWith(".ucas")) {
+      const stem = fl.replace(/\.(utoc|ucas)$/, "");
+      if (!fileSet.has(stem + ".pak")) out.orphans.push(fp);
+    }
+  }
+  return out;
+};
+const _arScanAndFix = async (applyFix = false, opts = {}) => {
+  const onlySet = Array.isArray(opts?.only) && opts.only.length ? new Set(opts.only.map(String)) : null;
+  const dryRun = !!opts?.dryRun;
+  const canFix = (id) => applyFix && !dryRun && (!onlySet || onlySet.has(id));
   const items = [];
-  const push = (id, status, title, detail, fixable = false, fixed = false) =>
-    items.push({ id, status, title, detail, fixable, fixed });
+  const actions = [];
+  const push = (id, status, title, detail, fixable = false, fixed = false, needsRestart = false) =>
+    items.push({ id, status, title, detail, fixable, fixed, needsRestart });
   const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const st = await t.core.status().catch(() => null);
-  const gameDir = st?.game?.dir || "";
-  const w64 = gameDir ? UA(gameDir).binDir : "";
-  const running = !!st?.running;
   const userData = m.app.getPath("userData");
   const mgrDir = B.join(process.env.LOCALAPPDATA || "", "SilverPalaceManager");
+  const cfgPath = B.join(userData, "silver", "config.json");
+  const curCfg = await _arReadJsonSafe(cfgPath);
+  const gameDir = st?.game?.dir || (curCfg?.gameExe ? B.dirname(curCfg.gameExe) : "");
+  const w64 = gameDir ? UA(gameDir).binDir : "";
+  const running = !!st?.running;
 
-  // 1. Game executable & Win64 layout
-  if (!gameDir || !w64 || !await z(w64)) {
-    push("game_layout", "warn", { zh: "游戏目录", en: "Game Layout", vi: "Thư mục game" },
-      { zh: "未检测到 Binaries\\Win64，请先在首页选择游戏路径。", en: "Binaries\\Win64 not found. Select your game folder on Home.", vi: "Chưa thấy Binaries\\Win64. Hãy chọn lại thư mục game ở trang Chơi." });
+  // 1. Config integrity, rolling backup & wiped config recovery
+  const cfgHealthy = !!(curCfg && typeof curCfg.gameExe === "string" && curCfg.gameExe.trim() && curCfg.gpuPack);
+  if (cfgHealthy) {
+    if (applyFix || !await _arExists(_arLastGoodPath())) await _arSaveRollingBackup(curCfg);
+    push("config_backup", "ok",
+      { zh: "配置文件与自动备份", en: "Launcher Config & Backup", vi: "Cấu hình & sao lưu launcher" },
+      { zh: "silver/config.json 完整，已保留滚动备份 config.lastgood.json。",
+        en: "silver/config.json intact with rolling config.lastgood.json backup.",
+        vi: "silver/config.json đầy đủ và đã có bản dự phòng config.lastgood.json." });
   } else {
-    const exeOk = await z(B.join(w64, "SilverPalaceClient-Win64-Shipping.exe"));
-    push("game_layout", exeOk ? "ok" : "error", { zh: "游戏主程序", en: "Game Executable", vi: "Tệp thực thi game" },
-      exeOk ? { zh: "SilverPalaceClient-Win64-Shipping.exe 完整。", en: "SilverPalaceClient-Win64-Shipping.exe present.", vi: "SilverPalaceClient-Win64-Shipping.exe đầy đủ." }
-            : { zh: "缺少游戏主程序，请用官方启动器校验。", en: "Missing shipping exe. Verify via official launcher.", vi: "Thiếu file exe chính — hãy kiểm tra bằng launcher gốc." });
+    const bak = await _arFindBestConfigBackup(userData, mgrDir);
+    if (bak) {
+      let fixed = false;
+      if (canFix("config_backup")) {
+        if (await z(cfgPath)) await w.copyFile(cfgPath, cfgPath + `.pre-repair-${ts}`).catch(() => {});
+        const keepLang = (curCfg?.lang && ["en", "vi", "zh"].includes(curCfg.lang)) ? curCfg.lang : (["en", "vi", "zh"].includes(bak.data?.lang) ? bak.data.lang : "en");
+        const merged = { schemaVersion: 1, ...bak.data, lang: keepLang };
+        await w.mkdir(B.dirname(cfgPath), { recursive: true });
+        await w.writeFile(cfgPath, JSON.stringify(merged, null, 2), "utf8");
+        await _arSaveRollingBackup(merged);
+        try { await t.core.deps?.config?.load?.(); } catch {}
+        actions.push(`Restored silver/config.json from ${bak.src}`);
+        fixed = true;
+      }
+      push("config_backup", fixed ? "fixed" : "error",
+        { zh: "配置文件丢失/被重置", en: "Launcher Config Recovery", vi: "Khôi phục cấu hình launcher" },
+        fixed
+          ? { zh: `已从 ${bak.src} 恢复 gameExe / games / gpuPack（保留当前语言），请重启生效。`,
+              en: `Restored gameExe / games / gpuPack from ${bak.src} (language preserved). Restart to refresh UI.`,
+              vi: `Đã khôi phục gameExe / games / gpuPack từ ${bak.src} (giữ ngôn ngữ hiện tại). Khởi động lại để áp dụng.` }
+          : { zh: `检测到 silver/config.json 被重置，可从 ${bak.src} 一键恢复。`,
+              en: `silver/config.json is empty/incomplete. Recoverable from ${bak.src}.`,
+              vi: `silver/config.json bị mất/trống — có thể khôi phục từ ${bak.src}.` },
+        true, fixed, fixed);
+    } else {
+      push("config_backup", "warn",
+        { zh: "配置文件未设置", en: "Launcher Config Recovery", vi: "Khôi phục cấu hình launcher" },
+        { zh: "尚未选择游戏目录，也没有找到历史备份。",
+          en: "No game path configured and no previous backup found.",
+          vi: "Chưa chọn thư mục game và chưa có bản sao lưu trước đó." });
+    }
   }
 
-  // 2. Protected Proxy DLLs & loaders
-  if (w64 && await z(w64)) {
+  // 2. Game executable & Win64 layout
+  if (!gameDir || !w64 || !await _arExists(w64)) {
+    push("game_layout", "warn",
+      { zh: "游戏目录", en: "Game Layout", vi: "Thư mục game" },
+      { zh: "未检测到 Binaries\\Win64，请先在首页选择游戏路径。",
+        en: "Binaries\\Win64 not found. Select your game folder on Play.",
+        vi: "Chưa thấy Binaries\\Win64. Hãy chọn lại thư mục game ở trang Chơi." });
+  } else {
+    const exeOk = await z(B.join(w64, "SilverPalaceClient-Win64-Shipping.exe"));
+    const cliOk = await z(B.join(gameDir, "SilverPalaceClient.exe"));
+    const lchOk = await z(B.join(B.dirname(gameDir), "Launcher.exe"));
+    push("game_layout", exeOk ? "ok" : "error",
+      { zh: "游戏主程序与目录", en: "Game Executable & Layout", vi: "Tệp thực thi & bố cục game" },
+      exeOk
+        ? { zh: `主程序完整 · Client: ${cliOk ? "OK" : "缺"} · Official Launcher: ${lchOk ? "OK" : "未找到"}`,
+            en: `Shipping exe OK · Client: ${cliOk ? "OK" : "missing"} · Official Launcher: ${lchOk ? "OK" : "not found"}`,
+            vi: `Shipping exe OK · Client: ${cliOk ? "OK" : "thiếu"} · Launcher gốc: ${lchOk ? "OK" : "không thấy"}` }
+        : { zh: "缺少游戏主程序，请用官方启动器校验。",
+            en: "Missing shipping exe. Verify via official launcher.",
+            vi: "Thiếu file exe chính — hãy kiểm tra bằng launcher gốc." });
+  }
+
+  // 3. Protected Proxy DLLs & loaders
+  if (w64 && await _arExists(w64)) {
     const ev = [];
     for (const s of ["dbghelp.dll", "winmm.dll", "version.dll"]) {
       const inf = await _auIdentifyProxy(B.join(w64, s));
       if (inf.owner === "everlight") ev.push(s);
     }
+    const zeroDlls = [];
+    for (const d of ["dwmapi.dll", "d3d12.dll", "xinput1_4.dll", "dbghelp.dll"]) {
+      const dp = B.join(w64, d);
+      if (await z(dp)) {
+        const stf = await w.stat(dp).catch(() => null);
+        if (stf && stf.size === 0) zeroDlls.push(d);
+      }
+    }
     const hasUe4ss = await z(B.join(w64, "dwmapi.dll"));
     const hasRs = await z(B.join(w64, "d3d12.dll"));
+    const hasMl = await z(B.join(w64, "ModLoader", "ModLoader.asi"));
     const brokenAsi = await z(B.join(w64, "Everlight", "Plugins", "sp_sidekeys.asi"));
-    if (ev.length > 1) {
-      push("proxy_dlls", "warn", { zh: "Proxy DLL 冲突", en: "Proxy DLLs", vi: "Proxy DLL bảo vệ" },
-        { zh: `检测到多个 Everlight 代理 DLL：${ev.join(", ")}。`, en: `Multiple Everlight proxies detected: ${ev.join(", ")}.`, vi: `Phát hiện trùng Proxy DLL Everlight: ${ev.join(", ")}.` });
+    if (zeroDlls.length) {
+      push("proxy_dlls", "error",
+        { zh: "受保护 DLL 损坏", en: "Protected Proxy DLLs", vi: "Proxy DLL bảo vệ" },
+        { zh: `检测到 0 字节损坏 DLL：${zeroDlls.join(", ")}。`,
+          en: `Corrupt 0-byte DLL(s) detected: ${zeroDlls.join(", ")}.`,
+          vi: `Phát hiện DLL 0 byte bị hỏng: ${zeroDlls.join(", ")}.` });
+    } else if (ev.length > 1) {
+      push("proxy_dlls", "warn",
+        { zh: "Proxy DLL 冲突", en: "Proxy DLLs", vi: "Proxy DLL bảo vệ" },
+        { zh: `检测到多个 Everlight 代理 DLL：${ev.join(", ")}。`,
+          en: `Multiple Everlight proxies detected: ${ev.join(", ")}.`,
+          vi: `Phát hiện trùng Proxy DLL Everlight: ${ev.join(", ")}.` });
     } else if (brokenAsi) {
       let fixed = false;
-      if (applyFix && !running) {
+      if (canFix("proxy_dlls") && !running) {
         const bp = B.join(w64, "Everlight", "Plugins", "sp_sidekeys.asi");
         await w.rename(bp, bp + `.disabled-${ts}`).catch(() => {});
         fixed = !await z(bp);
+        if (fixed) actions.push("Disabled broken sp_sidekeys.asi");
       }
-      push("proxy_dlls", fixed ? "fixed" : "warn", { zh: "损坏插件检测", en: "Proxy DLLs & ASI", vi: "Proxy DLL & ASI" },
-        fixed ? { zh: "已安全禁用已知损坏的 sp_sidekeys.asi。", en: "Safely disabled known broken sp_sidekeys.asi.", vi: "Đã vô hiệu hóa an toàn sp_sidekeys.asi bị lỗi." }
-              : { zh: "检测到已知崩溃插件 sp_sidekeys.asi。", en: "Known broken plugin sp_sidekeys.asi detected.", vi: "Phát hiện plugin gây lỗi sp_sidekeys.asi." },
+      push("proxy_dlls", fixed ? "fixed" : "warn",
+        { zh: "损坏插件检测", en: "Proxy DLLs & ASI", vi: "Proxy DLL & ASI" },
+        fixed
+          ? { zh: "已安全禁用已知损坏的 sp_sidekeys.asi。", en: "Safely disabled known broken sp_sidekeys.asi.", vi: "Đã vô hiệu hóa an toàn sp_sidekeys.asi bị lỗi." }
+          : { zh: "检测到已知崩溃插件 sp_sidekeys.asi。", en: "Known broken plugin sp_sidekeys.asi detected.", vi: "Phát hiện plugin gây lỗi sp_sidekeys.asi." },
         true, fixed);
     } else {
-      push("proxy_dlls", "ok", { zh: "受保护 Proxy DLL", en: "Protected Proxy DLLs", vi: "Proxy DLL bảo vệ" },
-        { zh: `Everlight: ${ev[0] || "无"} · UE4SS: ${hasUe4ss ? "正常" : "无"} · ReShade: ${hasRs ? "正常" : "无"}`,
-          en: `Everlight: ${ev[0] || "none"} · UE4SS: ${hasUe4ss ? "OK" : "none"} · ReShade: ${hasRs ? "OK" : "none"}`,
-          vi: `Everlight: ${ev[0] || "trống"} · UE4SS: ${hasUe4ss ? "OK" : "trống"} · ReShade: ${hasRs ? "OK" : "trống"}` });
+      push("proxy_dlls", "ok",
+        { zh: "受保护 Proxy DLL", en: "Protected Proxy DLLs", vi: "Proxy DLL bảo vệ" },
+        { zh: `Everlight: ${ev[0] || "无"} · ModLoader: ${hasMl ? "OK" : "无"} · UE4SS: ${hasUe4ss ? "OK" : "无"} · ReShade: ${hasRs ? "OK" : "无"}`,
+          en: `Everlight: ${ev[0] || "none"} · ModLoader: ${hasMl ? "OK" : "none"} · UE4SS: ${hasUe4ss ? "OK" : "none"} · ReShade: ${hasRs ? "OK" : "none"}`,
+          vi: `Everlight: ${ev[0] || "trống"} · ModLoader: ${hasMl ? "OK" : "trống"} · UE4SS: ${hasUe4ss ? "OK" : "trống"} · ReShade: ${hasRs ? "OK" : "trống"}` });
     }
   }
 
-  // 3. ReShade.ini integrity, duplicate [FGStats], search paths & forbidden Insert key
+  // 4. DLSS5 NR & MFG 6x runtime integrity + MFGAdaUnlock.ini restore
+  if (w64 && await _arExists(w64)) {
+    const rtFiles = ["dlss5-nr.addon64", "renodx-mfgunlock.addon64", "nvngx_dlssnr.dll"];
+    const present = [];
+    const broken = [];
+    for (const f of rtFiles) {
+      const fp = B.join(w64, f);
+      if (await z(fp)) {
+        const stf = await w.stat(fp).catch(() => null);
+        if (!stf || stf.size === 0) broken.push(f);
+        else present.push(f);
+      }
+    }
+    const adaPath = B.join(w64, "MFGAdaUnlock.ini");
+    const hasMfg = present.includes("renodx-mfgunlock.addon64");
+    const persist = await _arReadJsonSafe(B.join(mgrDir, "gfx_persist.json"));
+    const missAda = hasMfg && !await z(adaPath) && !!persist?.mfg_ada_ini;
+    if (broken.length) {
+      push("dlss_mfg_runtime", "error",
+        { zh: "DLSS5 / MFG 运行时", en: "DLSS5 & MFG Runtime", vi: "DLSS5 & MFG Runtime" },
+        { zh: `检测到 0 字节损坏文件：${broken.join(", ")}。`,
+          en: `Corrupt 0-byte runtime file(s): ${broken.join(", ")}.`,
+          vi: `Tệp runtime 0 byte bị hỏng: ${broken.join(", ")}.` });
+    } else if (missAda) {
+      let fixed = false;
+      if (canFix("dlss_mfg_runtime") && !running) {
+        await w.writeFile(adaPath, String(persist.mfg_ada_ini), "utf8");
+        fixed = true;
+        actions.push("Restored MFGAdaUnlock.ini from gfx_persist.json");
+      }
+      push("dlss_mfg_runtime", fixed ? "fixed" : "warn",
+        { zh: "DLSS5 / MFG 运行时", en: "DLSS5 & MFG Runtime", vi: "DLSS5 & MFG Runtime" },
+        fixed
+          ? { zh: "已从 gfx_persist.json 恢复 MFGAdaUnlock.ini。", en: "Restored MFGAdaUnlock.ini from gfx_persist.json.", vi: "Đã khôi phục MFGAdaUnlock.ini từ gfx_persist.json." }
+          : { zh: "缺少 MFGAdaUnlock.ini，可从持久化备份一键恢复。", en: "MFGAdaUnlock.ini missing — recoverable from gfx_persist.json.", vi: "Thiếu MFGAdaUnlock.ini — có thể khôi phục từ gfx_persist.json." },
+        true, fixed);
+    } else {
+      push("dlss_mfg_runtime", "ok",
+        { zh: "DLSS5 / MFG 运行时", en: "DLSS5 & MFG Runtime", vi: "DLSS5 & MFG Runtime" },
+        { zh: present.length ? `完整 (${present.length}/3 组件已就绪)` : "未安装可选 DLSS5/MFG 组件（正常）。",
+          en: present.length ? `Healthy (${present.length}/3 runtime files OK).` : "Optional DLSS5/MFG runtime not installed.",
+          vi: present.length ? `Đầy đủ (${present.length}/3 tệp runtime OK).` : "Chưa cài DLSS5/MFG (bình thường)." });
+    }
+  }
+
+  // 5. ReShade.ini integrity, duplicate [FGStats], search paths, SkipLoadingDisabledEffects & Insert migration
   if (w64 && await z(B.join(w64, "ReShade.ini"))) {
     const iniPath = B.join(w64, "ReShade.ini");
     let raw = await w.readFile(iniPath, "utf8").catch(() => "");
     const issues = [];
-    if (PA(raw, "FGStats", "Show") === "1") issues.push("fgstats");
-    if (!PA(raw, "GENERAL", "EffectSearchPaths")) issues.push("fxpath");
-    if (!PA(raw, "GENERAL", "TextureSearchPaths")) issues.push("txpath");
-    const badInsert = PA(raw, "INPUT", "KeyFPS") === "45,0,0,0" || PA(raw, "RenoDX.DLSS5", "NRToggleKey") === "45,0,0,0";
-    if (badInsert) issues.push("insert");
+    if (!raw.trim()) issues.push("empty");
+    else {
+      if (PA(raw, "FGStats", "Show") === "1") issues.push("fgstats");
+      if (!PA(raw, "GENERAL", "EffectSearchPaths")) issues.push("fxpath");
+      if (!PA(raw, "GENERAL", "TextureSearchPaths")) issues.push("txpath");
+      if (PA(raw, "GENERAL", "SkipLoadingDisabledEffects") !== "1") issues.push("skipfx");
+      if (PA(raw, "INPUT", "KeyFPS") === "45,0,0,0" || PA(raw, "RenoDX.DLSS5", "NRToggleKey") === "45,0,0,0") issues.push("insert");
+    }
     if (issues.length) {
       let fixed = false;
-      if (applyFix && !running) {
-        await w.copyFile(iniPath, iniPath + `.bak-${ts}`).catch(() => {});
-        const isCrlf = raw.includes("\r\n");
-        if (issues.includes("fgstats")) raw = ne(raw, "FGStats", { Show: "0" });
-        if (issues.includes("fxpath")) raw = ne(raw, "GENERAL", { EffectSearchPaths: ".\\DLSS5-XeFG-ReShade\\Shaders\\**,.\\reshade-shaders\\Shaders\\**" });
-        if (issues.includes("txpath")) raw = ne(raw, "GENERAL", { TextureSearchPaths: ".\\DLSS5-XeFG-ReShade\\Textures\\**,.\\reshade-shaders\\Textures\\**" });
-        if (PA(raw, "INPUT", "KeyFPS") === "45,0,0,0") raw = ne(raw, "INPUT", { KeyFPS: "121,1,0,0" });
-        if (PA(raw, "RenoDX.DLSS5", "NRToggleKey") === "45,0,0,0") raw = ne(raw, "RenoDX.DLSS5", { NRToggleKey: "35,0,0,0" });
-        if (isCrlf) raw = raw.replace(/\r?\n/g, "\r\n");
-        await w.writeFile(iniPath, raw, "utf8");
-        fixed = true;
+      if (canFix("reshade_ini") && !running) {
+        if (raw.trim()) await w.copyFile(iniPath, iniPath + `.bak-${ts}`).catch(() => {});
+        if (issues.includes("empty")) {
+          const snapsDir = B.join(userData, "snapshots");
+          let rest = "";
+          if (await _arExists(snapsDir)) {
+            const sds = (await w.readdir(snapsDir).catch(() => [])).filter((x) => x.startsWith("backup-")).sort().reverse();
+            for (const sd of sds) {
+              const cand = B.join(snapsDir, sd, "win64", "ReShade.ini");
+              if (await z(cand)) { rest = await w.readFile(cand, "utf8").catch(() => ""); if (rest.trim()) break; }
+            }
+          }
+          if (rest.trim()) { await w.writeFile(iniPath, rest, "utf8"); fixed = true; actions.push("Restored empty ReShade.ini from snapshot"); }
+        } else {
+          const isCrlf = raw.includes("\r\n");
+          if (issues.includes("fgstats")) raw = ne(raw, "FGStats", { Show: "0" });
+          if (issues.includes("fxpath")) raw = ne(raw, "GENERAL", { EffectSearchPaths: ".\\DLSS5-XeFG-ReShade\\Shaders\\**,.\\reshade-shaders\\Shaders\\**" });
+          if (issues.includes("txpath")) raw = ne(raw, "GENERAL", { TextureSearchPaths: ".\\DLSS5-XeFG-ReShade\\Textures\\**,.\\reshade-shaders\\Textures\\**" });
+          if (issues.includes("skipfx")) raw = ne(raw, "GENERAL", { SkipLoadingDisabledEffects: "1" });
+          if (PA(raw, "INPUT", "KeyFPS") === "45,0,0,0") raw = ne(raw, "INPUT", { KeyFPS: "121,1,0,0" });
+          if (PA(raw, "RenoDX.DLSS5", "NRToggleKey") === "45,0,0,0") raw = ne(raw, "RenoDX.DLSS5", { NRToggleKey: "35,0,0,0" });
+          if (isCrlf) raw = raw.replace(/\r?\n/g, "\r\n");
+          await w.writeFile(iniPath, raw, "utf8");
+          fixed = true;
+          actions.push(`Repaired ReShade.ini (${issues.join(", ")})`);
+        }
       }
-      push("reshade_ini", fixed ? "fixed" : "warn", { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
-        fixed ? { zh: `已备份并修复：${issues.join(", ")}。`, en: `Backed up and repaired: ${issues.join(", ")}.`, vi: `Đã sao lưu & sửa: ${issues.join(", ")}.` }
-              : { zh: `发现需修复项：${issues.join(", ")}。`, en: `Needs repair: ${issues.join(", ")}.`, vi: `Cần sửa: ${issues.join(", ")}.` },
+      push("reshade_ini", fixed ? "fixed" : "warn",
+        { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
+        fixed
+          ? { zh: `已备份并修复：${issues.join(", ")}。`, en: `Backed up and repaired: ${issues.join(", ")}.`, vi: `Đã sao lưu & sửa: ${issues.join(", ")}.` }
+          : { zh: `发现需修复项：${issues.join(", ")}。`, en: `Needs repair: ${issues.join(", ")}.`, vi: `Cần sửa: ${issues.join(", ")}.` },
         true, fixed);
     } else {
-      push("reshade_ini", "ok", { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
-        { zh: "路径、OSD 与热键配置健康。", en: "Search paths, OSD, and hotkeys are clean.", vi: "Đường dẫn, OSD & phím tắt sạch sẽ." });
+      push("reshade_ini", "ok",
+        { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
+        { zh: "路径、OSD、SkipLoadingDisabledEffects 与热键均健康。", en: "Paths, OSD, SkipLoadingDisabledEffects & hotkeys are healthy.", vi: "Đường dẫn, OSD, tối ưu nạp shader & phím tắt đều sạch." });
     }
   } else {
-    push("reshade_ini", "ok", { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
+    push("reshade_ini", "ok",
+      { zh: "ReShade.ini 配置", en: "ReShade.ini Health", vi: "Cấu hình ReShade.ini" },
       { zh: "尚未安装 ReShade（跳过）。", en: "ReShade not installed (skipped).", vi: "Chưa cài ReShade (bỏ qua)." });
   }
 
-  // 4. UE5 Engine.ini hygiene
+  // 6. UE5 Engine.ini & GameUserSettings.ini hygiene
   if (gameDir) {
-    const engPath = B.join(gameDir, "SilverPalace", "Saved", "Config", "WindowsClient", "Engine.ini");
-    if (await z(engPath)) {
-      const buf = await w.readFile(engPath).catch(() => Buffer.alloc(0));
-      const hasNull = buf.includes(0);
-      if (hasNull) {
-        let fixed = false;
-        if (applyFix && !running) {
-          await w.copyFile(engPath, engPath + `.bak-${ts}`).catch(() => {});
-          const cleaned = buf.filter((b) => b !== 0).toString("utf8");
-          await w.writeFile(engPath, cleaned, "utf8");
-          fixed = true;
+    const cfgDir = B.join(gameDir, "SilverPalace", "Saved", "Config", "WindowsClient");
+    const badInis = [];
+    for (const nm of ["Engine.ini", "GameUserSettings.ini"]) {
+      const fp = B.join(cfgDir, nm);
+      if (!await z(fp)) continue;
+      const buf = await w.readFile(fp).catch(() => Buffer.alloc(0));
+      if (buf.includes(0)) badInis.push({ nm, fp, buf });
+    }
+    if (badInis.length) {
+      let fixed = false;
+      if (canFix("engine_ini") && !running) {
+        for (const it of badInis) {
+          await w.copyFile(it.fp, it.fp + `.bak-${ts}`).catch(() => {});
+          const cleaned = it.buf.filter((b) => b !== 0).toString("utf8");
+          await w.writeFile(it.fp, cleaned, "utf8");
         }
-        push("engine_ini", fixed ? "fixed" : "warn", { zh: "UE5 Engine.ini", en: "UE5 Engine.ini", vi: "UE5 Engine.ini" },
-          fixed ? { zh: "已备份并清理空字节。", en: "Backed up and stripped null bytes.", vi: "Đã sao lưu & dọn ký tự rỗng bị hỏng." }
-                : { zh: "检测到损坏空字节。", en: "Corrupt null bytes detected.", vi: "Phát hiện ký tự null làm hỏng tệp." },
-          true, fixed);
-      } else {
-        push("engine_ini", "ok", { zh: "UE5 Engine.ini", en: "UE5 Engine.ini", vi: "UE5 Engine.ini" },
-          { zh: "文件编码与结构正常。", en: "Encoding and structure look healthy.", vi: "Cấu trúc & mã hóa bình thường." });
+        actions.push(`Stripped null bytes from ${badInis.map((x) => x.nm).join(", ")}`);
+        fixed = true;
       }
+      push("engine_ini", fixed ? "fixed" : "warn",
+        { zh: "UE5 INI 配置卫生", en: "UE5 INI Health", vi: "Vệ sinh INI UE5" },
+        fixed
+          ? { zh: `已备份并清理 ${badInis.map((x) => x.nm).join(", ")} 空字节。`, en: `Backed up and cleaned null bytes in ${badInis.map((x) => x.nm).join(", ")}.`, vi: `Đã sao lưu & dọn null bytes trong ${badInis.map((x) => x.nm).join(", ")}.` }
+          : { zh: `检测到损坏空字节：${badInis.map((x) => x.nm).join(", ")}。`, en: `Corrupt null bytes in ${badInis.map((x) => x.nm).join(", ")}.`, vi: `Phát hiện byte rỗng hỏng trong ${badInis.map((x) => x.nm).join(", ")}.` },
+        true, fixed);
+    } else {
+      push("engine_ini", "ok",
+        { zh: "UE5 INI 配置卫生", en: "UE5 INI Health", vi: "Vệ sinh INI UE5" },
+        { zh: "Engine.ini / GameUserSettings.ini 编码健康。", en: "Engine.ini & GameUserSettings.ini encoding looks clean.", vi: "Cấu trúc Engine.ini & GameUserSettings.ini bình thường." });
     }
   }
 
-  // 5. Mod trio integrity (.pak/.ucas/.utoc) & stale .tmp/.part leftovers
+  // 7 & 8. Mod temp leftovers + trio integrity across ~mods, AuroraMods & SpLocalContent
   if (gameDir) {
-    const modsDir = B.join(gameDir, "SilverPalace", "Content", "Paks", "~mods");
-    if (await z(modsDir)) {
-      const entries = await w.readdir(modsDir).catch(() => []);
-      const set = new Set(entries.map((x) => x.toLowerCase()));
-      const orphans = [];
-      const tmps = [];
-      for (const f of entries) {
-        const fl = f.toLowerCase();
-        if (fl.endsWith(".tmp") || fl.endsWith(".part")) {
-          const stf = await w.stat(B.join(modsDir, f)).catch(() => null);
-          if (stf && Date.now() - stf.mtimeMs > 300000) tmps.push(f);
-        } else if (fl.endsWith(".utoc") || fl.endsWith(".ucas")) {
-          const stem = fl.replace(/\.(utoc|ucas)$/, "");
-          if (!set.has(stem + ".pak")) orphans.push(f);
-        }
+    const scanDirs = [
+      B.join(gameDir, "SilverPalace", "Content", "Paks", "~mods"),
+      B.join(gameDir, "SilverPalace", "Content", "Paks", "AuroraMods"),
+      B.join(gameDir, "SilverPalace", "Mods", "SpLocalContent", "Content", "Paks", "WindowsClient"),
+    ];
+    const agg = { orphans: [], tmps: [], zeroPaks: [] };
+    for (const d of scanDirs) await _arWalkModDir(d, 0, agg);
+    if (agg.tmps.length) {
+      let fixed = false;
+      if (canFix("mod_tmp") && !running) {
+        for (const f of agg.tmps) await w.rm(f, { force: true }).catch(() => {});
+        actions.push(`Removed ${agg.tmps.length} stale mod .tmp/.part files`);
+        fixed = true;
       }
-      if (tmps.length) {
-        let fixed = false;
-        if (applyFix && !running) {
-          for (const f of tmps) await w.rm(B.join(modsDir, f), { force: true }).catch(() => {});
-          fixed = true;
-        }
-        push("mod_tmp", fixed ? "fixed" : "warn", { zh: "残留临时文件", en: "Stale Mod Temp Files", vi: "Tệp tạm sót trong ~mods" },
-          fixed ? { zh: `已清理 ${tmps.length} 个残留临时文件。`, en: `Removed ${tmps.length} stale temp files.`, vi: `Đã dọn ${tmps.length} tệp .tmp/.part sót.` }
-                : { zh: `发现 ${tmps.length} 个 .tmp/.part 残留文件。`, en: `Found ${tmps.length} leftover .tmp/.part files.`, vi: `Thấy ${tmps.length} tệp .tmp/.part sót.` },
-          true, fixed);
-      } else {
-        push("mod_tmp", "ok", { zh: "残留临时文件", en: "Stale Mod Temp Files", vi: "Tệp tạm sót trong ~mods" },
-          { zh: "无残留临时文件。", en: "No stale temp files found.", vi: "Không có tệp tạm rác." });
-      }
-      push("mod_trio", orphans.length ? "warn" : "ok", { zh: "Mod 文件完整性", en: "Mod Trio Integrity", vi: "Toàn vẹn bộ 3 .pak/.ucas/.utoc" },
-        orphans.length ? { zh: `发现 ${orphans.length} 个缺少 .pak 的孤立文件：${orphans.slice(0, 3).join(", ")}`, en: `${orphans.length} orphan .ucas/.utoc without .pak: ${orphans.slice(0, 3).join(", ")}`, vi: `${orphans.length} tệp .ucas/.utoc thiếu .pak: ${orphans.slice(0, 3).join(", ")}` }
-                       : { zh: "所有 Mod .pak/.ucas/.utoc 成对完整。", en: "All .pak/.ucas/.utoc mod trios are paired.", vi: "Mọi bộ mod .pak/.ucas/.utoc đều khớp nhau." });
+      push("mod_tmp", fixed ? "fixed" : "warn",
+        { zh: "Mod 残留临时文件", en: "Stale Mod Temp Files", vi: "Tệp tạm sót trong thư mục Mod" },
+        fixed
+          ? { zh: `已清理 ${agg.tmps.length} 个残留临时文件。`, en: `Removed ${agg.tmps.length} stale .tmp/.part file(s).`, vi: `Đã dọn ${agg.tmps.length} tệp .tmp/.part sót.` }
+          : { zh: `发现 ${agg.tmps.length} 个 .tmp/.part 残留文件。`, en: `Found ${agg.tmps.length} leftover .tmp/.part file(s).`, vi: `Thấy ${agg.tmps.length} tệp .tmp/.part sót.` },
+        true, fixed);
+    } else {
+      push("mod_tmp", "ok",
+        { zh: "Mod 残留临时文件", en: "Stale Mod Temp Files", vi: "Tệp tạm sót trong thư mục Mod" },
+        { zh: "已扫描 ~mods / AuroraMods / SpLocalContent，无残留临时文件。", en: "Scanned ~mods, AuroraMods & SpLocalContent — no temp leftovers.", vi: "Đã quét ~mods / AuroraMods / SpLocalContent — sạch tệp tạm." });
     }
+    const trioBad = agg.orphans.length + agg.zeroPaks.length;
+    push("mod_trio", trioBad ? "warn" : "ok",
+      { zh: "Mod 文件完整性", en: "Mod Trio & PAK Integrity", vi: "Toàn vẹn bộ 3 .pak/.ucas/.utoc" },
+      trioBad
+        ? { zh: `发现 ${agg.orphans.length} 个孤立 .ucas/.utoc，${agg.zeroPaks.length} 个 0 字节 .pak。`,
+            en: `${agg.orphans.length} orphan .ucas/.utoc, ${agg.zeroPaks.length} zero-byte .pak file(s).`,
+            vi: `${agg.orphans.length} tệp .ucas/.utoc thiếu .pak, ${agg.zeroPaks.length} tệp .pak 0 byte.` }
+        : { zh: "所有 Mod .pak/.ucas/.utoc 成对完整且非空。", en: "All .pak/.ucas/.utoc mod trios are paired and non-empty.", vi: "Mọi bộ mod .pak/.ucas/.utoc đều khớp và hợp lệ." });
   }
 
-  // 6. Corrupt JSON configs & caches self-heal
+  // 9. Corrupt JSON configs/caches + stale silver/.sp-*.tmp cleanup
   const jsonPaths = [
     B.join(userData, "config.json"),
-    B.join(userData, "silver", "config.json"),
+    cfgPath,
     B.join(userData, "silver-workshop-cache.json"),
     B.join(userData, "silver-workshop-extra-cache.json"),
+    B.join(userData, "silver-workshop-installed.json"),
+    B.join(userData, "silver-extra-mods.json"),
     B.join(userData, "silver-mod-meta.json"),
     B.join(userData, "silver-mod-queue.json"),
+    B.join(userData, "silvernia-update.json"),
     B.join(mgrDir, "gfx_persist.json"),
-    B.join(mgrDir, "start_btn_cache.json")
+    B.join(mgrDir, "start_btn_cache.json"),
+    B.join(mgrDir, "settings.json"),
   ];
   const badJsons = [];
   for (const jp of jsonPaths) {
     if (!await z(jp)) continue;
     try { JSON.parse(await w.readFile(jp, "utf8")); } catch { badJsons.push(jp); }
   }
-  if (badJsons.length) {
+  const staleSpTmps = [];
+  const silverDir = B.join(userData, "silver");
+  if (await _arExists(silverDir)) {
+    for (const f of await w.readdir(silverDir).catch(() => [])) {
+      if (!/^\.sp-.*\.tmp$/i.test(f)) continue;
+      const fp = B.join(silverDir, f);
+      const stf = await w.stat(fp).catch(() => null);
+      if (stf && Date.now() - stf.mtimeMs > 600000) staleSpTmps.push(fp);
+    }
+  }
+  if (badJsons.length || staleSpTmps.length) {
     let fixed = false;
-    if (applyFix) {
+    if (canFix("json_caches")) {
+      if (staleSpTmps.length && !await z(_arLastGoodPath())) {
+        const bak = await _arFindBestConfigBackup(userData, mgrDir);
+        if (bak?.data?.gameExe) await _arSaveRollingBackup(bak.data);
+      }
       for (const jp of badJsons) await w.rename(jp, jp + `.corrupt-${ts}`).catch(() => {});
+      for (const tp of staleSpTmps) await w.rm(tp, { force: true }).catch(() => {});
+      if (badJsons.length) actions.push(`Quarantined ${badJsons.length} corrupt JSON file(s)`);
+      if (staleSpTmps.length) actions.push(`Cleaned ${staleSpTmps.length} stale .sp-*.tmp file(s)`);
       fixed = true;
     }
-    push("json_caches", fixed ? "fixed" : "error", { zh: "缓存与配置 JSON", en: "Config & Cache JSON", vi: "Tệp JSON cấu hình & cache" },
-      fixed ? { zh: `已隔离 ${badJsons.length} 个损坏 JSON（重启自动重建）。`, en: `Quarantined ${badJsons.length} corrupt JSON files (auto-rebuilt).`, vi: `Đã cách ly ${badJsons.length} tệp JSON lỗi (tự tạo lại).` }
-            : { zh: `检测到 ${badJsons.length} 个损坏 JSON 文件。`, en: `Detected ${badJsons.length} corrupt JSON files.`, vi: `Phát hiện ${badJsons.length} tệp JSON hỏng.` },
+    push("json_caches", fixed ? "fixed" : (badJsons.length ? "error" : "warn"),
+      { zh: "JSON 配置与临时文件", en: "Config JSON & Temp Hygiene", vi: "JSON cấu hình & tệp .sp-*.tmp" },
+      fixed
+        ? { zh: `已隔离 ${badJsons.length} 个损坏 JSON、清理 ${staleSpTmps.length} 个过期 .sp-*.tmp（已先保底备份）。`,
+            en: `Quarantined ${badJsons.length} corrupt JSON(s) & cleaned ${staleSpTmps.length} stale .sp-*.tmp (backup preserved first).`,
+            vi: `Đã cách ly ${badJsons.length} JSON lỗi & dọn ${staleSpTmps.length} tệp .sp-*.tmp cũ (đã sao lưu an toàn trước).` }
+        : { zh: `发现 ${badJsons.length} 个损坏 JSON、${staleSpTmps.length} 个残留 .sp-*.tmp。`,
+            en: `${badJsons.length} corrupt JSON(s), ${staleSpTmps.length} stale .sp-*.tmp file(s).`,
+            vi: `Phát hiện ${badJsons.length} JSON hỏng, ${staleSpTmps.length} tệp .sp-*.tmp sót.` },
       true, fixed);
   } else {
-    push("json_caches", "ok", { zh: "缓存与配置 JSON", en: "Config & Cache JSON", vi: "Tệp JSON cấu hình & cache" },
-      { zh: "所有配置文件与缓存解析正常。", en: "All configs and caches parse cleanly.", vi: "Tất cả cấu hình & cache đều hợp lệ." });
+    push("json_caches", "ok",
+      { zh: "JSON 配置与临时文件", en: "Config JSON & Temp Hygiene", vi: "JSON cấu hình & tệp .sp-*.tmp" },
+      { zh: "12 项配置/缓存 JSON 均有效，无残留临时文件。", en: "All 12 configs/caches parse cleanly with no leftover temps.", vi: "12 tệp JSON cấu hình & cache hợp lệ, không còn tệp tạm." });
   }
 
-  // 7. Plaintext API key DPAPI migration
+  // 10. Plaintext API key DPAPI migration
   const keyFiles = [
     ["Nexus", _wsNexusKeyFile],
     ["Gemini", B.resolve(userData, "gemini-api-key.txt")]
@@ -217,20 +518,24 @@ const _arScanAndFix = async (applyFix) => {
   }
   if (plainKeys.length && m.safeStorage?.isEncryptionAvailable?.()) {
     let fixed = false;
-    if (applyFix) {
+    if (canFix("key_encryption")) {
       for (const [, kf, raw] of plainKeys) await _secEncWrite(kf, raw);
+      actions.push(`DPAPI-encrypted ${plainKeys.length} API key(s)`);
       fixed = true;
     }
-    push("key_encryption", fixed ? "fixed" : "warn", { zh: "API Key 安全加密", en: "API Key Encryption", vi: "Mã hóa API Key (DPAPI)" },
-      fixed ? { zh: `已使用 Windows DPAPI 加密 ${plainKeys.length} 个密钥。`, en: `Encrypted ${plainKeys.length} API key(s) with Windows DPAPI.`, vi: `Đã mã hóa ${plainKeys.length} API key bằng Windows DPAPI.` }
-            : { zh: `${plainKeys.length} 个密钥为明文存储，建议立即加密。`, en: `${plainKeys.length} key(s) stored in plaintext — click Auto-Repair to encrypt.`, vi: `${plainKeys.length} API key chưa mã hóa — bấm Tự sửa để bảo vệ.` },
+    push("key_encryption", fixed ? "fixed" : "warn",
+      { zh: "API Key 安全加密", en: "API Key Encryption", vi: "Mã hóa API Key (DPAPI)" },
+      fixed
+        ? { zh: `已使用 Windows DPAPI 加密 ${plainKeys.length} 个密钥。`, en: `Encrypted ${plainKeys.length} API key(s) with Windows DPAPI.`, vi: `Đã mã hóa ${plainKeys.length} API key bằng Windows DPAPI.` }
+        : { zh: `${plainKeys.length} 个密钥为明文存储，建议立即加密。`, en: `${plainKeys.length} key(s) stored in plaintext — click Fix to encrypt.`, vi: `${plainKeys.length} API key chưa mã hóa — bấm Sửa để bảo vệ.` },
       true, fixed);
   } else {
-    push("key_encryption", "ok", { zh: "API Key 安全加密", en: "API Key Encryption", vi: "Mã hóa API Key (DPAPI)" },
+    push("key_encryption", "ok",
+      { zh: "API Key 安全加密", en: "API Key Encryption", vi: "Mã hóa API Key (DPAPI)" },
       { zh: "所有已保存密钥均受 DPAPI 保护。", en: "All saved keys are DPAPI-encrypted (or unset).", vi: "Tất cả API key đều được bảo vệ bằng DPAPI." });
   }
 
-  // 8. Deep-link protocol silvernia:// check
+  // 11. Deep-link protocol silvernia:// check
   try {
     const { execFileSync } = require("node:child_process");
     let hasProto = false;
@@ -238,12 +543,13 @@ const _arScanAndFix = async (applyFix) => {
       const out = execFileSync("reg.exe", ["query", "HKCU\\Software\\Classes\\silvernia\\shell\\open\\command"], { windowsHide: true, timeout: 4000 }).toString("utf8");
       hasProto = out.toLowerCase().includes("silvernia");
     } catch { hasProto = false; }
-    if (!hasProto && applyFix && process.execPath) {
+    if (!hasProto && canFix("protocol") && process.execPath) {
       try {
         const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
         execFileSync("reg.exe", ["add", "HKCU\\Software\\Classes\\silvernia", "/ve", "/d", "URL:Silvernia Launcher", "/f"], { windowsHide: true, timeout: 4000 });
         execFileSync("reg.exe", ["add", "HKCU\\Software\\Classes\\silvernia", "/v", "URL Protocol", "/d", "", "/f"], { windowsHide: true, timeout: 4000 });
         execFileSync("reg.exe", ["add", "HKCU\\Software\\Classes\\silvernia\\shell\\open\\command", "/ve", "/d", `"${exe}" "%1"`, "/f"], { windowsHide: true, timeout: 4000 });
+        actions.push("Registered silvernia:// HKCU protocol");
         push("protocol", "fixed", { zh: "silvernia:// 协议", en: "silvernia:// Protocol", vi: "Giao thức silvernia://" },
           { zh: "已修复一键安装协议注册。", en: "Repaired 1-click silvernia:// protocol handler.", vi: "Đã khôi phục đăng ký giao thức tải 1 chạm silvernia://." }, true, true);
       } catch {
@@ -257,16 +563,80 @@ const _arScanAndFix = async (applyFix) => {
     }
   } catch {}
 
+  // 12. Disk space check (game drive & AppData drive)
+  try {
+    const fsMod = require("node:fs");
+    if (typeof fsMod.statfsSync === "function") {
+      const checked = [];
+      for (const [lbl, dp] of [["AppData", userData], ...(gameDir ? [["Game", gameDir]] : [])]) {
+        try {
+          const sf = fsMod.statfsSync(dp);
+          const gb = (Number(sf.bavail) * Number(sf.bsize)) / (1024 ** 3);
+          checked.push({ lbl, gb: Math.round(gb * 10) / 10 });
+        } catch {}
+      }
+      if (checked.length) {
+        const low = checked.filter((x) => x.gb < 2.0);
+        push("disk_space", low.length ? "warn" : "ok",
+          { zh: "磁盘可用空间", en: "Disk Space", vi: "Dung lượng ổ đĩa trống" },
+          { zh: checked.map((x) => `${x.lbl}: ${x.gb} GB`).join(" · "),
+            en: checked.map((x) => `${x.lbl}: ${x.gb} GB free`).join(" · "),
+            vi: checked.map((x) => `${x.lbl}: còn ${x.gb} GB`).join(" · ") });
+      }
+    }
+  } catch {}
+
   const summary = {
     ok: items.filter((x) => x.status === "ok").length,
     warn: items.filter((x) => x.status === "warn").length,
     error: items.filter((x) => x.status === "error").length,
-    fixed: items.filter((x) => x.status === "fixed").length
+    fixed: items.filter((x) => x.status === "fixed").length,
+    fixable: items.filter((x) => x.fixable && !x.fixed).length,
   };
-  return { scannedAt: new Date().toISOString(), running, summary, items };
+  const report = { scannedAt: new Date().toISOString(), running, dryRun, summary, actions, items };
+  if (applyFix && !dryRun && actions.length) await _arAppendLog({ kind: "repair", only: onlySet ? [...onlySet] : "all", actions, summary });
+  return report;
 };
 n("silver:auto-repair-scan", async () => await _arScanAndFix(false));
-n("silver:auto-repair-run", async () => await _arScanAndFix(true));
+n("silver:auto-repair-run", async (opts) => await _arScanAndFix(true, opts || {}));
+n("silver:auto-repair-log", async () => {
+  try {
+    const raw = await w.readFile(_arLogPath(), "utf8");
+    const lines = raw.split(/\r?\n/).filter(Boolean).slice(-20).reverse();
+    return lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+});
+n("silver:auto-repair-export", async () => {
+  const rep = await _arScanAndFix(false);
+  const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const out = B.join(m.app.getPath("userData"), "silver", "logs", `repair-report-${ts}.json`);
+  await w.mkdir(B.dirname(out), { recursive: true });
+  const payload = { version: m.app.getVersion(), exportedAt: new Date().toISOString(), report: rep };
+  await w.writeFile(out, JSON.stringify(payload, null, 2), "utf8");
+  return { path: out, summary: rep.summary };
+});
+// Safe startup silent config guard: if silver/config.json was wiped, restore from config.lastgood.json/.sp-*.tmp immediately
+setTimeout(async () => {
+  try {
+    const ud = m.app.getPath("userData");
+    const mgr = B.join(process.env.LOCALAPPDATA || "", "SilverPalaceManager");
+    const cfgPath = B.join(ud, "silver", "config.json");
+    const cur = await _arReadJsonSafe(cfgPath);
+    if (cur && typeof cur.gameExe === "string" && cur.gameExe.trim() && cur.gpuPack) {
+      await _arSaveRollingBackup(cur);
+    } else {
+      const bak = await _arFindBestConfigBackup(ud, mgr);
+      if (bak?.data?.gameExe) {
+        const keepLang = (cur?.lang && ["en", "vi", "zh"].includes(cur.lang)) ? cur.lang : (["en", "vi", "zh"].includes(bak.data?.lang) ? bak.data.lang : "en");
+        const merged = { schemaVersion: 1, ...bak.data, lang: keepLang };
+        await w.mkdir(B.dirname(cfgPath), { recursive: true });
+        await w.writeFile(cfgPath, JSON.stringify(merged, null, 2), "utf8");
+        await _arAppendLog({ kind: "startup-heal", actions: [`Auto-restored wiped silver/config.json from ${bak.src}`] });
+        try { await t.core.deps?.config?.load?.(); } catch {}
+      }
+    }
+  } catch {}
+}, 900);
 '''
 
 PANEL_COMPONENT = r'''
@@ -277,6 +647,9 @@ function AutoRepairPanel() {
   const [report, setReport] = reactExports.useState(null);
   const [sec, setSec] = reactExports.useState(null);
   const [busy, setBusy] = reactExports.useState(false);
+  const [filter, setFilter] = reactExports.useState("all");
+  const [showLog, setShowLog] = reactExports.useState(false);
+  const [logs, setLogs] = reactExports.useState([]);
 
   const scan = reactExports.useCallback(async () => {
     if (!window.silver?.autoRepairScan) return;
@@ -291,36 +664,66 @@ function AutoRepairPanel() {
     } finally { setBusy(false); }
   }, []);
 
-  const repair = async () => {
+  const repair = async (opts = {}) => {
     if (!window.silver?.autoRepairRun || busy) return;
     setBusy(true);
     try {
-      const r = await window.silver.autoRepairRun();
+      const r = await window.silver.autoRepairRun(opts);
       if (r?.ok && r.value) {
         setReport(r.value);
-        const f = r.value.summary?.fixed || 0;
-        useStore.getState().showToast("ok", f ? (lang === "zh" ? `已自动修复 ${f} 项问题（改动已备份）。` : lang === "vi" ? `Đã tự sửa ${f} mục (có sao lưu dự phòng).` : `Auto-repaired ${f} issue(s) (backup created).`) : t2("一切正常，无需修复。", "Mọi thứ đều ổn, không cần sửa."), 3200);
+        if (opts.dryRun) {
+          const n = r.value.summary?.fixable || 0;
+          useStore.getState().showToast("info", lang === "zh" ? `预演完成：发现 ${n} 项可自动修复。` : lang === "vi" ? `Xem trước: có ${n} mục có thể tự sửa.` : `Dry-run complete: ${n} fixable issue(s) found.`, 3000);
+        } else {
+          const f = r.value.summary?.fixed || 0;
+          useStore.getState().showToast("ok", f ? (lang === "zh" ? `已自动修复 ${f} 项（已先备份）。` : lang === "vi" ? `Đã tự sửa ${f} mục (đã sao lưu trước).` : `Auto-repaired ${f} issue(s) (backup created).`) : t2("一切正常，无需修复。", "Mọi thứ đều ổn, không cần sửa."), 3200);
+        }
         const sr = await window.silver.securityStatus?.().catch(() => null);
         if (sr?.ok && sr.value) setSec(sr.value);
+        if (showLog) {
+          const lr = await window.silver.autoRepairLog?.().catch(() => null);
+          if (lr?.ok && Array.isArray(lr.value)) setLogs(lr.value);
+        }
       }
     } finally { setBusy(false); }
   };
 
+  const toggleLogs = async () => {
+    const next = !showLog;
+    setShowLog(next);
+    if (next && window.silver?.autoRepairLog) {
+      const lr = await window.silver.autoRepairLog().catch(() => null);
+      if (lr?.ok && Array.isArray(lr.value)) setLogs(lr.value);
+    }
+  };
+
+  const exportReport = async () => {
+    if (!window.silver?.autoRepairExport) return;
+    const r = await window.silver.autoRepairExport().catch(() => null);
+    if (r?.ok && r.value?.path) {
+      useStore.getState().showToast("ok", lang === "zh" ? `已导出报告：${r.value.path}` : lang === "vi" ? `Đã xuất báo cáo: ${r.value.path}` : `Exported report: ${r.value.path}`, 4200);
+    }
+  };
+
   reactExports.useEffect(() => { void scan(); }, [scan, gameDir]);
   const pick = (o) => globalThis.__SP_PICK ? globalThis.__SP_PICK(o, lang) : (o?.en || o?.zh || "");
-  const fixCount = (report?.items || []).filter((x) => x.fixable && !x.fixed).length;
+  const items = report?.items || [];
+  const fixCount = items.filter((x) => x.fixable && !x.fixed).length;
+  const shown = items.filter((it) => filter === "all" ? true : filter === "issues" ? (it.status === "warn" || it.status === "error") : it.status === "fixed");
 
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(Panel$1, {
     title: t2("智能诊断、自动修复与安全状态", "Tự động sửa lỗi & Bảo mật"),
-    en: "AUTO-REPAIR & SECURITY",
+    en: "AUTO-REPAIR v2 & SECURITY",
     icon: /* @__PURE__ */ jsxRuntimeExports.jsx(ShieldCheck, { size: 15 }),
     aside: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void repair({ dryRun: true }), children: lang === "zh" ? "预演" : lang === "vi" ? "Xem trước" : "Dry-Run" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void exportReport(), children: lang === "zh" ? "导出 JSON" : lang === "vi" ? "Xuất JSON" : "Export JSON" }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void scan(), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 13, className: busy ? "sp-spin" : "" }),
         " ",
         t2("重新扫描", "Quét lại")
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", disabled: busy || fixCount === 0, onClick: () => void repair(), children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", disabled: busy || fixCount === 0, onClick: () => void repair({}), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(Wrench, { size: 13 }),
         " ",
         fixCount > 0 ? (lang === "zh" ? `一键自动修复 (${fixCount})` : lang === "vi" ? `Tự sửa (${fixCount})` : `Auto-Repair (${fixCount})`) : t2("系统健康", "Đã sạch lỗi")
@@ -334,16 +737,32 @@ function AutoRepairPanel() {
         /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, { tone: sec.sha256Updater ? "ok" : "warn", children: "SHA-256 Updater" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, { tone: sec.dpapiAvailable ? "ok" : "warn", children: sec.dpapiAvailable ? "DPAPI Encryption" : "DPAPI N/A" })
       ] }),
-      (report?.items || []).map((it) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `sp-ar-row is-${it.status}`, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ar-toolbar", children: [
+        [["all", lang === "zh" ? `全部 (${items.length})` : lang === "vi" ? `Tất cả (${items.length})` : `All (${items.length})`],
+         ["issues", lang === "zh" ? `待处理 (${(report?.summary?.warn || 0) + (report?.summary?.error || 0)})` : lang === "vi" ? `Cần xử lý (${(report?.summary?.warn || 0) + (report?.summary?.error || 0)})` : `Issues (${(report?.summary?.warn || 0) + (report?.summary?.error || 0)})`],
+         ["fixed", lang === "zh" ? `已修复 (${report?.summary?.fixed || 0})` : lang === "vi" ? `Đã sửa (${report?.summary?.fixed || 0})` : `Fixed (${report?.summary?.fixed || 0})`]].map(([k, lbl]) =>
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sp-web-pill" + (filter === k ? " on" : ""), onClick: () => setFilter(k), children: lbl }, k)
+        ),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sp-web-pill", style: { marginLeft: "auto" }, onClick: () => void toggleLogs(), children: showLog ? (lang === "zh" ? "收起日志" : lang === "vi" ? "Ẩn nhật ký" : "Hide History") : (lang === "zh" ? "修复历史" : lang === "vi" ? "Lịch sử sửa" : "Repair History") })
+      ] }),
+      shown.map((it) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: `sp-ar-row is-${it.status}`, children: [
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ar-main", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: pick(it.title) }),
           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: pick(it.detail) })
         ] }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, {
-          tone: it.status === "ok" || it.status === "fixed" ? "ok" : it.status === "error" ? "warn" : "info",
-          children: it.status === "fixed" ? t2("已修复", "Đã sửa") : it.status === "ok" ? "OK" : it.status === "error" ? t2("错误", "Lỗi") : t2("提醒", "Lưu ý")
-        })
-      ] }, it.id))
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ar-actions", children: [
+          it.fixable && !it.fixed && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", disabled: busy, onClick: () => void repair({ only: [it.id] }), children: lang === "zh" ? "修复" : lang === "vi" ? "Sửa" : "Fix" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, {
+            tone: it.status === "ok" || it.status === "fixed" ? "ok" : it.status === "error" ? "warn" : "info",
+            children: it.status === "fixed" ? t2("已修复", "Đã sửa") : it.status === "ok" ? "OK" : it.status === "error" ? t2("错误", "Lỗi") : t2("提醒", "Lưu ý")
+          })
+        ] })
+      ] }, it.id)),
+      shown.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-ar-empty", children: lang === "zh" ? "此分类暂无条目。" : lang === "vi" ? "Không có mục nào trong bộ lọc này." : "No items in this view." }),
+      showLog && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-ar-log", children: logs.length ? logs.map((e, i) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ar-log-row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: String(e.at || "").replace("T", " ").slice(0, 19) }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: `${e.kind || "repair"}: ${(e.actions || []).join(" · ")}` })
+      ] }, i)) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-ar-empty", children: lang === "zh" ? "暂无修复记录。" : lang === "vi" ? "Chưa có lịch sử sửa lỗi." : "No repair history yet." }) })
     ]
   });
 }
@@ -351,8 +770,12 @@ function AutoRepairPanel() {
 
 
 def apply_preload(pre: str) -> str:
-    if 'autoRepairScan:' in pre:
+    if 'autoRepairLog:' in pre:
         return pre
+    if 'autoRepairScan:' in pre:
+        old = 'autoRepairScan:()=>s("silver:auto-repair-scan"),autoRepairRun:()=>s("silver:auto-repair-run"),'
+        if old in pre:
+            return pre.replace(old, PRELOAD_SNIPPET, 1)
     anc = 'securityStatus:'
     if anc in pre:
         return pre.replace(anc, PRELOAD_SNIPPET + anc, 1)
@@ -362,7 +785,7 @@ def apply_preload(pre: str) -> str:
 
 
 def apply_main(cjs: str) -> str:
-    if 'silver:auto-repair-scan' in cjs:
+    if 'silver:auto-repair-export' in cjs:
         return cjs
     anc = 'n("silver:security-status",'
     assert anc in cjs, "auto_repair main anchor not found"

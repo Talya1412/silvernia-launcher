@@ -61,6 +61,13 @@ EXTRA_CSS = (
     '.sp-ar-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n'
     '.sp-ar-main strong{font-size:12.5px;color:#f6eedb}\n'
     '.sp-ar-main span{font-size:11.5px;color:rgba(232,218,194,.72)}\n'
+    '.sp-ar-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}\n'
+    '.sp-ar-actions{display:flex;align-items:center;gap:7px;flex-shrink:0}\n'
+    '.sp-ar-empty{padding:10px 6px;font-size:12px;color:rgba(232,218,194,.6)}\n'
+    '.sp-ar-log{margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(10,7,6,.56);border:1px solid rgba(255,240,210,.12);max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:5px}\n'
+    '.sp-ar-log-row{display:flex;gap:8px;align-items:flex-start;font-size:11.5px;color:rgba(236,226,208,.82)}\n'
+    '.sp-ar-log-row code{flex-shrink:0;color:#f2d28a;font:500 10.5px/1.4 Consolas,monospace}\n'
+    '.sp-ab-cmds{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}\n'
     '.home-left .wsx-shelf-all{text-shadow:0 1px 8px rgba(0,0,0,.95)!important;color:rgba(255,246,226,.92)!important}\n'
     '.silver-view .spw-links{flex-wrap:wrap!important;gap:6px!important}'
     '.silver-view .spw-links>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 9px!important;min-height:30px!important;font-size:11.5px!important;gap:5px!important}'
@@ -370,7 +377,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.6'
+        pkg['version'] = '1.7.6.7'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (

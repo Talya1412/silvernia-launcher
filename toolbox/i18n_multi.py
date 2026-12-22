@@ -383,7 +383,11 @@ def apply_main(cjs: str) -> str:
     cjs = cjs.replace('const FI=g.z.enum(["zh","en"])', 'const FI=g.z.enum(["zh","en","vi"])')
     cjs = cjs.replace('const Kg=g.z.enum(["zh","en"])', 'const Kg=g.z.enum(["zh","en","vi"])')
 
-    # 3. Default & 3-way resolution in main process
+    # 3. Default & 3-way resolution in main process + harden od.load/save against schema reset!
+    cjs = cjs.replace(
+        'async load(){if(await R(this.path))try{const A=ad.safeParse(await vA(this.path));A.success&&(this.config=A.data)}catch{}return this.config}get value(){return this.config}async save(){await ZA(this.path,this.config)}',
+        'async load(){if(await R(this.path))try{const _r=await vA(this.path);const A=ad.safeParse(_r);if(A.success){this.config=A.data}else if(_r&&typeof _r==="object"){this.config={schemaVersion:1,gameExe:typeof _r.gameExe==="string"?_r.gameExe:"",lang:["en","vi","zh"].includes(_r.lang)?_r.lang:"en",games:_r.games&&typeof _r.games==="object"?_r.games:{},...(_r.gpuPack?{gpuPack:_r.gpuPack}:{})}}}catch{}return this.config}get value(){return this.config}async save(){await ZA(this.path,this.config);if(this.config&&typeof this.config.gameExe==="string"&&this.config.gameExe.trim()){try{await ZA(B.join(B.dirname(this.path),"config.lastgood.json"),this.config)}catch{}}}',
+    )
     cjs = cjs.replace(
         'get lang(){return this.deps.config.value.lang||"zh"}text(A){return this.lang==="en"?A.en:A.zh}',
         'get lang(){return this.deps.config.value.lang||"en"}text(A){return globalThis.__SP_PICK(A,this.lang)}',

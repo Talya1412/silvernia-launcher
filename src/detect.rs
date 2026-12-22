@@ -60,16 +60,27 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
         }
     }
 
-    // 2. Check SilverPalaceToolbox config.json
+    // 2. Check SilverPalaceToolbox silver/config.json (+ config.lastgood.json fallback)
     if let Some(roaming) = dirs::config_dir() {
-        let p = roaming.join("SilverPalaceToolbox").join("silver").join("config.json");
-        if let Ok(s) = std::fs::read_to_string(p) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
-                for key in ["gameDir", "game_dir", "dir"] {
-                    if let Some(d) = v.get(key).and_then(|x| x.as_str()) {
-                        let pb = PathBuf::from(d);
-                        if is_valid_game_dir(&pb) {
-                            return Some(pb);
+        for fname in ["config.json", "config.lastgood.json"] {
+            let p = roaming.join("SilverPalaceToolbox").join("silver").join(fname);
+            if let Ok(s) = std::fs::read_to_string(p) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    if let Some(exe) = v.get("gameExe").and_then(|x| x.as_str()) {
+                        if !exe.trim().is_empty() {
+                            if let Some(parent) = Path::new(exe).parent() {
+                                if is_valid_game_dir(parent) {
+                                    return Some(parent.to_path_buf());
+                                }
+                            }
+                        }
+                    }
+                    for key in ["gameDir", "game_dir", "dir"] {
+                        if let Some(d) = v.get(key).and_then(|x| x.as_str()) {
+                            let pb = PathBuf::from(d);
+                            if is_valid_game_dir(&pb) {
+                                return Some(pb);
+                            }
                         }
                     }
                 }
