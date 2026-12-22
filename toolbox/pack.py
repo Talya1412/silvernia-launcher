@@ -187,6 +187,40 @@ EXTRA_CSS = (
     '.wsx-toast-dock>*{animation:sp-toast-in .28s cubic-bezier(.22,1,.36,1) both}\n'
     # Respect accessibility motion preference
     '@media(prefers-reduced-motion:reduce){.content-stage::before,.page,.notes,.pr-split,.sp-web-pane,.gpanel,.play-button,.play-button::after,.nav-item.active::before,.keycap.capturing,.sp-rn-badge,.sp-notes-swap,.fx-cover-modal,.wd-view,.wsx-toast-dock>*{animation:none!important}.gpanel,.pbtn,.play-button,.tog,.tog::after,.nav-item,.sw-card,.pr-row,.sp-hk-row{transition:none!important}}\n'
+    # --- v2 Live VFX Engine Styles (cursor orb, spotlight glass, shimmering borders, stagger, title sheen, VFX pill) ---
+    '#sp-cursor-orb{position:fixed;top:0;left:0;width:380px;height:380px;border-radius:50%;pointer-events:none;z-index:1;background:radial-gradient(circle,rgba(246,208,124,.15) 0%,rgba(222,168,82,.07) 36%,transparent 70%);filter:blur(10px);transition:opacity .4s ease;will-change:transform}\n'
+    '#sp-vfx-toggle{position:fixed;top:10px;right:238px;z-index:9999;height:24px;padding:0 10px;border-radius:999px;border:1px solid rgba(232,192,108,.48);background:linear-gradient(180deg,rgba(48,36,22,.88),rgba(24,18,12,.9));color:#ffe5a8;font:600 10.5px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.6px;cursor:pointer;box-shadow:0 0 14px rgba(226,184,98,.24);backdrop-filter:blur(8px);transition:all .2s cubic-bezier(.22,1,.36,1);-webkit-app-region:no-drag}\n'
+    '#sp-vfx-toggle:hover{transform:translateY(-1px) scale(1.04);border-color:rgba(255,224,148,.85);box-shadow:0 0 20px rgba(242,202,118,.42)}\n'
+    '#sp-vfx-toggle.is-off{color:rgba(218,206,186,.55);border-color:rgba(255,255,255,.16);background:rgba(20,16,13,.75);box-shadow:none}\n'
+    # Stronger blurred silky page transitions & staggered rows inside panels
+    '@keyframes sp-page-silk{0%{opacity:0;transform:translate3d(0,18px,0) scale(.986);filter:blur(4px)}100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}}\n'
+    '@keyframes sp-row-in{0%{opacity:0;transform:translate3d(-8px,0,0)}100%{opacity:1;transform:translate3d(0,0,0)}}\n'
+    '@keyframes sp-text-shimmer{0%{background-position:0% 50%}100%{background-position:200% 50%}}\n'
+    '@keyframes sp-nav-sweep{0%{transform:translateX(-110%);opacity:0}35%{opacity:.55}100%{transform:translateX(120%);opacity:0}}\n'
+    '@keyframes sp-dot-pulse{0%,100%{box-shadow:0 0 0 0 rgba(104,211,152,.65)}60%{box-shadow:0 0 0 7px rgba(104,211,152,0)}}\n'
+    '.page,.notes,.pr-split,.sp-web-pane{animation:sp-page-silk .44s cubic-bezier(.16,1,.3,1) both!important}\n'
+    '.gpanel>.gpanel-body>.grow,.gpanel>.gpanel-body>.row,.gpanel>.gpanel-body>.sp-hk-row{animation:sp-row-in .36s cubic-bezier(.22,1,.36,1) both}\n'
+    '.gpanel>.gpanel-body>:nth-child(2){animation-delay:.04s}.gpanel>.gpanel-body>:nth-child(3){animation-delay:.08s}.gpanel>.gpanel-body>:nth-child(4){animation-delay:.12s}.gpanel>.gpanel-body>:nth-child(5){animation-delay:.16s}.gpanel>.gpanel-body>:nth-child(6){animation-delay:.2s}.gpanel>.gpanel-body>:nth-child(7){animation-delay:.24s}\n'
+    # Cursor-tracking radial gold spotlight on every glass panel & card (uses free ::before; border-radius avoids clipping dropdowns)
+    '.gpanel,.notes,.pr-detail,.sw-card,.sp-hk-row{position:relative}\n'
+    '.gpanel::before,.notes::before,.pr-detail::before,.sw-card::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:0;opacity:0;transition:opacity .32s ease;background:radial-gradient(420px circle at var(--sp-mx,50%) var(--sp-my,50%),rgba(248,214,132,.14),rgba(218,168,84,.05) 42%,transparent 70%)}\n'
+    '.gpanel.sp-lit::before,.notes.sp-lit::before,.pr-detail.sp-lit::before,.sw-card.sp-lit::before{opacity:1}\n'
+    '.gpanel>*,.notes>*,.pr-detail>*,.sw-card>*{position:relative;z-index:1}\n'
+    # Metallic animated gold gradient on brand title & section headings
+    '.brand-title{background:linear-gradient(95deg,#f6eedb 0%,#f0c975 32%,#fff6df 50%,#d9a954 68%,#f6eedb 100%);background-size:220% auto;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:sp-text-shimmer 7s linear infinite}\n'
+    # Active sidebar light sweep aura
+    '.nav-item.active{overflow:hidden}\n'
+    '.nav-item.active::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent,rgba(255,226,156,.22),transparent);animation:sp-nav-sweep 3.8s ease-in-out infinite}\n'
+    # Richer Play button liquid-gold glow & faster diagonal shimmer
+    '.play-button::after{width:46%!important;animation:sp-cta-sheen 3.1s cubic-bezier(.35,0,.2,1) infinite!important}\n'
+    '.play-button:hover:not(:disabled){box-shadow:0 10px 36px rgba(244,200,108,.55),0 0 0 1px rgba(255,240,198,.75)!important}\n'
+    # Live pulsing dot on status pills
+    '.sp-ws-dot{animation:sp-dot-pulse 2.2s ease-out infinite}\n'
+    # Turn off all VFX cleanly when user clicks ✧ VFX
+    'html.sp-vfx-off .content-stage::before,html.sp-vfx-off .play-button,html.sp-vfx-off .play-button::after,html.sp-vfx-off .nav-item.active::before,html.sp-vfx-off .nav-item.active::after,html.sp-vfx-off .brand-title,html.sp-vfx-off .page,html.sp-vfx-off .gpanel,html.sp-vfx-off .gpanel>.gpanel-body>*,html.sp-vfx-off .sp-ws-dot{animation:none!important}\n'
+    'html.sp-vfx-off .brand-title{-webkit-text-fill-color:#f4ecd8!important}\n'
+    'html.sp-vfx-off .gpanel::before,html.sp-vfx-off .notes::before,html.sp-vfx-off .pr-detail::before,html.sp-vfx-off .sw-card::before{display:none!important}\n'
+    '@media(prefers-reduced-motion:reduce){#sp-vfx-canvas,#sp-cursor-orb{display:none!important}.brand-title,.nav-item.active::after,.sp-ws-dot,.gpanel>.gpanel-body>*{animation:none!important}}\n'
 ).encode('utf-8')
 
 body = bytearray()

@@ -66,6 +66,7 @@ assert(js.includes('function HotkeyAvoidGuide(') && js.includes('HotkeyAvoidGuid
 assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS5 NR hint must reflect End default and conflict advice');
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
+assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && js.includes('sp-vfx-toggle'), 'Missing interactive Obsidian-Gold VFX engine in renderer');
 for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide']) {
   const fnIdx = js.indexOf(`function ${panelName}(`);
   assert(fnIdx > 0, `Missing UX polish function: ${panelName}`);
