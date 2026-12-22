@@ -20,9 +20,15 @@ dest = P('../../outputs/SilverPalace-VI-1.7.6')
 sha = lambda x: hashlib.sha256(x).hexdigest()
 
 EXTRA_CSS = (
-    '\nhtml[lang="vi-VN"] body{font-family:"Segoe UI",Arial,sans-serif}'
-    'html[lang="vi-VN"] :is(button,input,select,textarea){font-family:inherit}'
-    'html[lang="vi-VN"] .h-sw-name{letter-spacing:0;font-size:12px}\n'
+    '\nhtml[lang="vi-VN"] body,html[lang="en-US"] body{font-family:"Segoe UI",Arial,sans-serif}'
+    'html[lang="zh-CN"] body{font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",sans-serif}'
+    'html[lang="vi-VN"] :is(button,input,select,textarea),html[lang="en-US"] :is(button,input,select,textarea),html[lang="zh-CN"] :is(button,input,select,textarea){font-family:inherit}'
+    'html[lang="vi-VN"] .h-sw-name,html[lang="en-US"] .h-sw-name{letter-spacing:0;font-size:12px}\n'
+    '.sp-lang-pill{position:relative;z-index:20;display:inline-flex;align-items:center;gap:2px;padding:2px;margin-right:6px;border-radius:999px;background:rgba(255,244,220,.08);border:1px solid rgba(255,240,210,.20);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:inset 0 1px 0 rgba(255,250,234,.26);-webkit-app-region:no-drag}\n'
+    '.sp-lang-pill button{position:relative;z-index:21;height:22px;padding:0 8px;border:0;border-radius:999px;background:transparent;color:rgba(244,234,214,.74);font:600 11px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease;-webkit-app-region:no-drag}\n'
+    '.home-left .wsx-shelf-all{text-shadow:0 1px 8px rgba(0,0,0,.95)!important;color:rgba(255,246,226,.92)!important}\n'
+    '.sp-lang-pill button:hover:not(.on){color:#fff6e2;background:rgba(255,242,216,.10)}\n'
+    '.sp-lang-pill button.on{background:linear-gradient(135deg,rgba(248,214,136,.34),rgba(214,168,86,.20));color:#fff8e6;box-shadow:inset 0 1px 0 rgba(255,252,240,.52),0 2px 10px rgba(216,174,92,.24)}\n'
     '.silver-view .spw-links{flex-wrap:wrap!important;gap:6px!important}'
     '.silver-view .spw-links>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 9px!important;min-height:30px!important;font-size:11.5px!important;gap:5px!important}'
     '.silver-view .spw-links>button>svg{display:inline-block!important;flex-shrink:0!important}'
@@ -331,11 +337,11 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.4'
+        pkg['version'] = '1.7.6.5'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (
-            data.replace(b'zh-CN', b'vi-VN')
+            data.replace(b'zh-CN', b'en-US')
             .replace('蓝色星原画面工具箱'.encode(), 'Silvernia Launcher'.encode())
             .replace('Bộ công cụ đồ họa Silver Palace'.encode(), 'Silvernia Launcher'.encode())
         )
@@ -345,9 +351,10 @@ for n, v in walk(h):
                 b"connect-src 'self' https://dl.modulus.top ws://127.0.0.1:5183; frame-src 'self' https://silverpalacetools.com https://silverpalacewikivietnam.com",
             )
     if n.endswith('.css') and n.startswith('out/renderer'):
-        marker = b'\nhtml[lang="vi-VN"] body{'
-        if marker in data:
-            data = data[:data.index(marker)]
+        for marker in (b'\nhtml[lang="vi-VN"] body,html[lang="en-US"] body{', b'\nhtml[lang="vi-VN"] body{'):
+            if marker in data:
+                data = data[:data.index(marker)]
+                break
         data += EXTRA_CSS
     v['offset'] = str(len(body))
     v['size'] = len(data)

@@ -1378,7 +1378,7 @@ new_about_page = '''function AboutPage() {
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-sub", children: [
           "v",
-          status?.version.replace(/\\.0$/, "") ?? "1.7.6.4",
+          status?.version.replace(/\\.0$/, "") ?? "1.7.6.5",
           " · Silvernia Launcher · ",
           t2("非官方玩家工具，与游戏开发商无关。", "Trình khởi chạy & quản lý mod không chính thức cho Silver Palace, độc lập với nhà phát triển trò chơi.")
         ] })
@@ -3455,3 +3455,6 @@ js_path.write_text(_vfx_engine.apply_renderer(js_path.read_text("utf8"), nl), "u
 import polish_vi as _polish_vi
 _polish_vi.polish_main(cjs_path)
 _polish_vi.polish_renderer(js_path)
+import i18n_multi as _i18n_multi
+cjs_path.write_text(_i18n_multi.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_i18n_multi.apply_renderer(js_path.read_text("utf8"), nl), "utf8")

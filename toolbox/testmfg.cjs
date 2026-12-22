@@ -67,7 +67,7 @@ assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
 assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle') && !js.includes('sp-cursor-orb'), 'VFX engine must have no topbar toggle button and no cursor glow orb');
-assert(js.includes('?? "1.7.6.4"'), 'Renderer fallback version must use 1.7.6.4 sub-versioning');
+assert(js.includes('?? "1.7.6.5"'), 'Renderer fallback version must use 1.7.6.5 sub-versioning');
 assert(preload.includes('geminiKeyGet:') && preload.includes('geminiKeySet:') && cjs.includes('silver:gemini-key-get') && cjs.includes('silver:gemini-key-set'), 'Missing optional Gemini translation key IPCs');
 assert(js.includes('typeof installWorkshopMod === "function"'), 'silvernia:// one-click handler must trigger direct install when mod is in catalog');
 assert(preload.includes('fpsOsdGet:') && preload.includes('fpsOsdSet:') && cjs.includes('silver:fps-osd-get') && cjs.includes('silver:fps-osd-set'), 'Missing ReShade 6.8 FPS OSD IPCs');
@@ -102,7 +102,8 @@ assert(cjs.includes('additionalArguments:[`--game=${wt}`,`--edition=${_e}`],prel
 assert(cjs.includes('workshop:"https://gamebanana.com/games/24145"'), 'Missing GameBanana workshop URL');
 assert(cjs.includes('function kl(t){return"silver"}function Km(t,A,e,i){return"silver"}'), 'Main process must lock edition unconditionally to Silver Palace');
 assert(cjs.includes('appName:"SilverPalaceToolbox",appId:"com.talya1412.silvernia-launcher",exe:"SilverniaLauncher.exe"'), 'Main process must rebrand to SilverniaLauncher.exe while preserving SilverPalaceToolbox userData');
-assert(cjs.includes('l.value.lang!=="en"&&await l.setLang("en")'), 'Main process must default/force Vietnamese (en) UI');
+assert(cjs.includes('g.z.enum(["zh","en","vi"])') && cjs.includes('globalThis.__SP_EN=') && cjs.includes('_spLoc.startsWith("vi")?"vi":"en"'), 'Main process must support en/vi/zh with Windows locale auto-detection (en default)');
+assert(js.includes('function SpLangSwitcher(') && js.includes('SpLangSwitcher, {}') && js.includes('globalThis.__SP_EN='), 'Renderer must mount 3-language SpLangSwitcher and __SP_EN table');
 for (const wsKey of ['workshopTranslate', 'workshopInstalled', 'workshopInstall', 'workshopAutoDownload', 'workshopNexusKey', 'workshopHasNexusKey', 'workshopToggle', 'workshopUninstall', 'modSetPriority', 'extraModsList', 'extraModsToggle', 'extraModsDelete', 'extraModsImport', 'everlightConfig', 'modQueueGet', 'modQueueRemove', 'modQueueFlush', 'modQueueApplyRestart', 'modConflicts', 'onModQueueApplied']) {
   assert(preload.includes(wsKey + ':'), `Missing preload workshop key: ${wsKey}`);
 }
