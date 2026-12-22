@@ -22,6 +22,7 @@ _HERE = pathlib.Path(__file__).resolve().parent
 # English translations for Silvernia-custom UI panels (wrapped in t2(zh, vi) below).
 CUSTOM_EN = {
     # TitleBar / Sidebar / About / Lang switch
+    "软件更新": "Updates",
     "切换界面语言": "Switch language",
     "导航": "MENU",
     "系统": "SYSTEM",
@@ -116,6 +117,131 @@ CUSTOM_EN = {
     "功能": "Utility",
     "刚刚": "just now",
     "暂无备注": "No note",
+    # Kickers / Panel tags
+    "CHẨN ĐOÁN": "DIAGNOSTICS",
+    "CẬP NHẬT": "UPDATES",
+    "ĐỒ HỌA": "GRAPHICS",
+    "诊断": "DIAGNOSTICS",
+    "更新": "UPDATES",
+    "画质": "GRAPHICS",
+    "日志": "LOG",
+    "组件": "COMPONENTS",
+    "模组库": "MOD LIBRARY",
+    "工坊": "WORKSHOP",
+    "加载器": "LOADER",
+    "筛选": "FILTERS",
+    "角色": "CHARACTERS",
+    "模组加载器": "MOD LOADER",
+    "库": "LIBRARY",
+    "实验性": "EXPERIMENTAL",
+    "显卡包": "GPU PACK",
+    "模式": "MODE",
+    "自动应用": "AUTO-APPLY",
+    "参数": "PARAMETERS",
+    "颜色滤镜": "COLOR FILTERS",
+    "调色": "COLOR GRADING",
+    "预设库": "PRESETS",
+    "配置库": "PRESET LIBRARY",
+    "模组控制": "MOD CONTROLS",
+    "浮窗": "OVERLAY",
+    "快捷键": "HOTKEYS",
+    "恢复": "RESTORE",
+    "备份": "BACKUP",
+    "应用": "APP",
+    # ModAuroraManagerPanel
+    "批量管理、备注与重命名": "Batch Actions, Notes & Rename",
+    "列表": "List",
+    "网格": "Grid",
+    "刷新列表": "Refresh List",
+    "筛选名称、分组、备注、作者…": "Filter name, group, note, author…",
+    "全部": "All",
+    "已启用": "Enabled",
+    "已禁用": "Disabled",
+    "需重启": "Needs Restart",
+    "隐藏 Mod": "Hidden",
+    "没有匹配的 Mod": "No mods match your filter",
+    "请尝试清除搜索词或切换回「全部」。": "Clear the search term or switch back to \"All\".",
+    "备注": "Note",
+    "打开 mod.json 支持页面": "Open support link from mod.json",
+    # ScreenshotManagerPanel
+    "截图": "Screenshots",
+    " 打开 Win64": " Open Win64",
+    "查看截图": "View",
+    "Everlight 代理 DLL": "Everlight Proxy DLL",
+    "请先在首页选择《白银之城》的游戏目录后再下载 Mod。": "Select your Silver Palace game folder on the Play page before downloading mods.",
+    "已将截图移至回收站。": "Moved screenshot to Recycle Bin.",
+    "请先选择目标 Mod。": "Select a target mod first.",
+    "无法设置封面图。": "Could not set cover image.",
+    "设置封面时的目标 Mod：": "Target mod for cover image:",
+    "Binaries\\Win64 中暂无截图": "No screenshots in Binaries\\Win64 yet",
+    "在游戏内按 PrintScreen 截图。": "Press PrintScreen in-game to capture.",
+    # ModSnapshotsPanel
+    "创建快照失败。": "Failed to create snapshot.",
+    "恢复快照失败。": "Failed to restore snapshot.",
+    "已删除快照。": "Deleted snapshot.",
+    "快速备份配置与 Mod 列表": "Quick Backup of Configs & Mod List",
+    "打开备份目录": "Open backup folder",
+    " 打开目录": " Open Folder",
+    "请先退出游戏再恢复": "Exit the game before restoring",
+    "恢复此快照（会自动备份当前状态）": "Restore this snapshot (auto-backs up current state)",
+    " 确认?": " Confirm?",
+    " 恢复": " Restore",
+    "再次点击删除快照": "Click again to delete snapshot",
+    "删除此快照": "Delete this snapshot",
+    "暂无快速备份": "No quick backups yet",
+    "更新游戏或尝试新 Mod 前点「立即备份」，方便随时回滚。": "Click \"Back up now\" before game updates or testing new mods.",
+    # HotkeyAvoidGuide extras
+    "Silvernia Launcher 当前使用的安全按键": "Safe Defaults Active in Silvernia Launcher",
+    "End (开关 NR)": "End (NR Toggle)",
+    "Alt+O (Mod 面板)": "Alt+O (Mod Overlay)",
+    "F12 / F10 (热重载)": "F12 / F10 (Hot Reload)",
+    "Ctrl+F11 (备用菜单)": "Ctrl+F11 (Backup Menu)",
+    "Ctrl+[ / ] (滤镜)": "Ctrl+[ / ] (Filters)",
+    "已完全避开游戏与衣橱 Mod 热键。改键建议优先使用 Alt / Ctrl + 字母或 F8–F12。": "Fully separated from game & wardrobe mod keys. When rebinding, prefer Alt / Ctrl + letter or F8–F12.",
+    # ExtraModsSection
+    "已启用 Everlight Lua 脚本（lua_scripting = true）。": "Enabled Everlight Lua scripting (lua_scripting = true).",
+    "已禁用 Everlight Lua 脚本。": "Disabled Everlight Lua scripting.",
+    "无法更改 Everlight 配置。": "Could not update Everlight config.",
+    "已启用扩展 Mod。": "Enabled extra mod.",
+    "已禁用扩展 Mod（INI 已还原原文件）。": "Disabled extra mod (original INI restored).",
+    "切换 Mod 状态失败。": "Failed to toggle mod.",
+    "卸载 Mod 失败。": "Failed to remove mod.",
+    "支持 .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini": "Supports .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini",
+    "再次点击确认卸载并还原原文件": "Click again to confirm uninstall & restore originals",
+    # Workshop drawer
+    "未配置 Nexus API Key（Premium 账号可选，用于一键下载）。": "No Nexus API Key (optional for Premium 1-click downloads).",
+    "输入 Key": "Enter Key",
+    "下载后自动启用": "Auto-enable after download",
+    "自动更新 Mod": "Auto-update mods",
+    "自动翻译为越南语": "Auto-translate to Vietnamese",
+    "自动下载新 Mod": "Auto-download new mods",
+    "翻译中…": "Translating…",
+    # Silvernia Auto-Updater
+    "无法连接 GitHub Releases。": "Could not reach GitHub Releases.",
+    "检查更新失败。": "Update check failed.",
+    "更新包已下载并校验 SHA-256。": "Update downloaded and SHA-256 verified.",
+    "下载更新失败。": "Failed to download update.",
+    "无法启动更新包。": "Could not launch update package.",
+    "已就绪，重启安装": "Ready to Restart",
+    "已是最新": "Up to Date",
+    "GitHub 自动更新": "GitHub Auto-Update",
+    "检查中…": "Checking…",
+    "立即检查": "Check Now",
+    "（已匹配发布校验值）": " (verified against release digest)",
+    "重启并更新": "Restart & Update",
+    "启动时自动检查更新": "Auto-check for updates on launch",
+    "仅查询 Talya1412/silvernia-launcher 最新正式版，不下载也不修改原文件。": "Checks Talya1412/silvernia-launcher latest release only (never modifies files silently).",
+    "发现新版本时自动后台下载": "Auto-download new releases in background",
+    "下载后自动校验 MZ 头与 SHA-256，仍需你点击重启才会安装。": "Verifies PE header & SHA-256 after download; installs only when you click Restart.",
+    # Auto-Repair
+    "智能诊断、自动修复与安全状态": "Auto-Repair & Security Status",
+    "重新扫描": "Re-scan",
+    "系统健康": "All Healthy",
+    "一切正常，无需修复。": "Everything looks healthy — nothing to repair.",
+    "已修复": "Fixed",
+    "错误": "Error",
+    "提醒": "Warning",
+    "Proxy DLL 无法切换。": "Could not switch Proxy DLL.",
 }
 
 
@@ -179,7 +305,18 @@ def _cjs_en_bootstrap() -> str:
 LANG_SWITCHER_COMPONENT = r'''
 function SpLangSwitcher() {
   const lang = useStore$1((s) => s.lang);
+  const [open, setOpen] = reactExports.useState(false);
+  const wrapRef = reactExports.useRef(null);
+  reactExports.useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [open]);
   const pick = (code) => {
+    setOpen(false);
     try { localStorage.setItem("silvernia.ui.language", code); } catch {}
     globalThis.__SP_APPLY_HTML_LANG?.(code);
     useStore$1.getState().setLang(code);
@@ -188,22 +325,47 @@ function SpLangSwitcher() {
     void window.toolbox?.setLang?.(code);
   };
   const opts = [
-    { code: "en", label: "EN", title: "English" },
-    { code: "vi", label: "VI", title: "Tiếng Việt" },
-    { code: "zh", label: "中文", title: "简体中文" }
+    { code: "en", short: "EN", label: "English" },
+    { code: "vi", short: "VI", label: "Tiếng Việt" },
+    { code: "zh", short: "中文", label: "简体中文" }
   ];
-  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
-    className: "sp-lang-pill",
-    role: "group",
-    "aria-label": globalThis.__SP_TR(lang, "切换界面语言", "Ngôn ngữ giao diện"),
-    children: opts.map((o) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
-      type: "button",
-      className: lang === o.code ? "on" : "",
-      "aria-pressed": lang === o.code,
-      title: o.title,
-      onClick: () => pick(o.code),
-      children: o.label
-    }, o.code))
+  const cur = opts.find((o) => o.code === lang) || opts[0];
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
+    ref: wrapRef,
+    className: "sp-lang-dd",
+    children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+        type: "button",
+        className: `sp-lang-btn ${open ? "is-open" : ""}`,
+        "aria-haspopup": "listbox",
+        "aria-expanded": open,
+        "aria-label": globalThis.__SP_TR(lang, "切换界面语言", "Ngôn ngữ giao diện"),
+        title: cur.label,
+        onClick: () => setOpen((v) => !v),
+        children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 12 }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: cur.short }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronDown, { size: 11, className: `sp-lang-chev ${open ? "is-open" : ""}` })
+        ]
+      }),
+      open && /* @__PURE__ */ jsxRuntimeExports.jsx("div", {
+        className: "sp-lang-menu",
+        role: "listbox",
+        "aria-label": globalThis.__SP_TR(lang, "切换界面语言", "Ngôn ngữ giao diện"),
+        children: opts.map((o) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+          type: "button",
+          role: "option",
+          "aria-selected": lang === o.code,
+          className: `sp-lang-opt ${lang === o.code ? "on" : ""}`,
+          onClick: () => pick(o.code),
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-lang-code", children: o.short }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-lang-name", children: o.label }),
+            lang === o.code && /* @__PURE__ */ jsxRuntimeExports.jsx(Check, { size: 12 })
+          ]
+        }, o.code))
+      })
+    ]
   });
 }
 '''
@@ -250,6 +412,16 @@ def apply_main(cjs: str) -> str:
     elif old_orig in cjs:
         cjs = cjs.replace(old_orig, new_detect, 1)
 
+    # 5. Localize common Workshop auto-download / game-dir error messages cleanly in 3 languages
+    cjs = cjs.replace(
+        'throw new Error("Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod.");',
+        'throw new Error(globalThis.__SP_TR(t.core.lang,"请先在首页选择《白银之城》的游戏目录后再下载 Mod。","Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod."));',
+    )
+    cjs = cjs.replace(
+        't.core.deps?.log?.(N(`自动下载/更新 Mod 失败（${mod.id}）：${em}`,`Tải/cập nhật mod #${mod.id} thất bại: ${em}`))',
+        't.core.deps?.log?.({zh:`自动下载/更新 Mod 失败（${mod.id}）：${em}`,vi:`Tải/cập nhật mod #${mod.id} thất bại: ${em}`,en:`Failed to download/update mod #${mod.id}: ${em}`})',
+    )
+
     return cjs
 
 
@@ -293,10 +465,131 @@ def _wrap_custom_panels_with_t2(js: str) -> str:
         ('emptyLabel: "Chưa gán",', 'emptyLabel: t2("未绑定", "Chưa gán"),'),
         ('children: "DANH MỤC"', 'children: t2("导航", "DANH MỤC")'),
         ('children: "HỆ THỐNG"', 'children: t2("系统", "HỆ THỐNG")'),
+        ('kicker: "CẬP NHẬT"', 'kicker: t2("更新", "CẬP NHẬT")'),
+        ('kicker: "CHẨN ĐOÁN"', 'kicker: t2("诊断", "CHẨN ĐOÁN")'),
+        ('kicker: "ĐỒ HỌA"', 'kicker: t2("画质", "ĐỒ HỌA")'),
+        ('en: "CHẨN ĐOÁN",', 'en: t2("诊断", "CHẨN ĐOÁN"),'),
+        ('en: "NHẬT KÝ",', 'en: t2("日志", "NHẬT KÝ"),'),
+        ('en: "THÀNH PHẦN",', 'en: t2("组件", "THÀNH PHẦN"),'),
+        ('kicker: ["THƯ VIỆN MOD", "KHO MOD", "TRÌNH NẠP"][tab],', 'kicker: [t2("模组库", "THƯ VIỆN MOD"), t2("工坊", "KHO MOD"), t2("加载器", "TRÌNH NẠP")][tab],'),
+        ('en: "BỘ LỌC",', 'en: t2("筛选", "BỘ LỌC"),'),
+        ('en: "NHÂN VẬT",', 'en: t2("角色", "NHÂN VẬT"),'),
+        ('en: "TRÌNH NẠP MOD",', 'en: t2("模组加载器", "TRÌNH NẠP MOD"),'),
+        ('en: "THƯ VIỆN",', 'en: t2("库", "THƯ VIỆN"),'),
+        ('en: "THỬ NGHIỆM",', 'en: t2("实验性", "THỬ NGHIỆM"),'),
+        ('en: "GÓI GPU",', 'en: t2("显卡包", "GÓI GPU"),'),
+        ('en: "CHẾ ĐỘ",', 'en: t2("模式", "CHẾ ĐỘ"),'),
+        ('en: "TỰ ÁP DỤNG",', 'en: t2("自动应用", "TỰ ÁP DỤNG"),'),
+        ('en: "THÔNG SỐ",', 'en: t2("参数", "THÔNG SỐ"),'),
+        ('kicker: "BỘ LỌC MÀU",', 'kicker: t2("颜色滤镜", "BỘ LỌC MÀU"),'),
+        ('en: "CHỈNH MÀU",', 'en: t2("调色", "CHỈNH MÀU"),'),
+        ('en: "BỘ SƯU TẬP",', 'en: t2("预设库", "BỘ SƯU TẬP"),'),
+        ('kicker: "KHO CẤU HÌNH",', 'kicker: t2("配置库", "KHO CẤU HÌNH"),'),
+        ('en: "ĐIỀU KHIỂN MOD",', 'en: t2("模组控制", "ĐIỀU KHIỂN MOD"),'),
+        ('en: "BẢNG PHỦ",', 'en: t2("浮窗", "BẢNG PHỦ"),'),
+        ('kicker: "PHÍM TẮT",', 'kicker: t2("快捷键", "PHÍM TẮT"),'),
+        ('en: "PHÍM TẮT",', 'en: t2("快捷键", "PHÍM TẮT"),'),
+        ('kicker: "KHÔI PHỤC",', 'kicker: t2("恢复", "KHÔI PHỤC"),'),
+        ('en: "SAO LƯU",', 'en: t2("备份", "SAO LƯU"),'),
+        ('en: "KHÔI PHỤC",', 'en: t2("恢复", "KHÔI PHỤC"),'),
+        ('en: "ỨNG DỤNG",', 'en: t2("应用", "ỨNG DỤNG"),'),
+        ('t2(`当前本地版本：v${filterStatus.pack.version}`, `Đang cài: v${filterStatus.pack.version}`)',
+         '(lang === "zh" ? `当前本地版本：v${filterStatus.pack.version}` : lang === "vi" ? `Đang cài: v${filterStatus.pack.version}` : `Installed: v${filterStatus.pack.version}`)'),
+        ('const catalog2 = useStore((s) => s.moduleCatalog);', 'const lang = useStore((s) => s.lang);\n  const catalog2 = useStore((s) => s.moduleCatalog);'),
         ('hotkey: status.fastBoot ? "Bật" : "Tắt",', 'hotkey: status.fastBoot ? t2("开", "Bật") : t2("关", "Tắt"),'),
         ('hotkeyTitle: "Tăng tốc nạp game qua Engine.ini (AsyncLoadingThread & PSO)",',
          'hotkeyTitle: t2("通过 Engine.ini 加速加载（AsyncLoadingThread 与 PSO）", "Tăng tốc nạp game qua Engine.ini (AsyncLoadingThread & PSO)"),'),
+        # ModAuroraManagerPanel
+        ('function ModAuroraManagerPanel({ disabled, onRefreshMods }) {\n', 'function ModAuroraManagerPanel({ disabled, onRefreshMods }) {\n  const t2 = useT();\n'),
+        ('title: "Quản lý hàng loạt, Ghi chú & Đổi tên",', 'title: t2("批量管理、备注与重命名", "Quản lý hàng loạt, Ghi chú & Đổi tên"),'),
+        ('children: "Danh sách"', 'children: t2("列表", "Danh sách")'),
+        ('children: "Lưới"', 'children: t2("网格", "Lưới")'),
+        ('title: "Làm mới danh sách"', 'title: t2("刷新列表", "Làm mới danh sách")'),
+        ('placeholder: "Lọc tên, nhóm, ghi chú, tác giả…"', 'placeholder: t2("筛选名称、分组、备注、作者…", "Lọc tên, nhóm, ghi chú, tác giả…")'),
+        ('label: "Tất cả"', 'label: t2("全部", "Tất cả")'),
+        ('label: "Đang bật"', 'label: t2("已启用", "Đang bật")'),
+        ('label: "Đang tắt"', 'label: t2("已禁用", "Đang tắt")'),
+        ('label: "Cần restart"', 'label: t2("需重启", "Cần restart")'),
+        ('label: "Mod ẩn"', 'label: t2("隐藏 Mod", "Mod ẩn")'),
+        ('[["all", "Tất cả"], ["on", "Đang bật"], ["off", "Đang tắt"], ["restart", "Cần restart"], ["hidden", "Mod ẩn"]]',
+         '[["all", t2("全部", "Tất cả")], ["on", t2("已启用", "Đang bật")], ["off", t2("已禁用", "Đang tắt")], ["restart", t2("需重启", "Cần restart")], ["hidden", t2("隐藏 Mod", "Mod ẩn")]]'),
+        ('title: "Không có mod khớp bộ lọc", hint: "Thử xóa từ khóa hoặc chuyển sang tab «Tất cả»."',
+         'title: t2("没有匹配的 Mod", "Không có mod khớp bộ lọc"), hint: t2("请尝试清除搜索词或切换回「全部」。", "Thử xóa từ khóa hoặc chuyển sang tab «Tất cả».")'),
+        ('title: `Ảnh chụp màn hình (${items.length})`,',
+         'title: `${t2("截图", "Ảnh chụp màn hình")} (${items.length})`,'),
+        ('" Mở Win64"', 't2(" 打开 Win64", " Mở Win64")'),
+        ('open ? "Thu gọn" : "Xem ảnh"', 'open ? t2("收起", "Thu gọn") : t2("查看截图", "Xem ảnh")'),
+        ('title: `Proxy DLL của Everlight (${', 'title: `${t2("Everlight 代理 DLL", "Proxy DLL của Everlight")} (${'),
+        ('en: `Trước khi mở game, hãy bật ít nhất 1 Mod ngoại trang rồi vào game cùng nó. Nếu nhân vật trong suốt hoặc lỗi sau khi đổi, bấm ${reload} để ép nạp lại.`',
+         'vi: `Trước khi mở game, hãy bật ít nhất 1 Mod ngoại trang rồi vào game cùng nó. Nếu nhân vật trong suốt hoặc lỗi sau khi đổi, bấm ${reload} để ép nạp lại.`,\n    en: `Before launching the game, enable at least one appearance mod and enter with it. If a character turns invisible or glitched after switching, press ${reload} to force reload.`'),
+        ('children: "Ghi chú"', 'children: t2("备注", "Ghi chú")'),
+        ('title: "Mở trang hỗ trợ từ mod.json"', 'title: t2("打开 mod.json 支持页面", "Mở trang hỗ trợ từ mod.json")'),
+        # ScreenshotManagerPanel
+        ('function ScreenshotManagerPanel({ modsList }) {\n', 'function ScreenshotManagerPanel({ modsList }) {\n  const t2 = useT();\n'),
+        ('"Đã chuyển ảnh chụp vào Thùng rác."', 't2("已将截图移至回收站。", "Đã chuyển ảnh chụp vào Thùng rác.")'),
+        ('"Hãy chọn 1 mod đích trước."', 't2("请先选择目标 Mod。", "Hãy chọn 1 mod đích trước.")'),
+        ('"Không đặt được ảnh bìa."', 't2("无法设置封面图。", "Không đặt được ảnh bìa.")'),
+        ('"Mod đích khi đặt ảnh bìa:"', 't2("设置封面时的目标 Mod：", "Mod đích khi đặt ảnh bìa:")'),
+        ('"Chưa có ảnh chụp trong Binaries\\\\Win64"', 't2("Binaries\\\\Win64 中暂无截图", "Chưa có ảnh chụp trong Binaries\\\\Win64")'),
+        ('"Nhấn PrintScreen trong game để chụp ảnh."', 't2("在游戏内按 PrintScreen 截图。", "Nhấn PrintScreen trong game để chụp ảnh.")'),
+        # ModSnapshotsPanel
+        ('function ModSnapshotsPanel({ running, hasGame }) {\n', 'function ModSnapshotsPanel({ running, hasGame }) {\n  const t2 = useT();\n'),
+        ('"Tạo bản sao lưu thất bại."', 't2("创建快照失败。", "Tạo bản sao lưu thất bại.")'),
+        ('"Khôi phục thất bại."', 't2("恢复快照失败。", "Khôi phục thất bại.")'),
+        ('"Đã xóa bản sao lưu."', 't2("已删除快照。", "Đã xóa bản sao lưu.")'),
+        ('title: "Sao lưu nhanh cấu hình & danh sách mod",', 'title: t2("快速备份配置与 Mod 列表", "Sao lưu nhanh cấu hình & danh sách mod"),'),
+        ('title: "Mở thư mục bản sao lưu"', 'title: t2("打开备份目录", "Mở thư mục bản sao lưu")'),
+        ('" Mở thư mục"', 't2(" 打开目录", " Mở thư mục")'),
+        ('"Hãy thoát game trước khi khôi phục"', 't2("请先退出游戏再恢复", "Hãy thoát game trước khi khôi phục")'),
+        ('"Khôi phục bản sao lưu này (tự lưu bản hiện tại trước)"', 't2("恢复此快照（会自动备份当前状态）", "Khôi phục bản sao lưu này (tự lưu bản hiện tại trước)")'),
+        ('" Xác nhận?"', 't2(" 确认?", " Xác nhận?")'),
+        ('" Khôi phục"', 't2(" 恢复", " Khôi phục")'),
+        ('"Bấm lần nữa để xóa bản sao lưu"', 't2("再次点击删除快照", "Bấm lần nữa để xóa bản sao lưu")'),
+        ('"Xóa bản sao lưu này"', 't2("删除此快照", "Xóa bản sao lưu này")'),
+        ('title: "Chưa có bản sao lưu nhanh nào",', 'title: t2("暂无快速备份", "Chưa có bản sao lưu nhanh nào"),'),
+        ('hint: "Nhấn «Sao lưu ngay» trước khi cập nhật game hoặc thử mod mới để dễ quay lại."', 'hint: t2("更新游戏或尝试新 Mod 前点「立即备份」，方便随时回滚。", "Nhấn «Sao lưu ngay» trước khi cập nhật game hoặc thử mod mới để dễ quay lại.")'),
+        # HotkeyAvoidGuide extra row
+        ('"Phím an toàn đang dùng trên Silvernia Launcher"', 't2("Silvernia Launcher 当前使用的安全按键", "Phím an toàn đang dùng trên Silvernia Launcher")'),
+        ('"End (Bật/tắt NR)"', 't2("End (开关 NR)", "End (Bật/tắt NR)")'),
+        ('"Alt+O (Bảng Mod)"', 't2("Alt+O (Mod 面板)", "Alt+O (Bảng Mod)")'),
+        ('"F12 / F10 (Nạp nóng)"', 't2("F12 / F10 (热重载)", "F12 / F10 (Nạp nóng)")'),
+        ('"Ctrl+F11 (Dự phòng)"', 't2("Ctrl+F11 (备用菜单)", "Ctrl+F11 (Dự phòng)")'),
+        ('"Ctrl+[ / ] (Bộ lọc)"', 't2("Ctrl+[ / ] (滤镜)", "Ctrl+[ / ] (Bộ lọc)")'),
+        ('"Đã tách hoàn toàn khỏi phím game & mod tủ đồ. Nếu muốn đổi, ưu tiên tổ hợp Alt / Ctrl + phím chữ hoặc F8–F12."',
+         't2("已完全避开游戏与衣橱 Mod 热键。改键建议优先使用 Alt / Ctrl + 字母或 F8–F12。", "Đã tách hoàn toàn khỏi phím game & mod tủ đồ. Nếu muốn đổi, ưu tiên tổ hợp Alt / Ctrl + phím chữ hoặc F8–F12.")'),
+        # AdvancedBootProxyPanel status labels
+        ('everlight: "Everlight", ue4ss: "UE4SS (bảo vệ)", vimod: "Việt hóa (bảo vệ)", reshade: "ReShade (bảo vệ)", unknown: "Bên thứ 3", empty: "Trống"',
+         'everlight: "Everlight", ue4ss: t2("UE4SS（受保护）", "UE4SS (bảo vệ)"), vimod: t2("ViMod（受保护）", "Việt hóa (bảo vệ)"), reshade: t2("ReShade（受保护）", "ReShade (bảo vệ)"), unknown: t2("第三方", "Bên thứ 3"), empty: t2("空", "Trống")'),
+        ('"Không đổi được Proxy DLL."', 't2("Proxy DLL 无法切换。", "Không đổi được Proxy DLL.")'),
+        ('"chưa thấy"', 't2("未检测到", "chưa thấy")'),
+        # ReShadeFpsOsdPanel toast messages
+        ('"Không lưu được cấu hình FPS."', 't2("无法保存 FPS 设置。", "Không lưu được cấu hình FPS.")'),
+        ('"Đã áp dụng kiểu FPS Đầy đủ."', 't2("已应用「完整」FPS 样式。", "Đã áp dụng kiểu FPS Đầy đủ.")'),
+        ('"Đã áp dụng kiểu FPS Gọn."', 't2("已应用「简洁」FPS 样式。", "Đã áp dụng kiểu FPS Gọn.")'),
+        ('"Đã áp dụng kiểu FPS Tối giản."', 't2("已应用「极简」FPS 样式。", "Đã áp dụng kiểu FPS Tối giản.")'),
+        ('"Đã đặt lại hiển thị FPS mặc định (Ctrl+F10)."', 't2("已恢复默认 FPS 设置（Ctrl+F10）。", "Đã đặt lại hiển thị FPS mặc định (Ctrl+F10).")'),
+        # ExtraModsSection
+        ('"Đã bật Everlight Lua Scripting (lua_scripting = true)."', 't2("已启用 Everlight Lua 脚本（lua_scripting = true）。", "Đã bật Everlight Lua Scripting (lua_scripting = true).")'),
+        ('"Đã tắt Everlight Lua Scripting."', 't2("已禁用 Everlight Lua 脚本。", "Đã tắt Everlight Lua Scripting.")'),
+        ('"Không đổi được cấu hình Everlight."', 't2("无法更改 Everlight 配置。", "Không đổi được cấu hình Everlight.")'),
+        ('"Đã bật mod nâng cao."', 't2("已启用扩展 Mod。", "Đã bật mod nâng cao.")'),
+        ('"Đã tắt mod nâng cao (khôi phục tệp gốc nếu là INI)."', 't2("已禁用扩展 Mod（INI 已还原原文件）。", "Đã tắt mod nâng cao (khôi phục tệp gốc nếu là INI).")'),
+        ('"Đổi trạng thái mod thất bại."', 't2("切换 Mod 状态失败。", "Đổi trạng thái mod thất bại.")'),
+        ('"Gỡ mod thất bại."', 't2("卸载 Mod 失败。", "Gỡ mod thất bại.")'),
+        ('"Hỗ trợ .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini"', 't2("支持 .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini", "Hỗ trợ .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini")'),
+        ('"Bấm lần nữa để xác nhận gỡ & khôi phục file gốc"', 't2("再次点击确认卸载并还原原文件", "Bấm lần nữa để xác nhận gỡ & khôi phục file gốc")'),
+        # Workshop drawer
+        ('"Chưa có Nexus API Key (tùy chọn cho tài khoản Premium để tải 1 chạm)."', 't2("未配置 Nexus API Key（Premium 账号可选，用于一键下载）。", "Chưa có Nexus API Key (tùy chọn cho tài khoản Premium để tải 1 chạm).")'),
+        ('children: "Nhập Key"', 'children: t2("输入 Key", "Nhập Key")'),
+        ('"Tự bật sau khi tải"', 't2("下载后自动启用", "Tự bật sau khi tải")'),
+        ('"Tự cập nhật mod"', 't2("自动更新 Mod", "Tự cập nhật mod")'),
+        ('"Tự dịch tiếng Việt"', 't2("自动翻译为越南语", "Tự dịch tiếng Việt")'),
+        ('"Tự tải mod mới"', 't2("自动下载新 Mod", "Tự tải mod mới")'),
+        ('"Đang dịch…"', 't2("翻译中…", "Đang dịch…")'),
         # Workshop character picker
+        ('title: "Bỏ lọc nhân vật",', 'title: t2("取消角色筛选", "Bỏ lọc nhân vật"),'),
+        ('c.epithet?.[loc] || c.name[alt]', 'c.epithet?.[loc] || c.role?.[loc] || (loc === "zh-CN" ? c.name[alt] : "")'),
+        ('card.epithet?.[loc] || card.name[alt]', 'card.epithet?.[loc] || card.role?.[loc] || (loc === "zh-CN" ? card.name[alt] : "")'),
         ('"Mọi nhân vật",', 't2("全部角色", "Mọi nhân vật"),'),
         ('placeholder: `Tìm nhân vật (${characters2.length})…`,', 'placeholder: `${t2("搜索角色", "Tìm nhân vật")} (${characters2.length})…`,'),
         ('charExpanded ? "Thu gọn" : `Tất cả (${characters2.length})`', 'charExpanded ? t2("收起", "Thu gọn") : `${t2("全部", "Tất cả")} (${characters2.length})`'),
@@ -338,9 +631,9 @@ def _wrap_custom_panels_with_t2(js: str) -> str:
     for old, new in repls:
         old_n = old.replace("\n", nl)
         new_n = new.replace("\n", nl)
-        if old_n in js and new_n not in js:
-            # Replace ALL occurrences only for generic "Lưu"/"Xóa" carefully — do once for scoped anchors
-            if old in ('children: "Lưu"', 'children: "Xóa"', 'emptyLabel: "Chưa gán",', 'children: "DANH MỤC"', 'children: "HỆ THỐNG"'):
+        multi = old in ('children: "Lưu"', 'children: "Xóa"', 'emptyLabel: "Chưa gán",', 'children: "DANH MỤC"', 'children: "HỆ THỐNG"', 'kicker: "CẬP NHẬT"', 'kicker: "CHẨN ĐOÁN"', 'kicker: "ĐỒ HỌA"', '"Không lưu được cấu hình FPS."')
+        if old_n in js and (multi or new_n not in js):
+            if multi:
                 js = js.replace(old_n, new_n)
             else:
                 js = js.replace(old_n, new_n, 1)

@@ -61,20 +61,25 @@ for (const panelName of ['ModAuroraManagerPanel', 'ScreenshotManagerPanel', 'Adv
 assert(js.includes('jsxRuntimeExports.jsx(Image$1, { size: 22 })'), 'ScreenshotManagerPanel must use Image$1 Lucide icon, never global window.Image');
 // UX Polish checks: auto-translated ReleaseNotes (Tiếng Việt default), HotkeyAvoidGuide, End default hint, live conflict warning, Plugin FG: Tắt
 assert(preload.includes('translateText:') && cjs.includes('silver:translate-text'), 'Missing silver:translate-text IPC for auto-translated release notes');
+assert(cjs.indexOf('cur.launch_args=clean;await _wsWriteJson(sp,cur);return{ok:!0,args:clean}});') < cjs.indexOf('const _uxTrCache=new Map();'), 'ux_polish MAIN_BLOCK must be registered AFTER silver:launch-args-set finishes (not nested inside it!)');
 assert(js.includes('sp_rn_vi3_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
 assert(js.includes('function HotkeyAvoidGuide(') && js.includes('HotkeyAvoidGuide, {}'), 'KeysPage must render HotkeyAvoidGuide on both tabs');
 assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS5 NR hint must reflect End default and conflict advice');
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
 assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle') && !js.includes('sp-cursor-orb'), 'VFX engine must have no topbar toggle button and no cursor glow orb');
-assert(js.includes('?? "1.7.6.5"'), 'Renderer fallback version must use 1.7.6.5 sub-versioning');
+assert(js.includes('?? "1.7.6.6"'), 'Renderer fallback version must use 1.7.6.6 sub-versioning');
 assert(preload.includes('geminiKeyGet:') && preload.includes('geminiKeySet:') && cjs.includes('silver:gemini-key-get') && cjs.includes('silver:gemini-key-set'), 'Missing optional Gemini translation key IPCs');
 assert(js.includes('typeof installWorkshopMod === "function"'), 'silvernia:// one-click handler must trigger direct install when mod is in catalog');
 assert(preload.includes('fpsOsdGet:') && preload.includes('fpsOsdSet:') && cjs.includes('silver:fps-osd-get') && cjs.includes('silver:fps-osd-set'), 'Missing ReShade 6.8 FPS OSD IPCs');
 assert(js.includes('function ReShadeFpsOsdPanel(') && js.includes('ReShadeFpsOsdPanel, {') && js.includes('setOsd((prev) => ({ ...prev, ...r.value }))'), 'Missing ReShadeFpsOsdPanel component or r.value IPC unwrap');
 assert(js.includes('spw-char-box') && js.includes('shownCards.map') && js.includes('decoding: "async"'), 'Missing scalable character picker and progressive Workshop grid');
 assert(js.indexOf('}, p.name)) })') < js.indexOf('GeminiTranslateRow, {}'), 'GeminiTranslateRow must render AFTER Proxy DLL status pills');
-for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide', 'ReShadeFpsOsdPanel']) {
+assert(preload.includes('appUpdateCheck:') && cjs.includes('Talya1412/silvernia-launcher') && js.includes('function SilverniaAutoUpdatePanel(') && js.includes('function SilverniaReleaseNotes(') && cjs.includes('targetLang:g.z.enum(["vi","en","zh"])'), 'Missing Silvernia GitHub auto-updater or formatted multilingual release notes');
+assert(preload.includes('autoRepairScan:') && cjs.includes('silver:auto-repair-run') && js.includes('function AutoRepairPanel('), 'Missing Auto-Repair engine');
+assert(preload.includes('securityStatus:') && cjs.includes('silver:security-status') && cjs.includes('safeStorage?.isEncryptionAvailable') && cjs.includes('sandbox:!0'), 'Missing security hardening');
+assert(js.includes('sp-lang-dd') && js.includes('sp-lang-menu'), 'SpLangSwitcher must render as a dropdown');
+for (const panelName of ['ReleaseNotes', 'HotkeyAvoidGuide', 'ReShadeFpsOsdPanel', 'SilverniaReleaseNotes', 'SilverniaAutoUpdatePanel', 'AutoRepairPanel', 'SpLangSwitcher']) {
   const fnIdx = js.indexOf(`function ${panelName}(`);
   assert(fnIdx > 0, `Missing UX polish function: ${panelName}`);
   const fnEnd = js.indexOf('\nfunction ', fnIdx + 10);

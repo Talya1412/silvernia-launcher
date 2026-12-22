@@ -1378,7 +1378,7 @@ new_about_page = '''function AboutPage() {
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-sub", children: [
           "v",
-          status?.version.replace(/\\.0$/, "") ?? "1.7.6.5",
+          status?.version.replace(/\\.0$/, "") ?? "1.7.6.6",
           " · Silvernia Launcher · ",
           t2("非官方玩家工具，与游戏开发商无关。", "Trình khởi chạy & quản lý mod không chính thức cho Silver Palace, độc lập với nhà phát triển trò chơi.")
         ] })
@@ -3450,6 +3450,17 @@ cjs_path.write_text(_fps_osd.apply_main(cjs_path.read_text("utf8")), "utf8")
 js_path.write_text(_fps_osd.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import workshop_ux as _workshop_ux
 js_path.write_text(_workshop_ux.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import security_hardening as _sec
+preload_dst.write_text(_sec.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_sec.apply_main(cjs_path.read_text("utf8")), "utf8")
+import auto_repair as _auto_repair
+preload_dst.write_text(_auto_repair.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_auto_repair.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_auto_repair.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import auto_updater as _auto_updater
+preload_dst.write_text(_auto_updater.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_auto_updater.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_auto_updater.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import vfx_engine as _vfx_engine
 js_path.write_text(_vfx_engine.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import polish_vi as _polish_vi

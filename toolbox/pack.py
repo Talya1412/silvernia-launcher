@@ -24,11 +24,44 @@ EXTRA_CSS = (
     'html[lang="zh-CN"] body{font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",sans-serif}'
     'html[lang="vi-VN"] :is(button,input,select,textarea),html[lang="en-US"] :is(button,input,select,textarea),html[lang="zh-CN"] :is(button,input,select,textarea){font-family:inherit}'
     'html[lang="vi-VN"] .h-sw-name,html[lang="en-US"] .h-sw-name{letter-spacing:0;font-size:12px}\n'
-    '.sp-lang-pill{position:relative;z-index:20;display:inline-flex;align-items:center;gap:2px;padding:2px;margin-right:6px;border-radius:999px;background:rgba(255,244,220,.08);border:1px solid rgba(255,240,210,.20);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:inset 0 1px 0 rgba(255,250,234,.26);-webkit-app-region:no-drag}\n'
-    '.sp-lang-pill button{position:relative;z-index:21;height:22px;padding:0 8px;border:0;border-radius:999px;background:transparent;color:rgba(244,234,214,.74);font:600 11px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease;-webkit-app-region:no-drag}\n'
+    '.sp-lang-dd{position:relative;z-index:40;display:inline-flex;align-items:center;margin-right:6px;-webkit-app-region:no-drag}\n'
+    '.sp-lang-btn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,240,210,.22);background:linear-gradient(160deg,rgba(255,244,220,.12),rgba(20,14,11,.36));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:#f6eedb;font:600 11.5px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,250,234,.32);transition:border-color .16s ease,background .16s ease,box-shadow .16s ease;-webkit-app-region:no-drag}\n'
+    '.sp-lang-btn:hover,.sp-lang-btn.is-open{border-color:rgba(248,214,136,.58);background:linear-gradient(145deg,rgba(248,214,136,.24),rgba(26,18,14,.52));box-shadow:inset 0 1px 0 rgba(255,252,240,.46),0 4px 16px rgba(0,0,0,.28)}\n'
+    '.sp-lang-chev{transition:transform .2s cubic-bezier(.22,1,.36,1);opacity:.82}\n'
+    '.sp-lang-chev.is-open{transform:rotate(180deg)}\n'
+    '.sp-lang-menu{position:absolute;top:calc(100% + 7px);right:0;min-width:162px;padding:5px;border-radius:14px;border:1px solid rgba(255,240,210,.26);background:linear-gradient(160deg,rgba(28,20,16,.96),rgba(14,10,8,.98));backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);box-shadow:inset 0 1px 0 rgba(255,250,234,.36),0 18px 44px rgba(0,0,0,.60);display:flex;flex-direction:column;gap:2px;z-index:9999;-webkit-app-region:no-drag}\n'
+    '.sp-lang-opt{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:9px;background:transparent;color:rgba(244,234,214,.88);font:500 12px/1.2 "Segoe UI","Microsoft YaHei UI",sans-serif;cursor:pointer;text-align:left;transition:background .14s ease,color .14s ease}\n'
+    '.sp-lang-opt:hover{background:rgba(255,242,216,.11);color:#fff8e6}\n'
+    '.sp-lang-opt.on{background:linear-gradient(135deg,rgba(248,214,136,.28),rgba(214,168,86,.14));color:#fff8e6;font-weight:600;box-shadow:inset 0 1px 0 rgba(255,252,240,.38)}\n'
+    '.sp-lang-code{font-size:10.5px;font-weight:700;padding:2px 6px;border-radius:999px;background:rgba(255,244,220,.10);color:#f3d48c;min-width:30px;text-align:center}\n'
+    '.sp-lang-name{flex:1}\n'
+    '.sp-upd-err{margin:8px 0;padding:8px 12px;border-radius:10px;font-size:12px;color:#ffb4b4;background:rgba(210,72,72,.16);border:1px solid rgba(235,96,96,.36)}\n'
+    '.sp-upd-prog{display:flex;align-items:center;gap:10px;margin:10px 0;font-size:12px;color:#f4dfaa}\n'
+    '.sp-upd-bar{flex:1;height:6px;border-radius:999px;background:rgba(255,244,220,.12);overflow:hidden}\n'
+    '.sp-upd-bar i{display:block;height:100%;background:linear-gradient(90deg,#d8a84e,#ffe5a3);border-radius:999px;transition:width .18s ease}\n'
+    '.sp-upd-sha{margin-top:6px;font-size:11.5px;color:#98e8ba;font-family:Consolas,monospace}\n'
+    '.sp-md-wrap{margin:10px 0 4px;border-radius:12px;border:1px solid rgba(255,240,210,.16);background:linear-gradient(160deg,rgba(255,244,220,.05),rgba(14,10,8,.42));overflow:hidden}\n'
+    '.sp-md-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;border-bottom:1px solid rgba(255,240,210,.10);background:rgba(255,244,220,.04)}\n'
+    '.sp-md-meta{font-size:11px;font-weight:600;color:rgba(244,222,170,.88);letter-spacing:.02em}\n'
+    '.sp-md-tog{padding:2px 9px;border-radius:999px;border:1px solid rgba(248,214,136,.32);background:rgba(248,214,136,.09);color:#f6e2b3;font-size:11px;cursor:pointer;transition:background .15s ease,border-color .15s ease}\n'
+    '.sp-md-tog:hover{background:rgba(248,214,136,.20);border-color:rgba(248,214,136,.58)}\n'
+    '.sp-md-body{max-height:260px;overflow-y:auto;padding:10px 14px 12px;font-size:12.5px;line-height:1.55;color:rgba(242,232,214,.9)}\n'
+    '.sp-md-h{margin:0 0 8px;font-size:13.5px;font-weight:700;color:#f5d58e}\n'
+    '.sp-md-p{margin:0 0 7px}.sp-md-p:last-child{margin-bottom:0}\n'
+    '.sp-md-ul{margin:0 0 8px;padding-left:18px;display:flex;flex-direction:column;gap:5px}\n'
+    '.sp-md-ul li::marker{color:#e2b561}\n'
+    '.sp-md-code{padding:1px 5px;border-radius:5px;background:rgba(255,244,220,.10);border:1px solid rgba(255,240,210,.16);color:#ffe8b8;font:500 11.5px/1.3 Consolas,"Cascadia Code",monospace}\n'
+    '.case-traits{font-size:9.8px!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important}\n'
+    '.sp-sec-strip{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:10px;margin-bottom:8px;border-bottom:1px solid rgba(255,240,210,.08)}\n'
+    '.sp-ar-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 11px;border-radius:10px;margin-bottom:6px;border:1px solid rgba(255,240,210,.09);background:rgba(16,12,9,.36)}\n'
+    '.sp-ar-row:last-child{margin-bottom:0}\n'
+    '.sp-ar-row.is-warn{border-color:rgba(240,178,82,.34);background:rgba(240,178,82,.08)}\n'
+    '.sp-ar-row.is-error{border-color:rgba(232,96,96,.40);background:rgba(232,96,96,.09)}\n'
+    '.sp-ar-row.is-fixed{border-color:rgba(104,211,152,.36);background:rgba(74,173,120,.10)}\n'
+    '.sp-ar-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n'
+    '.sp-ar-main strong{font-size:12.5px;color:#f6eedb}\n'
+    '.sp-ar-main span{font-size:11.5px;color:rgba(232,218,194,.72)}\n'
     '.home-left .wsx-shelf-all{text-shadow:0 1px 8px rgba(0,0,0,.95)!important;color:rgba(255,246,226,.92)!important}\n'
-    '.sp-lang-pill button:hover:not(.on){color:#fff6e2;background:rgba(255,242,216,.10)}\n'
-    '.sp-lang-pill button.on{background:linear-gradient(135deg,rgba(248,214,136,.34),rgba(214,168,86,.20));color:#fff8e6;box-shadow:inset 0 1px 0 rgba(255,252,240,.52),0 2px 10px rgba(216,174,92,.24)}\n'
     '.silver-view .spw-links{flex-wrap:wrap!important;gap:6px!important}'
     '.silver-view .spw-links>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 9px!important;min-height:30px!important;font-size:11.5px!important;gap:5px!important}'
     '.silver-view .spw-links>button>svg{display:inline-block!important;flex-shrink:0!important}'
@@ -337,7 +370,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.5'
+        pkg['version'] = '1.7.6.6'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (
@@ -349,6 +382,11 @@ for n, v in walk(h):
             data = data.replace(
                 b"connect-src 'self' https://dl.modulus.top ws://127.0.0.1:5183",
                 b"connect-src 'self' https://dl.modulus.top ws://127.0.0.1:5183; frame-src 'self' https://silverpalacetools.com https://silverpalacewikivietnam.com",
+            )
+        if b"object-src 'none'" not in data:
+            data = data.replace(
+                b"default-src 'self';",
+                b"default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';",
             )
     if n.endswith('.css') and n.startswith('out/renderer'):
         for marker in (b'\nhtml[lang="vi-VN"] body,html[lang="en-US"] body{', b'\nhtml[lang="vi-VN"] body{'):
