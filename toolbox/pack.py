@@ -242,8 +242,9 @@ EXTRA_CSS = (
     '.sp-web-bar{border-radius:0!important}\n'
     '.sp-web-pill,.sp-src-tab,.sp-ws-toggle,.keycap,.sp-mini-input,.sp-mini-select{background:linear-gradient(165deg,rgba(255,244,220,.10),rgba(20,14,11,.28))!important;border:1px solid rgba(255,240,210,.20)!important;backdrop-filter:blur(16px) saturate(1.6)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.28)}\n'
     '.sp-web-pill.on,.sp-src-tab.on,.notes-lang button.active,.seg button.active,.seg button[aria-selected="true"]{box-shadow:inset 0 1px 0 rgba(255,252,240,.55),0 4px 14px rgba(216,174,92,.25)!important}\n'
-    # Liquid Glass Cards, Modals & Toasts
-    '.sw-card,.spw-card{border-radius:14px!important;border:1px solid rgba(255,240,210,.20)!important;backdrop-filter:blur(22px) saturate(1.7)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.30),0 10px 28px rgba(0,0,0,.28)!important}\n'
+    # Liquid Glass Cards, Modals & Toasts (no per-card backdrop-filter inside large scrollable grids -> zero tab-open stall!)
+    '.sw-card,.spw-card{border-radius:14px!important;background:linear-gradient(155deg,rgba(255,244,220,.085) 0%,rgba(24,17,13,.66) 46%,rgba(14,10,8,.78) 100%)!important;border:1px solid rgba(255,240,210,.18)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.28),0 10px 26px rgba(0,0,0,.28)!important;content-visibility:auto;contain-intrinsic-size:232px 320px}\n'
+    '.spw-grid,.sw-grid{contain:layout style}\n'
     '.fx-cover-modal,.wd-view,.wsx-toast{border-radius:18px!important;border:1px solid rgba(255,240,210,.26)!important;backdrop-filter:blur(34px) saturate(1.9) brightness(1.08)!important;-webkit-backdrop-filter:blur(34px) saturate(1.9) brightness(1.08)!important;box-shadow:inset 0 1px 0 rgba(255,252,240,.46),inset 1px 0 0 rgba(255,244,220,.18),0 24px 64px rgba(0,0,0,.48)!important}\n'
     # Soft glossy liquid glass sheen on Home bottom bar / quick tweaks surface
     '.home-right{width:274px!important}\n'
@@ -255,6 +256,66 @@ EXTRA_CSS = (
     '.tog{border:1px solid rgba(255,240,210,.26)!important;backdrop-filter:blur(12px)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.22),inset 0 2px 6px rgba(0,0,0,.28)!important}\n'
     # Remove opaque page fill so full-bleed hero wallpaper shines through floating glass panels
     '.silver-view .body{gap:0;position:relative}\n'
+    # === FULL ZEN WALLPAPER MODE (hides sidebar, titlebar, footer, top-right credits cleanly) ===
+    '.titlebar,.footer,.footer.status-bar,.sidebar.nav,.h-credits>*{transition:opacity .28s ease,transform .32s cubic-bezier(.22,1,.36,1)}\n'
+    ':is(.app,body):has(.home-screen.is-zen) .titlebar{position:absolute!important;top:0!important;left:0!important;right:0!important;opacity:0!important;transform:translateY(-16px)!important;pointer-events:none!important;z-index:0!important}\n'
+    ':is(.app,body):has(.home-screen.is-zen) .footer,:is(.app,body):has(.home-screen.is-zen) .footer.status-bar{position:absolute!important;bottom:0!important;left:0!important;right:0!important;opacity:0!important;transform:translateY(16px)!important;pointer-events:none!important;z-index:0!important}\n'
+    ':is(.app,body):has(.home-screen.is-zen) .sidebar.nav{position:absolute!important;top:0!important;left:0!important;bottom:0!important;opacity:0!important;transform:translateX(-24px)!important;pointer-events:none!important;z-index:0!important}\n'
+    ':is(.app,body):has(.home-screen.is-zen) .update-banner,:is(.app,body):has(.home-screen.is-zen) .wsx-toast-dock{opacity:0!important;pointer-events:none!important}\n'
+    '.page.home-screen.is-zen .h-credits>:not(.h-zen-eye){opacity:0!important;transform:translateY(-8px)!important;pointer-events:none!important}\n'
+    '.page.home-screen.is-zen .h-zen-eye{position:fixed!important;top:16px!important;right:16px!important;z-index:9999!important;width:34px!important;height:34px!important;border-radius:999px!important;background:rgba(18,12,10,.38)!important;border:1px solid rgba(255,240,210,.28)!important;backdrop-filter:blur(16px)!important;-webkit-backdrop-filter:blur(16px)!important;color:#fff3d6!important;opacity:.48!important;box-shadow:0 8px 24px rgba(0,0,0,.35)!important}\n'
+    '.page.home-screen.is-zen .h-zen-eye:hover{opacity:1!important;transform:scale(1.08)!important}\n'
+    # === COMPREHENSIVE RESHADE 6.8 FPS OSD STYLES ===
+    '.sp-fps-saved{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#8ee8b5;padding:3px 9px;border-radius:999px;background:rgba(74,173,120,.14);border:1px solid rgba(104,211,152,.32)}\n'
+    '.sp-fps-grid{grid-template-columns:minmax(0,1.25fr) minmax(240px,.95fr)!important;gap:16px!important;align-items:stretch!important}\n'
+    '.sp-fps-col{min-width:0;display:flex;flex-direction:column;gap:2px}\n'
+    '.sp-fps-style-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}\n'
+    '.sp-fps-swatches{display:inline-flex;align-items:center;gap:7px}\n'
+    '.sp-fps-swatch{width:20px;height:20px;border-radius:999px;border:2px solid rgba(255,255,255,.22);cursor:pointer;padding:0;transition:transform .16s ease,box-shadow .18s ease,border-color .16s ease}\n'
+    '.sp-fps-swatch:hover:not(:disabled){transform:scale(1.12)}\n'
+    '.sp-fps-swatch.on{border-color:#fff!important;box-shadow:0 0 0 2px rgba(255,236,184,.45),0 0 12px rgba(255,226,156,.55)!important;transform:scale(1.08)}\n'
+    '.sp-fps-preview-col{display:flex;flex-direction:column;min-width:0}\n'
+    '.sp-fps-prev-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}\n'
+    '.sp-fps-key-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;color:#f4dfaa;background:rgba(255,244,220,.08);border:1px solid rgba(255,236,192,.22)}\n'
+    '.sp-fps-preview{flex:1;min-height:178px!important;border-radius:14px!important;border:1px solid rgba(255,240,210,.2)!important}\n'
+    '.sp-fps-chip{background:rgba(10,8,7,.64)!important;border:1px solid rgba(255,240,210,.2)!important;backdrop-filter:blur(10px)!important;padding:7px 10px!important;border-radius:8px!important;font-family:"Segoe UI",system-ui,sans-serif!important;font-variant-numeric:tabular-nums}\n'
+    '.sp-fps-main{font-size:11.5px;line-height:1.25}\n'
+    '.sp-fps-main b{font-size:18px;font-weight:700}\n'
+    '.sp-fps-line{font-size:11px;line-height:1.35;opacity:.92}\n'
+    '.sp-fps-preset{font-size:10px;opacity:.72;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n'
+    '.sp-fps-off{position:absolute;inset:0;display:grid;place-items:center;padding:14px;text-align:center;font-size:12px;color:rgba(240,232,216,.6)}\n'
+    '.sp-fps-toast{position:absolute;padding:3px 8px;border-radius:6px;font-size:10px;color:#f4ecdc;background:rgba(16,12,10,.66);border:1px solid rgba(255,240,210,.18);opacity:.85}\n'
+    '.sp-fps-toast.corner-0{top:8px;left:8px}.sp-fps-toast.corner-1{top:8px;right:8px}.sp-fps-toast.corner-2{bottom:8px;left:8px}.sp-fps-toast.corner-3{bottom:8px;right:8px}\n'
+    '.sp-fps-toggles{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,240,210,.10)}\n'
+    '.sp-fps-keys{margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,240,210,.08)}\n'
+    # === SCALABLE MULTI-ROW WORKSHOP CHARACTER PICKER & PROGRESSIVE FOOTER ===
+    '.spw-char-box{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,240,210,.10)}\n'
+    '.spw-char-bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}\n'
+    '.spw-char-quick{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n'
+    '.spw-char-pill{display:inline-flex;align-items:center;gap:5px;height:28px;padding:2px 9px 2px 4px;border-radius:999px;border:1px solid rgba(255,240,210,.18);background:rgba(255,244,220,.06);color:rgba(244,234,214,.86);font-size:12px;cursor:pointer;transition:background .16s ease,border-color .16s ease,color .16s ease,transform .14s ease}\n'
+    '.spw-char-pill:not(:has(.mod-card-art)){padding-left:10px}\n'
+    '.spw-char-pill .mod-card-art{width:20px;height:20px;border-radius:50%;flex:none;overflow:hidden}\n'
+    '.spw-char-pill b{font-size:10.5px;font-weight:600;padding:1px 5px;border-radius:999px;background:rgba(255,255,255,.08);color:rgba(242,226,194,.78);font-variant-numeric:tabular-nums}\n'
+    '.spw-char-pill:hover{border-color:rgba(245,214,148,.48);background:rgba(255,240,204,.12);color:#fff6e2}\n'
+    '.spw-char-pill.on{border-color:rgba(245,212,138,.65);background:linear-gradient(135deg,rgba(244,208,128,.28),rgba(204,156,74,.14));color:#fff7e3;box-shadow:inset 0 1px 0 rgba(255,250,236,.42)}\n'
+    '.spw-char-pill.on b{background:rgba(255,232,176,.26);color:#fff4d8}\n'
+    '.spw-char-search{margin-left:auto;display:inline-flex;align-items:center;gap:6px;height:28px;min-width:155px;max-width:210px;padding:0 9px;border-radius:999px;border:1px solid rgba(255,240,210,.20);background:rgba(16,11,9,.38);color:rgba(240,228,204,.78)}\n'
+    '.spw-char-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:#f6eedb;font-size:12px}\n'
+    '.spw-char-search input::placeholder{color:rgba(228,214,190,.48)}\n'
+    '.spw-char-search button{border:0;background:transparent;color:rgba(240,228,204,.66);cursor:pointer;padding:0;display:grid;place-items:center}\n'
+    '.spw-char-toggle{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:999px;border:1px solid rgba(245,214,148,.34);background:rgba(244,208,128,.10);color:#f5dfa6;font-size:12px;font-weight:600;cursor:pointer;transition:background .16s ease,border-color .16s ease}\n'
+    '.spw-char-toggle:hover,.spw-char-toggle.on{background:rgba(244,208,128,.22);border-color:rgba(245,214,148,.62);color:#fff8e4}\n'
+    '.spw-char-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(142px,1fr));gap:6px;max-height:224px;overflow-y:auto;padding:6px;border-radius:12px;background:rgba(14,10,8,.42);border:1px solid rgba(255,240,210,.14)}\n'
+    '.spw-char-tile{display:flex;align-items:center;gap:7px;min-width:0;padding:4px 8px 4px 5px;border-radius:10px;border:1px solid rgba(255,240,210,.12);background:rgba(255,244,220,.04);color:#efe4ce;font-size:12px;cursor:pointer;text-align:left;transition:background .15s ease,border-color .15s ease}\n'
+    '.spw-char-tile .mod-card-art{width:24px;height:24px;border-radius:50%;flex:none;overflow:hidden}\n'
+    '.spw-char-tile span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n'
+    '.spw-char-tile b{font-size:10.5px;color:rgba(238,220,184,.72);background:rgba(255,255,255,.07);padding:1px 6px;border-radius:999px;font-variant-numeric:tabular-nums}\n'
+    '.spw-char-tile:hover{border-color:rgba(245,214,148,.46);background:rgba(255,240,204,.11)}\n'
+    '.spw-char-tile.on{border-color:rgba(245,212,138,.7);background:linear-gradient(135deg,rgba(244,208,128,.26),rgba(204,156,74,.14));color:#fff8e6}\n'
+    '.spw-char-empty{grid-column:1/-1;padding:16px;text-align:center;font-size:12px;color:rgba(232,218,194,.62)}\n'
+    '.spw-more-wrap{display:flex;justify-content:center;padding:16px 0 6px}\n'
+    '.spw-more-btn{padding:8px 18px;border-radius:999px;border:1px solid rgba(245,214,148,.34);background:rgba(28,20,15,.55);color:#f4dfaa;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .18s ease,border-color .18s ease}\n'
+    '.spw-more-btn:hover{background:rgba(244,208,128,.20);border-color:rgba(245,214,148,.65)}\n'
 ).encode('utf-8')
 
 body = bytearray()
@@ -270,7 +331,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.3'
+        pkg['version'] = '1.7.6.4'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (

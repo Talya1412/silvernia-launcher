@@ -1378,7 +1378,7 @@ new_about_page = '''function AboutPage() {
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-sub", children: [
           "v",
-          status?.version.replace(/\\.0$/, "") ?? "1.7.6.3",
+          status?.version.replace(/\\.0$/, "") ?? "1.7.6.4",
           " · Silvernia Launcher · ",
           t2("非官方玩家工具，与游戏开发商无关。", "Trình khởi chạy & quản lý mod không chính thức cho Silver Palace, độc lập với nhà phát triển trò chơi.")
         ] })
@@ -3444,6 +3444,12 @@ import ux_polish as _ux_polish
 preload_dst.write_text(_ux_polish.apply_preload(preload_dst.read_text("utf8")), "utf8")
 cjs_path.write_text(_ux_polish.apply_main(cjs_path.read_text("utf8")), "utf8")
 js_path.write_text(_ux_polish.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import fps_osd as _fps_osd
+preload_dst.write_text(_fps_osd.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_fps_osd.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_fps_osd.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import workshop_ux as _workshop_ux
+js_path.write_text(_workshop_ux.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import vfx_engine as _vfx_engine
 js_path.write_text(_vfx_engine.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import polish_vi as _polish_vi

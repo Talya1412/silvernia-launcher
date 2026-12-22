@@ -238,7 +238,7 @@ function GeminiTranslateRow() {
       }
     } finally { setBusy(false); }
   };
-  return /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { marginTop: "10px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.06)" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
     title: hasKey ? "Dịch AI bằng Gemini (đang bật)" : "Dịch AI bằng Gemini (tùy chọn)",
     hint: "Dán API key miễn phí từ Google AI Studio (gemini-2.5-flash-lite) để dịch mod mượt như người thật; để trống sẽ tự bỏ qua tên riêng & dùng bộ dịch nhanh.",
     children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }, children: [
@@ -246,19 +246,28 @@ function GeminiTranslateRow() {
       /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", disabled: busy || !draft.trim(), onClick: () => void save(draft.trim()), children: "Lưu" }),
       hasKey && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void save(""), children: "Xóa" })
     ] })
-  });
+  }) });
 }
 '''
     if 'function GeminiTranslateRow(' not in js:
         anc = 'function AdvancedBootProxyPanel('
         if anc in js:
             js = js.replace(anc, gem_comp.replace("\n", nl) + anc, 1)
+    # Ensure GeminiTranslateRow is always placed cleanly AFTER the Proxy DLL status strip
+    _old_gem_mount = '/* @__PURE__ */ jsxRuntimeExports.jsx(GeminiTranslateRow, {}),' + nl + '      '
+    if _old_gem_mount in js:
+        js = js.replace(_old_gem_mount, '', 1)
     if 'GeminiTranslateRow, {}' not in js:
-        mount_g = 'proxy.proxies?.length > 0 &&'
+        end_p = '}, p.name)) })'
         idx_p = js.find('function AdvancedBootProxyPanel(')
         if idx_p >= 0:
-            mg = js.find(mount_g, idx_p)
+            mg = js.find(end_p, idx_p)
             if mg > idx_p:
-                js = js[:mg] + '/* @__PURE__ */ jsxRuntimeExports.jsx(GeminiTranslateRow, {}),' + nl + '      ' + js[mg:]
+                pos = mg + len(end_p)
+                gem_div = (
+                    ',' + nl
+                    + '      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { marginTop: "10px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.08)" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(GeminiTranslateRow, {}) })'
+                )
+                js = js[:pos] + gem_div + js[pos:]
 
     return js

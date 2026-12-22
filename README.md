@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#cài-đặt-nhanh)
 [![License](https://img.shields.io/badge/License-MIT--NC-D8B36A?style=for-the-badge)](LICENSE)
 
-*File đơn di động `SilverniaLauncher-1.7.6.3.exe` — đánh số theo chuẩn `<bản gốc>.<bản Silvernia>` (vd: gốc `1.7.6` → `1.7.6.1`, `1.7.6.2`, `1.7.6.3`…), không cần giải nén thủ công hay cài Python/PowerShell.*
+*File đơn di động `SilverniaLauncher-1.7.6.4.exe` — đánh số theo chuẩn `<bản gốc>.<bản Silvernia>` (vd: gốc `1.7.6` → `1.7.6.1`, `1.7.6.2`, `1.7.6.3`, `1.7.6.4`…), không cần giải nén thủ công hay cài Python/PowerShell.*
 
 </div>
 
@@ -31,7 +31,7 @@
 ## Cài đặt nhanh
 
 1. Đóng game **Silver Palace** hoàn toàn.
-2. Tải **`SilverniaLauncher-1.7.6.3.exe`** từ [**GitHub Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest) và chạy trực tiếp ở bất kỳ đâu:
+2. Tải **`SilverniaLauncher-1.7.6.4.exe`** từ [**GitHub Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest) và chạy trực tiếp ở bất kỳ đâu:
    - Lần đầu tự giải nén bằng zstd đa luồng vào `%LOCALAPPDATA%\SilverniaLauncher-Cache\` (~1.5 giây).
    - Các lần sau khởi chạy trực tiếp từ cache trong **< 3 ms**.
    - Dữ liệu cấu hình, gói GPU, danh sách mod và phiên đăng nhập web được giữ an toàn trong `%APPDATA%\SilverPalaceToolbox\`.
@@ -108,7 +108,7 @@ python toolbox\pack.py
 target\release\sp-helper.exe pack-sfx `
   --stub target\release\sp-sfx-stub.exe `
   --dir path\to\SilverPalace-VI-1.7.6 `
-  --out SilverniaLauncher-1.7.6.3.exe `
+  --out SilverniaLauncher-1.7.6.4.exe `
   --level 19
 ```
 
