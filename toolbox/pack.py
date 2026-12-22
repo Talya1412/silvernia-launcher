@@ -189,8 +189,9 @@ EXTRA_CSS = (
     '@media(prefers-reduced-motion:reduce){.content-stage::before,.page,.notes,.pr-split,.sp-web-pane,.gpanel,.play-button,.play-button::after,.nav-item.active::before,.keycap.capturing,.sp-rn-badge,.sp-notes-swap,.fx-cover-modal,.wd-view,.wsx-toast-dock>*{animation:none!important}.gpanel,.pbtn,.play-button,.tog,.tog::after,.nav-item,.sw-card,.pr-row,.sp-hk-row{transition:none!important}}\n'
     # --- v2 Live VFX Engine Styles (shimmering borders, stagger, title sheen — no cursor glow/spotlight) ---
     # Stronger blurred silky page transitions & staggered rows inside panels
-    '@keyframes sp-page-silk{0%{opacity:0;transform:translate3d(0,18px,0) scale(.986);filter:blur(4px)}100%{opacity:1;transform:translate3d(0,0,0) scale(1);filter:blur(0)}}\n'
-    '@keyframes sp-row-in{0%{opacity:0;transform:translate3d(-8px,0,0)}100%{opacity:1;transform:translate3d(0,0,0)}}\n'
+    # Fix backdrop-filter root bug: keep page transitions opacity/transform-clean (no filter:blur) so nested Liquid Glass always blurs wallpaper!
+    '@keyframes sp-page-silk{0%{opacity:0;transform:translate3d(0,12px,0)}100%{opacity:1;transform:none}}\n'
+    '@keyframes sp-row-in{0%{opacity:0;transform:translate3d(-6px,0,0)}100%{opacity:1;transform:none}}\n'
     '@keyframes sp-text-shimmer{0%{background-position:0% 50%}100%{background-position:200% 50%}}\n'
     '@keyframes sp-nav-sweep{0%{transform:translateX(-110%);opacity:0}35%{opacity:.55}100%{transform:translateX(120%);opacity:0}}\n'
     '@keyframes sp-dot-pulse{0%,100%{box-shadow:0 0 0 0 rgba(104,211,152,.65)}60%{box-shadow:0 0 0 7px rgba(104,211,152,0)}}\n'
@@ -212,7 +213,48 @@ EXTRA_CSS = (
     # Turn off all VFX cleanly when user clicks ✧ VFX
     'html.sp-vfx-off .content-stage::before,html.sp-vfx-off .play-button,html.sp-vfx-off .play-button::after,html.sp-vfx-off .nav-item.active::before,html.sp-vfx-off .nav-item.active::after,html.sp-vfx-off .brand-title,html.sp-vfx-off .page,html.sp-vfx-off .gpanel,html.sp-vfx-off .gpanel>.gpanel-body>*,html.sp-vfx-off .sp-ws-dot{animation:none!important}\n'
     'html.sp-vfx-off .brand-title{-webkit-text-fill-color:#f4ecd8!important}\n'
-    '@media(prefers-reduced-motion:reduce){#sp-vfx-canvas{display:none!important}.brand-title,.nav-item.active::after,.sp-ws-dot,.gpanel>.gpanel-body>*{animation:none!important}}\n'
+    '@media(prefers-reduced-motion:reduce){#sp-vfx-canvas{display:none!important}.brand-title,.nav-item.active::after,.nav-item.on::after,.nav-item.on::before,.sp-ws-dot,.gpanel>.gpanel-body>*{animation:none!important}}\n'
+    # === APPLE-STYLE OBSIDIAN-GOLD LIQUID GLASS THEME ===
+    '.silver-view{--chrome:rgba(20,14,11,.24)!important;--surface:rgba(26,18,14,.32)!important;--surface-2:rgba(255,242,216,.07)!important;--surface-hi:rgba(255,236,198,.14)!important;--line:rgba(255,240,210,.16)!important;--line-2:rgba(255,234,194,.26)!important}\n'
+    # Floating Liquid Glass Sidebar (lets hero wallpaper & light refract cleanly behind it)
+    '.sidebar.nav{margin:10px 0 10px 10px!important;border-radius:18px!important;padding:16px 10px 14px 14px!important;background:linear-gradient(155deg,rgba(255,242,216,.13) 0%,rgba(28,19,14,.28) 38%,rgba(14,10,8,.38) 100%)!important;border:1px solid rgba(255,240,210,.22)!important;backdrop-filter:blur(32px) saturate(1.85) brightness(1.08)!important;-webkit-backdrop-filter:blur(32px) saturate(1.85) brightness(1.08)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.42),inset 1px 0 0 rgba(255,244,218,.22),inset 0 -1px 0 rgba(255,212,140,.14),0 18px 46px rgba(0,0,0,.38)!important;text-shadow:0 1px 6px rgba(0,0,0,.65)}\n'
+    '.sidebar.nav.is-collapsed{padding-left:8px!important;padding-right:8px!important}\n'
+    # Liquid Glass active pill & hovered nav items
+    '.sidebar.nav .nav-item{border-radius:12px!important;margin-bottom:3px;overflow:hidden!important}\n'
+    '.sidebar.nav:not(.is-collapsed) .nav-item.on,.sidebar.nav:not(.is-collapsed) .nav-item.active{padding-left:15px!important}\n'
+    '.sidebar.nav .nav-item:hover:not(.on):not(.active){background:rgba(255,242,216,.09)!important;box-shadow:inset 0 1px 0 rgba(255,248,230,.2)}\n'
+    '.sidebar.nav .nav-item.on,.sidebar.nav .nav-item.active{border-radius:12px!important;background:linear-gradient(135deg,rgba(248,214,136,.28) 0%,rgba(214,168,86,.13) 55%,rgba(255,242,216,.07) 100%)!important;border:1px solid rgba(255,232,178,.40)!important;backdrop-filter:blur(18px) saturate(1.65)!important;-webkit-backdrop-filter:blur(18px) saturate(1.65)!important;box-shadow:inset 0 1px 0 rgba(255,252,240,.52),inset 0 -1px 0 rgba(214,168,86,.22),0 6px 20px rgba(0,0,0,.26),0 0 18px rgba(232,188,104,.16)!important}\n'
+    '.sidebar.nav .nav-item.on::before,.sidebar.nav .nav-item.active::before{content:""!important;position:absolute!important;left:5px!important;top:9px!important;bottom:9px!important;width:3px!important;height:auto!important;border-radius:99px!important;transform:none!important;background:linear-gradient(180deg,#fff3d2,#e2b561)!important;box-shadow:0 0 10px rgba(255,226,156,.9)!important;opacity:1!important}\n'
+    '.sidebar.nav .nav-item.on::after,.sidebar.nav .nav-item.active::after{content:""!important;position:absolute!important;inset:0!important;width:auto!important;border:0!important;pointer-events:none!important;background:linear-gradient(90deg,transparent,rgba(255,226,156,.22),transparent)!important;animation:sp-nav-sweep 3.8s ease-in-out infinite!important}\n'
+    '.sidebar.nav.is-collapsed .nav-item.on::before,.sidebar.nav.is-collapsed .nav-item.active::before{display:none!important}\n'
+    '.sidebar.nav .nav-item.on svg,.sidebar.nav .nav-item.active svg{color:#f5d592!important;transform:scale(1.08)}\n'
+    '.sidebar.nav .nav-item.on{animation:none!important}\n'
+    # Liquid Glass Topbar & Statusbar
+    '.titlebar{background:linear-gradient(180deg,rgba(255,244,220,.09) 0%,rgba(20,14,11,.26) 100%)!important;border-bottom:1px solid rgba(255,240,210,.18)!important;backdrop-filter:blur(28px) saturate(1.8) brightness(1.08)!important;-webkit-backdrop-filter:blur(28px) saturate(1.8) brightness(1.08)!important;box-shadow:inset 0 -1px 0 rgba(255,248,232,.14),0 6px 24px rgba(0,0,0,.22)!important}\n'
+    '.footer,.footer.status-bar{background:linear-gradient(180deg,rgba(22,15,11,.24) 0%,rgba(12,8,7,.36) 100%)!important;border-top:1px solid rgba(255,240,210,.18)!important;backdrop-filter:blur(28px) saturate(1.8) brightness(1.06)!important;-webkit-backdrop-filter:blur(28px) saturate(1.8) brightness(1.06)!important;box-shadow:inset 0 1px 0 rgba(255,248,232,.26)!important}\n'
+    # Liquid Glass Panels, Presets, Release Notes, Hotkey Rows & Drawers
+    '.gpanel,.pr-split,.notes,.sp-adv-body,.sp-ws-drawer{border-radius:16px!important;background:linear-gradient(155deg,rgba(255,244,220,.10) 0%,rgba(26,18,14,.30) 45%,rgba(16,11,9,.40) 100%)!important;border:1px solid rgba(255,240,210,.20)!important;backdrop-filter:blur(28px) saturate(1.85) brightness(1.08)!important;-webkit-backdrop-filter:blur(28px) saturate(1.85) brightness(1.08)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.36),inset 1px 0 0 rgba(255,242,216,.16),inset 0 -1px 0 rgba(255,214,142,.10),0 18px 44px rgba(0,0,0,.32)!important}\n'
+    '.gpanel:hover{border-color:rgba(255,232,182,.38)!important;box-shadow:inset 0 1px 0 rgba(255,252,240,.46),inset 1px 0 0 rgba(255,244,220,.22),0 22px 50px rgba(0,0,0,.38),0 0 26px rgba(232,188,104,.09)!important}\n'
+    '.sp-hk-row{border-radius:12px!important;backdrop-filter:blur(18px) saturate(1.5)!important;box-shadow:inset 0 1px 0 rgba(255,248,230,.18)}\n'
+    '.notes-head{background:linear-gradient(180deg,rgba(255,244,220,.09),rgba(255,244,220,.02))!important;border-bottom:1px solid rgba(255,240,210,.14)!important}\n'
+    # Frosted Liquid Glass Pills, Segmented Controls, Keycaps & Web Bar
+    '.seg,.notes-lang,.sp-web-bar{background:linear-gradient(160deg,rgba(255,244,220,.10),rgba(18,13,10,.30))!important;border:1px solid rgba(255,240,210,.22)!important;border-radius:12px!important;backdrop-filter:blur(22px) saturate(1.75)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.30),0 4px 16px rgba(0,0,0,.20)!important}\n'
+    '.sp-web-bar{border-radius:0!important}\n'
+    '.sp-web-pill,.sp-src-tab,.sp-ws-toggle,.keycap,.sp-mini-input,.sp-mini-select{background:linear-gradient(165deg,rgba(255,244,220,.10),rgba(20,14,11,.28))!important;border:1px solid rgba(255,240,210,.20)!important;backdrop-filter:blur(16px) saturate(1.6)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.28)}\n'
+    '.sp-web-pill.on,.sp-src-tab.on,.notes-lang button.active,.seg button.active,.seg button[aria-selected="true"]{box-shadow:inset 0 1px 0 rgba(255,252,240,.55),0 4px 14px rgba(216,174,92,.25)!important}\n'
+    # Liquid Glass Cards, Modals & Toasts
+    '.sw-card,.spw-card{border-radius:14px!important;border:1px solid rgba(255,240,210,.20)!important;backdrop-filter:blur(22px) saturate(1.7)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.30),0 10px 28px rgba(0,0,0,.28)!important}\n'
+    '.fx-cover-modal,.wd-view,.wsx-toast{border-radius:18px!important;border:1px solid rgba(255,240,210,.26)!important;backdrop-filter:blur(34px) saturate(1.9) brightness(1.08)!important;-webkit-backdrop-filter:blur(34px) saturate(1.9) brightness(1.08)!important;box-shadow:inset 0 1px 0 rgba(255,252,240,.46),inset 1px 0 0 rgba(255,244,220,.18),0 24px 64px rgba(0,0,0,.48)!important}\n'
+    # Soft glossy liquid glass sheen on Home bottom bar / quick tweaks surface
+    '.home-right{width:274px!important}\n'
+    '.home-rail,.home-tweaks,.h-panel,.h-loc,.h-quick{background:linear-gradient(155deg,rgba(255,244,220,.08) 0%,rgba(20,14,11,.24) 48%,rgba(12,8,7,.34) 100%)!important;border:1px solid rgba(255,240,210,.17)!important;border-radius:16px!important;backdrop-filter:blur(24px) saturate(1.75) brightness(1.06)!important;-webkit-backdrop-filter:blur(24px) saturate(1.75) brightness(1.06)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.32),inset 1px 0 0 rgba(255,242,216,.12),0 14px 36px rgba(0,0,0,.28)!important}\n'
+    '.h-loc{padding:10px 14px!important}\n'
+    '.h-quick{padding:10px 13px!important}\n'
+    # Liquid Glass capsule on Play CTA & subtle inner rim on toggle switches
+    '.play-button{border-radius:12px!important;border:1px solid rgba(255,242,202,.68)!important;box-shadow:inset 0 1px 0 rgba(255,255,245,.72),inset 0 -2px 8px rgba(138,94,32,.28),0 10px 30px rgba(214,175,98,.32)!important}\n'
+    '.tog{border:1px solid rgba(255,240,210,.26)!important;backdrop-filter:blur(12px)!important;box-shadow:inset 0 1px 0 rgba(255,250,234,.22),inset 0 2px 6px rgba(0,0,0,.28)!important}\n'
+    # Remove opaque page fill so full-bleed hero wallpaper shines through floating glass panels
+    '.silver-view .body{gap:0;position:relative}\n'
 ).encode('utf-8')
 
 body = bytearray()
@@ -228,7 +270,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.2'
+        pkg['version'] = '1.7.6.3'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (
