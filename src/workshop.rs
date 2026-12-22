@@ -97,51 +97,255 @@ fn google_translate_vi(agent: &ureq::Agent, text: &str, sl: &str) -> Result<Stri
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let url = format!("{}&sl={}&q={}", TRANSLATE_BASE, sl, percent_encode(trimmed));
-    let mut resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("Translate HTTP failed: {}", e))?;
-    let val: serde_json::Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("Invalid translate JSON: {}", e))?;
-
-    let mut acc = String::new();
-    if let Some(arr) = val.get(0).and_then(|v| v.as_array()) {
-        for seg in arr {
-            if let Some(s) = seg.get(0).and_then(|x| x.as_str()) {
-                acc.push_str(s);
+    let pre = if sl == "en" {
+        pre_normalize_en_for_vi(trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    let (protected, tokens) = protect_tokens(&pre);
+    let url = format!("{}&sl={}&q={}", TRANSLATE_BASE, sl, percent_encode(&protected));
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(if attempt == 1 { 400 } else { 900 }));
+        }
+        match agent.get(&url).call() {
+            Ok(mut resp) => {
+                match resp.body_mut().read_json::<serde_json::Value>() {
+                    Ok(val) => {
+                        let mut acc = String::new();
+                        if let Some(arr) = val.get(0).and_then(|v| v.as_array()) {
+                            for seg in arr {
+                                if let Some(s) = seg.get(0).and_then(|x| x.as_str()) {
+                                    acc.push_str(s);
+                                }
+                            }
+                        }
+                        let restored = restore_tokens(&acc, &tokens);
+                        return Ok(clean_vi_terms(&restored));
+                    }
+                    Err(e) => last_err = format!("Invalid translate JSON: {}", e),
+                }
             }
+            Err(e) => last_err = format!("Translate HTTP failed: {}", e),
         }
     }
-    Ok(clean_vi_terms(&acc))
+    Err(last_err)
+}
+
+fn replace_case_insensitive_ascii(haystack: &str, needle: &str, repl: &str) -> String {
+    let low_h = haystack.to_ascii_lowercase();
+    let low_n = needle.to_ascii_lowercase();
+    if !low_h.contains(&low_n) {
+        return haystack.to_string();
+    }
+    let mut out = String::with_capacity(haystack.len() + repl.len());
+    let mut pos = 0usize;
+    while let Some(rel) = low_h[pos..].find(&low_n) {
+        let start = pos + rel;
+        let end = start + needle.len();
+        out.push_str(&haystack[pos..start]);
+        out.push_str(repl);
+        pos = end;
+    }
+    out.push_str(&haystack[pos..]);
+    out
+}
+
+fn pre_normalize_en_for_vi(s: &str) -> String {
+    let mut out = s.to_string();
+    for (from, to) in [
+        ("Hot Spring", "onsen bath"),
+        ("hot spring", "onsen bath"),
+        ("Battle Damage", "battle-worn outfit"),
+        ("battle damage", "battle-worn outfit"),
+        ("Question Mark Menu", "menu key ?"),
+        ("question mark menu", "menu key ?"),
+        ("Tilde Menu", "menu key `"),
+        ("tilde menu", "menu key `"),
+        ("Removes skirt from", "Removes the skirt from"),
+        ("Braless", "no bra"),
+        ("Skirtless", "no skirt"),
+        ("Ribbonless", "no ribbon"),
+        ("Enhanced Body", "curvier proportions"),
+        ("Enhanced Shape", "curvier proportions"),
+        ("Bunny Suit", "bunny outfit"),
+        ("Stockings", "thigh-high stockings"),
+        ("Pantyhose", "tights"),
+        ("Garter", "garter belt"),
+    ] {
+        out = out.replace(from, to);
+    }
+    out
+}
+
+fn protect_tokens(s: &str) -> (String, Vec<String>) {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut push_tok = |val: &str| -> String {
+        let id = tokens.len();
+        tokens.push(val.to_string());
+        format!("SPTK{}X", id)
+    };
+
+    // Preserve URLs, filenames, inline code, hotkeys, and proper/framework names verbatim
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0usize;
+    let protected_phrases = [
+        "Silver Palace Graphics Toolbox",
+        "Silver Palace",
+        "SpLocalContent",
+        "AutoReload",
+        "FreeCamDither",
+        "GameBanana",
+        "Nexus Mods",
+        "OptiScaler",
+        "Everlight",
+        "ReShade",
+        "DLSS 5",
+        "DLSS5",
+        "MFG 6×",
+        "MFG 6x",
+        "UE4SS",
+        "Aurora",
+        "Cinderella",
+        "Bentham",
+        "Cordelia",
+        "Gratia",
+        "Munin",
+        "Firtho",
+        "BC7",
+    ];
+    while i < chars.len() {
+        let rest: String = chars[i..].iter().collect();
+        // Skip URLs
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end = rest.find(|c: char| c.is_whitespace() || c == ')' || c == ']' || c == '"').unwrap_or(rest.len());
+            let tok = &rest[..end];
+            out.push_str(&push_tok(tok));
+            i += tok.chars().count();
+            continue;
+        }
+        // Skip backtick code spans
+        if chars[i] == '`' {
+            if let Some(close) = rest[1..].find('`') {
+                let end = close + 2;
+                if end <= 64 {
+                    let tok = &rest[..end];
+                    out.push_str(&push_tok(tok));
+                    i += tok.chars().count();
+                    continue;
+                }
+            }
+        }
+        // Skip known proper/framework phrases on word boundary
+        let mut matched_phrase: Option<&str> = None;
+        for ph in protected_phrases {
+            if rest.starts_with(ph) {
+                let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+                let next_char = rest[ph.len()..].chars().next();
+                let next_ok = next_char.map(|c| !c.is_ascii_alphanumeric()).unwrap_or(true);
+                if prev_ok && next_ok {
+                    matched_phrase = Some(ph);
+                    break;
+                }
+            }
+        }
+        if let Some(ph) = matched_phrase {
+            out.push_str(&push_tok(ph));
+            i += ph.chars().count();
+            continue;
+        }
+        // Skip file names ending in mod extensions (e.g. foo_51_P.pak, freecam.ini)
+        let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        if prev_ok && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            let wl = word.to_ascii_lowercase();
+            let is_file = [".pak", ".ucas", ".utoc", ".ini", ".lua", ".asi", ".dll", ".exe", ".sav", ".json", ".dds"]
+                .iter()
+                .any(|ext| wl.ends_with(ext) && wl.len() > ext.len());
+            let is_hotkey = (word.starts_with('F') || word.starts_with('f'))
+                && (2..=3).contains(&word.len())
+                && word[1..].parse::<u8>().map(|n| (1..=12).contains(&n)).unwrap_or(false);
+            if is_file || is_hotkey {
+                out.push_str(&push_tok(word));
+                i += word.chars().count();
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    (out, tokens)
+}
+
+fn restore_tokens(s: &str, tokens: &[String]) -> String {
+    let mut out = s.to_string();
+    for (idx, val) in tokens.iter().enumerate() {
+        let marker = format!("SPTK{}X", idx);
+        out = replace_case_insensitive_ascii(&out, &marker, val);
+    }
+    out
 }
 
 fn clean_vi_terms(s: &str) -> String {
     let mut out = s.trim().to_string();
-    // Preserve Silver Palace proper names & mod framework terminology
+    // Preserve Silver Palace proper names, idiomatic Vietnamese mod wording & framework terms
     for (from, to) in [
-        ("Tác giả:", "Tác giả:"),
         ("作者：", "Tác giả: "),
         ("原址：", "Nguồn gốc: "),
+        ("Cô Bé Cinderella", "Cinderella"),
+        ("Cô bé Cinderella", "Cinderella"),
         ("Cô bé Lọ Lem", "Cinderella"),
         ("Lọ Lem", "Cinderella"),
+        ("Máy Nước Nóng", "Suối nước nóng"),
+        ("máy nước nóng", "suối nước nóng"),
+        ("tắm onsen", "suối nước nóng"),
+        ("Tắm onsen", "Suối nước nóng"),
+        ("Thiệt hại trong trận chiến", "Chiến tổn"),
+        ("Thiệt hại chiến đấu", "Chiến tổn"),
+        ("thiệt hại chiến đấu", "chiến tổn"),
+        ("trang phục chiến đấu", "trang phục chiến tổn"),
+        ("Hình cong", "Đường cong"),
+        ("hình cong", "đường cong"),
+        ("Hình nâng cao", "Tôn dáng"),
+        ("hình nâng cao", "tôn dáng"),
+        ("tỷ lệ đường cong hơn", "tôn dáng"),
+        ("Menu dấu hỏi", "Menu phím ?"),
+        ("menu dấu hỏi", "menu phím ?"),
+        ("Cởi váy", "Bỏ váy"),
+        ("cởi váy", "bỏ váy"),
+        ("Hộp công cụ đồ họa Silver Palace", "Silver Palace Graphics Toolbox"),
+        ("Silver Palace PAK mod ngoại hình:", "Mod ngoại hình Silver Palace:"),
+        ("Bản mod ngoại hình Silver Palace PAK:", "Mod ngoại hình Silver Palace:"),
         ("Nữ chính -", "Munin -"),
         ("Nhân vật chính -", "Munin -"),
         ("Nội dung địa phương Sp", "SpLocalContent"),
         ("Hào quang Mod", "Aurora Mod"),
         ("Mod Hào quang", "Aurora Mod"),
+        ("bộ công cụ", "launcher"),
+        ("Bộ công cụ", "Launcher"),
+        ("tập tin", "tệp"),
+        ("Tập tin", "Tệp"),
+        ("trò chơi", "game"),
     ] {
         if out.contains(from) {
             out = out.replace(from, to);
+        }
+    }
+    for prefix in ["Đưa cho ", "Tặng "] {
+        if let Some(rest) = out.strip_prefix(prefix) {
+            out = format!("Thay cho {}", rest);
         }
     }
     out
 }
 
 fn item_sig(it: &TranslateReqItem) -> String {
-    format!("{}|{}|{}", it.updated_at, it.name, it.name_en)
+    format!("v2|{}|{}|{}", it.updated_at, it.name, it.name_en)
 }
 
 fn pick_src_title(it: &TranslateReqItem) -> String {
@@ -353,9 +557,19 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
             if entries[pi].name_vi.is_empty() {
                 entries[pi] = translate_single_item(&agent, it);
             }
-            if !entries[pi].name_vi.is_empty() {
-                cache.insert(it.id.to_string(), entries[pi].clone());
+            let key = it.id.to_string();
+            if entries[pi].name_vi.is_empty() {
+                // Keep prior cached entry if network failed transiently
+                continue;
             }
+            if entries[pi].desc_vi.is_empty() {
+                if let Some(prev) = cache.get(&key) {
+                    if !prev.desc_vi.is_empty() {
+                        entries[pi].desc_vi = prev.desc_vi.clone();
+                    }
+                }
+            }
+            cache.insert(key, entries[pi].clone());
         }
 
         // Persist cache atomically
@@ -1479,5 +1693,43 @@ mod tests {
                 .file,
             "anticensor_11.zip"
         );
+    }
+
+    #[test]
+    fn auto_translate_protects_tokens_and_cleans_vi_glossary() {
+        let sample = "Silver Palace Bentham mod: press F7, edit freecam.ini, see https://example.com/mod?a=1 and `Alt+O`";
+        let (protected, tokens) = protect_tokens(sample);
+        assert!(!protected.contains("https://example.com"));
+        assert!(!protected.contains("freecam.ini"));
+        assert!(!protected.contains("F7"));
+        assert!(!protected.contains("Bentham"));
+        assert_eq!(restore_tokens(&protected.to_ascii_lowercase(), &tokens), sample);
+
+        let pre = pre_normalize_en_for_vi("Cinderella - Hot Spring (Battle Damage, Braless)");
+        assert!(pre.contains("onsen bath"));
+        assert!(pre.contains("battle-worn outfit"));
+        assert!(pre.contains("no bra"));
+
+        assert_eq!(
+            clean_vi_terms("Cô Bé Cinderella - Máy Nước Nóng"),
+            "Cinderella - Suối nước nóng"
+        );
+        assert_eq!(
+            clean_vi_terms("Đưa cho Munin bộ trang phục trong trò chơi và tập tin này"),
+            "Thay cho Munin bộ trang phục trong game và tệp này"
+        );
+        assert_eq!(clean_vi_terms("Munin – Hình cong"), "Munin – Đường cong");
+        assert_eq!(clean_vi_terms("Munin – Thiệt hại chiến đấu"), "Munin – Chiến tổn");
+        assert!(item_sig(&TranslateReqItem {
+            id: 1,
+            updated_at: "2026-12-22".into(),
+            name: "Test".into(),
+            name_en: "Test".into(),
+            desc: String::new(),
+            desc_en: String::new(),
+            variant: String::new(),
+            collection: String::new(),
+        })
+        .starts_with("v2|"));
     }
 }

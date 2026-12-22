@@ -22,6 +22,16 @@ assert(js.includes('while (res?.modWarning)') && js.includes('window.silver.fast
 assert(js.includes('"Alt+Home"') && js.includes('"End"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+O"') && js.includes('"F12/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect zero-conflict 1.7.6 bindings');
 assert(cjs.includes('eE={toggle:"F12",reload:"F10"}') && cjs.includes('const tE="79,0,0,1";') && cjs.includes('nrToggleKey:"35,0,0,0"') && cjs.includes('async function _spSyncLiveHotkeys('), 'HotReload/Overlay/NR defaults must avoid Silver Palace F1-F6, Alt+W, Insert, and Workshop F7 conflicts');
 assert(js.includes('const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };') && js.includes('const DEFAULT_OVERLAY_KEY = "79,0,0,1";') && js.includes('nrToggleKey: "35,0,0,0",'), 'Renderer defaults must use F12/F10, Alt+O, and End');
+// Snapshot Backup/Restore, download retry, 2-tap extra delete & Vietnamese polish checks
+for (const bkChan of ['silver:backup-list', 'silver:backup-create', 'silver:backup-restore', 'silver:backup-delete', 'silver:backup-open-dir']) {
+  assert(cjs.includes(bkChan) && preload.includes(bkChan), `Missing backup IPC: ${bkChan}`);
+}
+assert(js.includes('function ModSnapshotsPanel(') && js.includes('ModSnapshotsPanel, {'), 'RestorePage must render ModSnapshotsPanel');
+assert(cjs.includes('const _wsRunDl=') && cjs.includes('errors,total:cands.length'), 'Workshop downloads must support retry and detailed error reporting');
+assert(js.includes('armDelId === item.id'), 'ExtraModsSection must guard delete with 2-tap confirmation');
+for (const badVi of ['ký tự hay da', 'ký tự tự riêng', 'chặt chẽ nhất mod', '1.5. 5', 'BC7 là mất mát', 'tập tin', 'bộ công cụ']) {
+  assert(!js.toLowerCase().includes(badVi.toLowerCase()), `Awkward MT phrase leaked into renderer: ${badVi}`);
+}
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki

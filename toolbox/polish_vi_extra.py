@@ -528,11 +528,90 @@ EXTRA_MAIN_PAIRS: list[tuple[str, str]] = [
     ('Chỉ có ReShade d3d11.dll người vận chuyển với số bộ công cụ này mới có thể ký.', 'Chỉ tệp ReShade d3d11.dll đi kèm launcher mới có thể ký.'),
     ('chia sẻ của nó không được mở ra cho trò bộ công cụ (trò chơi chạy như quản trị và bước đó thất bại). Nhấn F10',
      'chia sẻ chưa mở cho launcher (do game chạy quyền Quản trị viên). Hãy nhấn F10'),
+    # 9 leftover English new p() errors in main
+    ('"Download cancelled."', '"Đã hủy tải."'),
+    ('"Unknown preset source."', '"Nguồn cấu hình không xác định."'),
+    ('"Download stopped."', '"Đã dừng tải."'),
+    ('"Unsupported package manifest."', '"Danh sách tệp gói không được hỗ trợ."'),
+    ('"Duplicate installation state entry."', '"Bản ghi cài đặt bị trùng mục."'),
+    ('"An unfinished uninstall exists. Run uninstall again first."', '"Có lần gỡ cài đặt chưa hoàn tất. Hãy chạy gỡ lại trước khi cài."'),
+    ('"The quality pack has no ReShade checksum, so it cannot be signed."', '"Gói GPU thiếu mã kiểm tra ReShade nên chưa ký được."'),
+    ('"Turn off AutoReload first."', '"Hãy tắt AutoReload trước."'),
+    ('"Reopen mod details."', '"Hãy mở lại chi tiết mod."'),
+    ('trò chơi', 'game'),
 ]
 
 
+def _smooth_vi_renderer(text: str) -> tuple[str, int]:
+    """Final safe Vietnamese polish pass fixing remaining MT phrases & stiff wording."""
+    pairs = [
+        ('"Tìm kiếm ký tự hay da"', '"Tìm nhân vật hoặc trang phục"'),
+        ('"Gỡ bỏ ký tự tự riêng"', '"Xóa nhân vật tùy chỉnh"'),
+        ('"Các ký tự được cài đặt chặt chẽ nhất mod là đầu tiên"', '"Xếp nhân vật có nhiều mod lên trước"'),
+        ('"Không tìm thấy ký tự hay da tương tự."', '"Không tìm thấy nhân vật hoặc trang phục phù hợp."'),
+        ('("Bộ công cụ v"+String(info.latestVersion)+" sẵn sàng")',
+         '("Silvernia Launcher v"+String(info.latestVersion)+" sẵn sàng")'),
+        ('("Xóa các tập tin tài nguyên 1.5. 5 còn lại (khoảng "+String(mb$1(status.legacyPacks?.size ?? 0))+" MB, bao gồm GPU gói được nhập vào thư mục người dùng trên C:).")',
+         '("Xóa tệp tài nguyên cũ 1.5.5 còn sót (~"+String(mb$1(status.legacyPacks?.size ?? 0))+" MB, gồm gói GPU trên ổ C).")'),
+        ('"Phương pháp thay thế tập tin cần thiết thành phần khử mờ."',
+         '"Cách thay tệp cần tải thêm gói chống mờ riêng."'),
+        ('"Thành phần UI (được chọn)"', '"Tách lớp UI (khuyên dùng)"'),
+        ('"Đặt UI trên các khung tạo ra riêng biệt. khi hệ thống định vị được sửa chữa, UI sẽ không bị ảnh hưởng trong khi các khung được tạo ra."',
+         '"Vẽ riêng giao diện (UI) đè lên khung hình nội suy. Khi bật kèm sửa HUD, chữ và biểu tượng sẽ không bị bóng mờ."'),
+        ('"Gỡ bỏ thời gian chạy Intel chia sẻ"', '"Gỡ thư viện Intel dùng chung"'),
+        ('"Tập tin XeSS dưới %LOCALAPPDATA%\\\\DLSS5-NR. Giữ chúng nếu cài đặt khác vẫn còn dựa vào chúng."',
+         '"Tệp XeSS trong %LOCALAPPDATA%\\\\DLSS5-NR. Hãy giữ lại nếu ứng dụng khác vẫn còn dùng chung."'),
+        ('Tập tin đã nằm trong trò chơi này, và phục hồi vẫn còn gỡ bỏ chúng. Hãy tải về nó lần nữa khi nào bạn cần.',
+         'Các tệp đã cài vào game vẫn giữ nguyên; mục Khôi phục vẫn gỡ sạch được. Lúc nào cần bạn có thể tải lại.'),
+        ('Tập tin được thay thế bằng nguyên tử. Bắt đầu nén?',
+         'Tệp sẽ được ghi đè an toàn. Bắt đầu nén ngay?'),
+        ('BC7 là mất mát và viết lại các tập tin tại chỗ; không thể bỏ đi.',
+         'Lưu ý: nén BC7 sẽ ghi đè trực tiếp và có suy giảm nhẹ (không hoàn tác được nếu không sao lưu).'),
+        ('Phát hành và tải về chỉ những tập tin khác nhau: cho tập tin bị hỏng, tập tin bị thay đổi bởi phần mềm bảo mật, hoặc một thử nghiệm xây dựng với cùng số phiên bản.',
+         'và chỉ tải các tệp khác biệt — hữu ích khi tệp hỏng, bị phần mềm diệt virus sửa hoặc trùng số phiên bản.'),
+        ('không còn quay trong suốt khi máy ảnh đóng,',
+         'không còn bị mờ trong suốt khi kéo camera lại gần,'),
+        ('Các hiệu ứng thay thế tập tin trò chơi trong khử mờ được xây dựng thay thế, vì vậy hiệu ứng không giống hệt nhau.',
+         'Cách thay tệp game gốc có cơ chế khác nên hiệu ứng sẽ hơi khác biệt.'),
+        ('"Bạn cũng có thể nhập các định sẵn riêng (.ini, hoặc kho lưu trữ với bóng râm)"',
+         '"Bạn cũng có thể kéo thả cấu hình riêng (.ini hoặc tệp nén chứa shader)"'),
+        ('"nén tất cả DDS vân bề mặt (BC7)..."', '"Đang nén vân bề mặt DDS sang BC7…"'),
+        ('"Quay lưng lại với người đầu tiên..."', '"Đang bật góc nhìn thứ nhất…"'),
+        ('"Tắt người đầu tiên..."', '"Đang tắt góc nhìn thứ nhất…"'),
+        ('Kibo đặc biệt (color, bóng loáng, ngôi sao) từ 35 m đến phạm vi của trò chơi, 5000 m theo mặc định, và thêm hướng và khoảng cách cho những người mà bản đồ biết nhưng không đánh dấu. Đến AhKiu69 (PolyForm không liên quan). Nó thay đổi giá trị trong trò chơi đang',
+         'Kibo đặc biệt (khác màu, bóng loáng, tinh quang) từ 35 m lên mặc định 5000 m, kèm hướng và khoảng cách cho mục chưa gắn trên bản đồ. Tác giả AhKiu69 (PolyForm Noncommercial). Can thiệp giá trị khi đang'),
+        ('hiển thị một số lựa chọn của bạn, và có thể thay thế tên người chơi được hiển thị ở địa phương. Tốt để chụp màn hình, video và truyền tải. Chỉ có thay đổi màn hình của bạn, chứ không phải tài khoản; tắt nó phục hồi tên gốc.',
+         'hiển thị số tùy chọn hoặc đổi tên nhân vật cục bộ — tiện khi chụp ảnh, quay video hay livestream. Chỉ thay đổi hiển thị trên máy bạn (không ảnh hưởng tài khoản); tắt đi sẽ về lại như cũ.'),
+        ('"Số ngày tải xuống trên đám mây"', '"Số ngày tải qua liên kết ngoài"'),
+        ('"Cài đặt trực tiếp hoặc kéo tải xuống đám mây vào trang quản lý Mod"',
+         '"Tải trực tiếp để tự cài, hoặc kéo thả tệp tải ngoài vào mục Mod"'),
+        ('"Bạn có quyền truy cập tải xuống vĩnh viễn. Không cần thẻ. Thẻ không sử dụng vẫn còn trong tài khoản của bạn."',
+         '"Bạn đã có quyền tải vĩnh viễn (không cần thẻ). Các thẻ chưa dùng vẫn giữ nguyên trong tài khoản."'),
+        ('tr$1("正在检查组件更新…", "Checking components…")', 'tr$1("正在检查组件更新…", "Đang kiểm tra thành phần…")'),
+        ('tr$1("正在更新 OptiScaler…", "Updating OptiScaler…")', 'tr$1("正在更新 OptiScaler…", "Đang cập nhật OptiScaler…")'),
+        ('tr$1("正在安装 OptiScaler…", "Installing OptiScaler…")', 'tr$1("正在安装 OptiScaler…", "Đang cài OptiScaler…")'),
+        ('tr$1("组件已导入。", "Component imported.")', 'tr$1("组件已导入。", "Đã nhập thành phần.")'),
+        ('tr$1("有新版组件", "Newer components")', 'tr$1("有新版组件", "Có bản thành phần mới")'),
+        ('tr$1("正在更新到新版（按记录还原后重新安装）…", "Updating (restoring by record, then installing)…")',
+         'tr$1("正在更新到新版（按记录还原后重新安装）…", "Đang cập nhật bản mới (hoàn nguyên rồi cài lại)…")'),
+        ('tr$1("需要官方启动器", "Official launcher needed")', 'tr$1("需要官方启动器", "Cần trình khởi chạy chính thức")'),
+        ('tr("正在启用 ReShade…", "Enabling ReShade…")', 'tr("正在启用 ReShade…", "Đang bật ReShade…")'),
+        ('tr("正在导入预设…", "Importing presets…")', 'tr("正在导入预设…", "Đang nhập cấu hình…")'),
+        ('_t("不使用画质插件", "No quality plugin")', '_t("不使用画质插件", "Không dùng plugin đồ họa")'),
+        ('"\\n\\nRestart the toolbox as administrator now? Windows will ask for confirmation."',
+         '"\\n\\nMở lại launcher với quyền Quản trị viên ngay? Windows sẽ hỏi xác nhận."'),
+        ('tập tin', 'tệp'),
+        ('Tập tin', 'Tệp'),
+        ('trò chơi', 'game'),
+        ('Trò chơi', 'Game'),
+    ]
+    return _apply_crlf_safe(text, pairs)
+
+
 def apply_extra_renderer(text: str) -> tuple[str, int]:
-    return _apply_crlf_safe(text, EXTRA_RENDERER_PAIRS)
+    text, c1 = _apply_crlf_safe(text, EXTRA_RENDERER_PAIRS)
+    text, c2 = _smooth_vi_renderer(text)
+    return text, c1 + c2
 
 
 def apply_extra_main(text: str) -> tuple[str, int]:
