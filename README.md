@@ -48,7 +48,7 @@
 | `Home` | Mở / đóng bảng **DLSS 5 Neural Rendering** (giao diện gốc, chỉnh trực tiếp) |
 | `Alt + Home` | Mở / đóng bảng **MFG 6× Unlock** (giao diện gốc, chỉnh trực tiếp) |
 | `Shift + Home` | Mở / đóng menu ReShade gốc (chỉnh bộ lọc) |
-| `Insert` | Bật / tắt nhanh DLSS 5 Neural Rendering *(đã dời từ `F6` để tránh đụng Photo Mode)* |
+| `End` | Bật / tắt nhanh DLSS 5 Neural Rendering *(đã dời từ `F6` / `Insert` để tránh đụng Photo Mode và phím `Insert`)* |
 | `Ctrl + [` / `Ctrl + ]` | Chuyển nhanh bộ lọc màu ReShade |
 | `F9` / `F8` / `F11` | FreeCam / Chống mờ (Anti-Dither) / Khóa góc nhìn |
 | `Alt + O` | Mở / đóng bảng phủ Mod nhanh (Mod Overlay) *(đã dời từ `Alt+W` tránh đụng `Alt` + đi tới)* |

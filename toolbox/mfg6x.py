@@ -420,7 +420,7 @@ if ka_new not in cjs:
 # 1l-hk. Zero-conflict hotkey defaults & auto-migration (audited against Silver Palace F1-F6 + Alt+WASD & 90 Workshop mods):
 #   - Silver Palace binds F1..F6 (F6 = Photo Mode!), and 11 Workshop wardrobe mods use F7 (incl. Bentham-Braless #10936).
 #   - AutoReload live toggle: F12 (F7/F6 -> F12 via keys.txt without modifying AutoReload main.lua's hash). Reload: F10.
-#   - DLSS 5 NR toggle: Insert (VK 45, migrated from F6 / VK 117 so Photo Mode never conflicts).
+#   - DLSS 5 NR toggle: End (VK 35, migrated from F6 / VK 117 and Insert / VK 45 so Photo Mode & Insert stay free).
 #   - Mod Overlay: Alt+O (VK 79, migrated from Alt+W so Alt+walk never accidentally triggers overlay).
 #   - FreeCamDither: F9 toggle / F8 anti-dither (auto-migrated from legacy 1.7.5 F10) / F11 lock.
 ee_old = 'eE={toggle:"F7",reload:"F10"}'
@@ -440,10 +440,14 @@ if te_new not in cjs:
     cjs = cjs.replace(te_old, te_new, 1)
 
 nrk_old = 'nrToggleKey:"117,0,0,0"'
-nrk_new = 'nrToggleKey:"45,0,0,0"'
+nrk_prev = 'nrToggleKey:"45,0,0,0"'
+nrk_new = 'nrToggleKey:"35,0,0,0"'
 if nrk_new not in cjs:
-    assert cjs.count(nrk_old) == 1, "Le.nrToggleKey default anchor not found"
-    cjs = cjs.replace(nrk_old, nrk_new, 1)
+    if nrk_prev in cjs:
+        cjs = cjs.replace(nrk_prev, nrk_new, 1)
+    else:
+        assert cjs.count(nrk_old) == 1, "Le.nrToggleKey default anchor not found"
+        cjs = cjs.replace(nrk_old, nrk_new, 1)
 
 kg_keys_old = 'if(i){const M=ji.parse(i);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
 kg_keys_new = '{const M=ji.parse(i??eE);await w.writeFile(B.join(l,ia),$I(M),{flag:"wx"})}'
@@ -458,7 +462,7 @@ sync_fn_def = (
     'const rs=B.join(i,"ReShade.ini");'
     'if(await R(rs)){'
     'const rraw=await w.readFile(rs,"utf8").catch(()=>"");'
-    'if(/^\\s*NRToggleKey\\s*=\\s*117\\s*$/im.test(rraw))await MA(rs,ie(rraw,"RenoDX.DLSS5",{NRToggleKey:"45"}))'
+    'if(/^\\s*NRToggleKey\\s*=\\s*(?:117|45)\\s*$/im.test(rraw))await MA(rs,ie(rraw,"RenoDX.DLSS5",{NRToggleKey:"35"}))'
     '}'
     'if(!await ve(i)||await Ai(i)!=="enabled")return;'
     'const kp=await J(i,fe+"/"+ia);'
@@ -1050,7 +1054,7 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
               /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-kbd-grid", children: [
                 ["Home", "Bảng DLSS 5 NR"],
                 ["Alt+Home", "Bảng MFG 6×"],
-                ["Insert", "Bật/tắt NR"],
+                ["End", "Bật/tắt NR"],
                 ["Ctrl+[ / ]", "Đổi bộ lọc"],
                 ["F9/F8/F11", "FreeCam / Mờ / Khóa"],
                 ["Alt+O", "Bảng phủ Mod"],
@@ -3218,15 +3222,18 @@ if bili_old.replace("\n", nl) in js:
 
 # 2k-9. Zero-conflict hotkey defaults in renderer (mirrors main.cjs):
 #   - AutoReload live keys: F12/F10 (avoids Silver Palace Photo Mode F6 & 11 Workshop F7 wardrobe menus)
-#   - DLSS 5 NR toggle: Insert (VK 45, avoids Silver Palace Photo Mode F6)
+#   - DLSS 5 NR toggle: End (VK 35, avoids Silver Palace Photo Mode F6 & Insert)
 #   - Mod Overlay: Alt+O (VK 79, avoids Alt+W when holding Alt cursor + walking)
 for _old, _new in [
     ('const DEFAULT_LIVE_KEYS = { toggle: "F7", reload: "F10" };', 'const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };'),
     ('const DEFAULT_LIVE_KEYS = { toggle: "F6", reload: "F10" };', 'const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };'),
     ('const DEFAULT_OVERLAY_KEY = "87,0,0,1";', 'const DEFAULT_OVERLAY_KEY = "79,0,0,1";'),
-    ('nrToggleKey: "117,0,0,0",', 'nrToggleKey: "45,0,0,0",'),
-    ('// F6 (default NRToggleKey in dlss5-nr)', '// Insert (default NRToggleKey; avoids Silver Palace Photo Mode F6)'),
-    ('mặc định F6, nhấp để đổi', 'mặc định Insert, nhấp để đổi'),
+    ('nrToggleKey: "117,0,0,0",', 'nrToggleKey: "35,0,0,0",'),
+    ('nrToggleKey: "45,0,0,0",', 'nrToggleKey: "35,0,0,0",'),
+    ('// F6 (default NRToggleKey in dlss5-nr)', '// End (default NRToggleKey; avoids Silver Palace Photo Mode F6 & Insert)'),
+    ('// Insert (default NRToggleKey; avoids Silver Palace Photo Mode F6)', '// End (default NRToggleKey; avoids Silver Palace Photo Mode F6 & Insert)'),
+    ('mặc định F6, nhấp để đổi', 'mặc định End, nhấp để đổi'),
+    ('mặc định Insert, nhấp để đổi', 'mặc định End, nhấp để đổi'),
     ('按 Backspace 恢复 Alt+W。', '按 Backspace 恢复 Alt+O。'),
     ('khôi phục Alt+W.', 'khôi phục Alt+O.'),
     ('并启用 Alt+W。', '并启用 Alt+O。'),

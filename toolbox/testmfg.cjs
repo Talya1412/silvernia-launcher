@@ -19,9 +19,9 @@ assert(cjs.includes('...!e?[["Everlight/Modules/sp_pak_mount.asi"'), 'ka() must 
 assert(cjs.includes('_spP=u.length===1'), 'FM() pre-launch check must accept pure .pak mods in SpLocalContent');
 assert(preload.includes('isModOverlay:') && preload.includes('modOverlay:') && preload.includes('onModsChanged:') && preload.includes('modShortcut:'), 'Preload must preserve 1.7.6 Mod Overlay & HotReload APIs');
 assert(js.includes('while (res?.modWarning)') && js.includes('window.silver.fastLaunch({ token,'), 'launchGame must preserve 1.7.6 modWarning Repair & launch loop with FastLaunch v2');
-assert(js.includes('"Alt+Home"') && js.includes('"Insert"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+O"') && js.includes('"F12/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect zero-conflict 1.7.6 bindings');
-assert(cjs.includes('eE={toggle:"F12",reload:"F10"}') && cjs.includes('const tE="79,0,0,1";') && cjs.includes('nrToggleKey:"45,0,0,0"') && cjs.includes('async function _spSyncLiveHotkeys('), 'HotReload/Overlay/NR defaults must avoid Silver Palace F1-F6, Alt+W, and Workshop F7 conflicts');
-assert(js.includes('const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };') && js.includes('const DEFAULT_OVERLAY_KEY = "79,0,0,1";') && js.includes('nrToggleKey: "45,0,0,0",'), 'Renderer defaults must use F12/F10, Alt+O, and Insert');
+assert(js.includes('"Alt+Home"') && js.includes('"End"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+O"') && js.includes('"F12/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect zero-conflict 1.7.6 bindings');
+assert(cjs.includes('eE={toggle:"F12",reload:"F10"}') && cjs.includes('const tE="79,0,0,1";') && cjs.includes('nrToggleKey:"35,0,0,0"') && cjs.includes('async function _spSyncLiveHotkeys('), 'HotReload/Overlay/NR defaults must avoid Silver Palace F1-F6, Alt+W, Insert, and Workshop F7 conflicts');
+assert(js.includes('const DEFAULT_LIVE_KEYS = { toggle: "F12", reload: "F10" };') && js.includes('const DEFAULT_OVERLAY_KEY = "79,0,0,1";') && js.includes('nrToggleKey: "35,0,0,0",'), 'Renderer defaults must use F12/F10, Alt+O, and End');
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki
@@ -528,7 +528,7 @@ const CoreCls = new Function(
 
     console.log('Extra Mods (README INI patch, multi-variant ASI, Win64 DLL, UE4SS Lua, Tool EXE, Broken ASI guard) tests PASSED!');
 
-    // 6. Regression test: _spSyncLiveHotkeys migrates F6/F7->F12, NRToggleKey 117->45 (Insert), and freecam.ini key_dither=F10->F8
+    // 6. Regression test: _spSyncLiveHotkeys migrates F6/F7->F12, NRToggleKey 117/45->35 (End), and freecam.ini key_dither=F10->F8
     const hkStart = cjs.indexOf('async function _spSyncLiveHotkeys(');
     const hkEnd = cjs.indexOf('function ka(t,A,e=!1){', hkStart);
     assert(hkStart > 0 && hkEnd > hkStart, 'Could not locate _spSyncLiveHotkeys block');
@@ -567,7 +567,10 @@ const CoreCls = new Function(
     });
     await hkFn('game.exe', hkDir);
     assert.deepStrictEqual(savedKeys, { toggle: 'F12', reload: 'F10' }, 'Missing keys.txt must be initialized to F12/F10');
-    assert((await fsp.readFile(hkRsPath, 'utf8')).includes('NRToggleKey=45'), 'ReShade.ini NRToggleKey=117 (F6) must migrate to 45 (Insert)');
+    assert((await fsp.readFile(hkRsPath, 'utf8')).includes('NRToggleKey=35'), 'ReShade.ini NRToggleKey=117 (F6) must migrate to 35 (End)');
+    await fsp.writeFile(hkRsPath, '[RenoDX.DLSS5]\r\nNRToggleKey=45\r\n', 'utf8');
+    await hkFn('game.exe', hkDir);
+    assert((await fsp.readFile(hkRsPath, 'utf8')).includes('NRToggleKey=35'), 'ReShade.ini NRToggleKey=45 (Insert) must migrate to 35 (End)');
     const migratedIni = await fsp.readFile(hkIniPath, 'utf8');
     assert(migratedIni.includes('# keep comment') && migratedIni.includes('key_toggle=F9') && migratedIni.includes('key_dither=F8') && migratedIni.includes('key_lock=F11') && migratedIni.includes('speed=600'), 'freecam.ini must migrate key_dither F10 -> F8 without losing comments or other settings');
     // Migrate old conflicting default F6 F10 -> F12 F10
@@ -581,7 +584,7 @@ const CoreCls = new Function(
     await hkFn('game.exe', hkDir);
     assert.strictEqual(savedKeys, null, 'Explicit custom keys.txt must never be overwritten');
     assert.strictEqual(await fsp.readFile(path.join(hkAr, 'keys.txt'), 'utf8'), 'F8 F12');
-    console.log('Zero-conflict hotkey defaults & migration tests (F12/F10, Insert, Alt+O, F8) PASSED!');
+    console.log('Zero-conflict hotkey defaults & migration tests (F12/F10, End, Alt+O, F8) PASSED!');
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
