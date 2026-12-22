@@ -392,7 +392,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.9'
+        pkg['version'] = '1.7.6.10'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (

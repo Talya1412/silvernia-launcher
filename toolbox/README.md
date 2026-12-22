@@ -1,6 +1,6 @@
 # Silvernia Launcher — Electron Patch Pipeline (`toolbox/`)
 
-Idempotent patching, verification, and ASAR packaging modules for **Silvernia Launcher v1.7.6.9**.
+Idempotent patching, verification, and ASAR packaging modules for **Silvernia Launcher v1.7.6.10**.
 
 | Module | Purpose |
 | --- | --- |
@@ -10,7 +10,7 @@ Idempotent patching, verification, and ASAR packaging modules for **Silvernia La
 | `fps_osd.py` | Real ReShade 6.8.0 **FPS OSD** editor (`[OVERLAY]` / `[STYLE]` / `[INPUT]`) with live preview. |
 | `workshop_ux.py` | Searchable, expandable character picker and progressive zero-stall mod grid. |
 | `security_hardening.py` | DPAPI (`safeStorage`) encryption for API keys, strict launch-arg allowlist, path traversal guard, `allowRunningInsecureContent: false`. |
-| `auto_repair.py` | **Auto-Repair v2** (12 health checks, rolling `config.lastgood.json` backups, silent startup recovery, dry-run, per-row fix, JSON export, JSONL repair history). |
+| `auto_repair.py` | **Auto-Repair v2** (13 health checks incl. DX12 shader cache check & 1-click reset, rolling `config.lastgood.json` backups, silent startup recovery, dry-run, per-row fix, JSON export, JSONL repair history). |
 | `agent_bridge.py` | Loopback-only `127.0.0.1` HTTP/JSON bridge with 256-bit Bearer token for `silvernia-cli.exe` / MCP. |
 | `smart_detect.py` | Scored multi-source game folder detector (running processes, backups, Uninstall Registry, `MuiCache`, Steam, Epic, `A:`–`Z:`). |
 | `github_star.py` | Top-right TitleBar 1-click GitHub ★ Star button + Liquid Glass thank-you popup. |

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Comprehensive Self-Healing Auto-Repair Engine for Silvernia Launcher (v2).
 
-Runs 12 real read-only diagnostics + safe, backup-backed automatic repairs
+Runs 13 real read-only diagnostics + safe, backup-backed automatic repairs
 (supports full repair, selective single-check fix, dry-run preview, JSONL audit log,
 and redacted diagnostic report export):
   1. Wiped/incomplete silver/config.json recovery + rolling config.lastgood.json backups
@@ -16,6 +16,7 @@ and redacted diagnostic report export):
  10. Plaintext API key DPAPI encryption migration (nexus-api-key.txt, gemini-api-key.txt)
  11. Deep-link protocol (silvernia://) HKCU verification & repair
  12. Free disk space check on game & AppData drives
+ 13. DX12 shader cache health check + 1-click reset (D3DSCache, NVIDIA/AMD DXCache, UE5 upipelinecache)
 """
 
 PRELOAD_SNIPPET = (
@@ -134,10 +135,65 @@ const _arWalkModDir = async (dir, depth = 0, out = { orphans: [], tmps: [], zero
   }
   return out;
 };
+const _arShaderCacheDirs = () => {
+  const la = process.env.LOCALAPPDATA || "";
+  if (!la) return [];
+  return [
+    B.join(la, "D3DSCache"),
+    B.join(la, "NVIDIA", "DXCache"),
+    B.join(la, "AMD", "DxCache"),
+  ];
+};
+const _arShaderFileRe = /\.(dxcache|dxcache-wal|dxcache-shm|nvph|parc|bin)$/i;
+const _arWalkShaderDir = async (dir, depth, maxDepth, cb) => {
+  if (depth > maxDepth || !await _arExists(dir)) return;
+  const ents = await w.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const e of ents) {
+    const fp = B.join(dir, e.name);
+    if (e.isDirectory()) await _arWalkShaderDir(fp, depth + 1, maxDepth, cb);
+    else if (e.isFile() && _arShaderFileRe.test(e.name)) await cb(fp);
+  }
+};
+const _arMeasureShaderCache = async (gameDir) => {
+  let bytes = 0, maxFile = 0, files = 0;
+  const addFile = async (fp) => {
+    const stf = await w.stat(fp).catch(() => null);
+    if (!stf) return;
+    bytes += stf.size;
+    if (stf.size > maxFile) maxFile = stf.size;
+    files++;
+  };
+  if (gameDir) {
+    const up = B.join(gameDir, "SilverPalace", "Saved", "SilverPalace_PCD3D_SM6.upipelinecache");
+    if (await z(up)) await addFile(up);
+  }
+  for (const d of _arShaderCacheDirs()) await _arWalkShaderDir(d, 0, 2, addFile);
+  return { bytes, maxFile, files };
+};
+const _arResetShaderCaches = async (gameDir) => {
+  let deleted = 0, skipped = 0, freedBytes = 0;
+  const rmFile = async (fp) => {
+    const stf = await w.stat(fp).catch(() => null);
+    if (!stf) return;
+    try {
+      await w.rm(fp, { force: true });
+      deleted++;
+      freedBytes += stf.size;
+    } catch { skipped++; }
+  };
+  if (gameDir) {
+    const up = B.join(gameDir, "SilverPalace", "Saved", "SilverPalace_PCD3D_SM6.upipelinecache");
+    if (await z(up)) await rmFile(up);
+  }
+  for (const d of _arShaderCacheDirs()) await _arWalkShaderDir(d, 0, 2, rmFile);
+  return { deleted, skipped, freedMB: Math.round((freedBytes / (1024 * 1024)) * 10) / 10 };
+};
 const _arScanAndFix = async (applyFix = false, opts = {}) => {
   const onlySet = Array.isArray(opts?.only) && opts.only.length ? new Set(opts.only.map(String)) : null;
   const dryRun = !!opts?.dryRun;
+  const forceShaderReset = !!opts?.forceShaderReset;
   const canFix = (id) => applyFix && !dryRun && (!onlySet || onlySet.has(id));
+  let shaderReset = null;
   const items = [];
   const actions = [];
   const push = (id, status, title, detail, fixable = false, fixed = false, needsRestart = false) =>
@@ -586,6 +642,48 @@ const _arScanAndFix = async (applyFix = false, opts = {}) => {
     }
   } catch {}
 
+  // 13. DX12 shader cache health check + 1-click reset (rebuilt automatically on next launch)
+  try {
+    const sc = await _arMeasureShaderCache(gameDir);
+    const totalMB = Math.round(sc.bytes / (1024 * 1024));
+    const maxMB = Math.round(sc.maxFile / (1024 * 1024));
+    const bloated = sc.maxFile > 1610612736 || sc.bytes > 3221225472;
+    const sizeTxt = totalMB >= 1024 ? `${(totalMB / 1024).toFixed(2)} GB` : `${totalMB} MB`;
+    const maxTxt = maxMB >= 1024 ? `${(maxMB / 1024).toFixed(2)} GB` : `${maxMB} MB`;
+    if (canFix("dx12_shader_cache") && (bloated || forceShaderReset)) {
+      if (running) {
+        shaderReset = { deleted: 0, skipped: 0, freedMB: 0, blockedRunning: true };
+        push("dx12_shader_cache", "warn",
+          { zh: "DX12 着色器缓存", en: "DX12 Shader Cache", vi: "Cache shader DX12" },
+          { zh: "请先关闭 Silver Palace 再清理 DX12 缓存。",
+            en: "Close Silver Palace first before resetting DX12 shader cache.",
+            vi: "Hãy đóng Silver Palace trước khi xóa cache shader DX12." },
+          true, false);
+      } else {
+        const res = await _arResetShaderCaches(gameDir);
+        shaderReset = { ...res, blockedRunning: false };
+        actions.push(`Reset DX12 shader cache (${res.deleted} files, ${res.freedMB} MB freed${res.skipped ? `, ${res.skipped} locked skipped` : ""})`);
+        push("dx12_shader_cache", "fixed",
+          { zh: "DX12 着色器缓存", en: "DX12 Shader Cache", vi: "Cache shader DX12" },
+          { zh: `已清理 ${res.deleted} 个缓存文件（释放 ${res.freedMB} MB${res.skipped ? `，跳过 ${res.skipped} 个占用文件` : ""}），下次启动将自动重建。`,
+            en: `Cleared ${res.deleted} cache file(s) (${res.freedMB} MB freed${res.skipped ? `, ${res.skipped} locked skipped` : ""}). Rebuilds on next launch.`,
+            vi: `Đã xóa ${res.deleted} tệp cache (giải phóng ${res.freedMB} MB${res.skipped ? `, bỏ qua ${res.skipped} tệp đang khóa` : ""}), sẽ tự tạo lại khi mở game.` },
+          false, true);
+      }
+    } else {
+      push("dx12_shader_cache", bloated ? "warn" : "ok",
+        { zh: "DX12 着色器缓存", en: "DX12 Shader Cache", vi: "Cache shader DX12" },
+        bloated
+          ? { zh: `缓存偏大（${sizeTxt}，单文件最大 ${maxTxt}）。如遇 60% 加载 Fatal Error 可一键重置。`,
+              en: `Cache is large (${sizeTxt}, largest file ${maxTxt}). Reset if hitting 60% loading Fatal Error.`,
+              vi: `Cache hơi lớn (${sizeTxt}, tệp lớn nhất ${maxTxt}). Xóa nếu bị Fatal Error ở 60% loading.` }
+          : { zh: `当前大小：${sizeTxt}（${sc.files} 个文件）。如遇 DX12 崩溃可点顶部按钮重置。`,
+              en: `Current size: ${sizeTxt} (${sc.files} file(s)). Use header button to reset if DX12 crashes.`,
+              vi: `Dung lượng hiện tại: ${sizeTxt} (${sc.files} tệp). Dùng nút trên góc nếu bị crash DX12.` },
+        bloated, false);
+    }
+  } catch {}
+
   const summary = {
     ok: items.filter((x) => x.status === "ok").length,
     warn: items.filter((x) => x.status === "warn").length,
@@ -593,7 +691,7 @@ const _arScanAndFix = async (applyFix = false, opts = {}) => {
     fixed: items.filter((x) => x.status === "fixed").length,
     fixable: items.filter((x) => x.fixable && !x.fixed).length,
   };
-  const report = { scannedAt: new Date().toISOString(), running, dryRun, summary, actions, items };
+  const report = { scannedAt: new Date().toISOString(), running, dryRun, summary, actions, items, ...(shaderReset ? { shaderReset } : {}) };
   if (applyFix && !dryRun && actions.length) await _arAppendLog({ kind: "repair", only: onlySet ? [...onlySet] : "all", actions, summary });
   return report;
 };
@@ -674,6 +772,15 @@ function AutoRepairPanel() {
         if (opts.dryRun) {
           const n = r.value.summary?.fixable || 0;
           useStore.getState().showToast("info", lang === "zh" ? `预演完成：发现 ${n} 项可自动修复。` : lang === "vi" ? `Xem trước: có ${n} mục có thể tự sửa.` : `Dry-run complete: ${n} fixable issue(s) found.`, 3000);
+        } else if (opts.forceShaderReset) {
+          const sr0 = r.value.shaderReset;
+          if (sr0?.blockedRunning) {
+            useStore.getState().showToast("warn", lang === "zh" ? "请先关闭 Silver Palace 再重置 DX12 缓存。" : lang === "vi" ? "Hãy đóng Silver Palace trước khi xóa cache DX12." : "Close Silver Palace first to reset DX12 cache.", 3600);
+          } else {
+            const mb = sr0?.freedMB ?? 0;
+            const cnt = sr0?.deleted ?? 0;
+            useStore.getState().showToast("ok", lang === "zh" ? `已重置 DX12 缓存（${cnt} 个文件，释放 ${mb} MB）。` : lang === "vi" ? `Đã xóa cache DX12 (${cnt} tệp, giải phóng ${mb} MB).` : `DX12 shader cache reset (${cnt} file(s), ${mb} MB freed).`, 3600);
+          }
         } else {
           const f = r.value.summary?.fixed || 0;
           useStore.getState().showToast("ok", f ? (lang === "zh" ? `已自动修复 ${f} 项（已先备份）。` : lang === "vi" ? `Đã tự sửa ${f} mục (đã sao lưu trước).` : `Auto-repaired ${f} issue(s) (backup created).`) : t2("一切正常，无需修复。", "Mọi thứ đều ổn, không cần sửa."), 3200);
@@ -716,6 +823,7 @@ function AutoRepairPanel() {
     en: "AUTO-REPAIR v2 & SECURITY",
     icon: /* @__PURE__ */ jsxRuntimeExports.jsx(ShieldCheck, { size: 15 }),
     aside: /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void repair({ only: ["dx12_shader_cache"], forceShaderReset: true }), children: lang === "zh" ? "重置 DX12 缓存" : lang === "vi" ? "Xóa cache DX12" : "Reset DX12 Cache" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void repair({ dryRun: true }), children: lang === "zh" ? "预演" : lang === "vi" ? "Xem trước" : "Dry-Run" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void exportReport(), children: lang === "zh" ? "导出 JSON" : lang === "vi" ? "Xuất JSON" : "Export JSON" }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: busy, onClick: () => void scan(), children: [
