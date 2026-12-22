@@ -19,7 +19,7 @@ assert(cjs.includes('...!e?[["Everlight/Modules/sp_pak_mount.asi"'), 'ka() must 
 assert(cjs.includes('_spP=u.length===1'), 'FM() pre-launch check must accept pure .pak mods in SpLocalContent');
 assert(preload.includes('isModOverlay:') && preload.includes('modOverlay:') && preload.includes('onModsChanged:') && preload.includes('modShortcut:'), 'Preload must preserve 1.7.6 Mod Overlay & HotReload APIs');
 assert(js.includes('while (res?.modWarning)') && js.includes('window.silver.fastLaunch({ token,'), 'launchGame must preserve 1.7.6 modWarning Repair & launch loop with FastLaunch v2');
-assert(js.includes('F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F7/F10 (nạp nóng)'), 'Hotkey summary must reflect 1.7.6 bindings');
+assert(js.includes('"Alt+Home"') && js.includes('"F9/F8/F11"') && js.includes('"Alt+W"') && js.includes('"F7/F10"') && js.includes('"Ctrl+Shift+F10"'), 'Hotkey summary must reflect 1.7.6 bindings');
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki

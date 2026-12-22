@@ -28,8 +28,9 @@ new_pre_t = (
     'consolidateInGame:"sp:toolbox:consolidate-ingame",'
     'openWebUrl:"sp:toolbox:open-web-url",'
 )
-assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
-pre = pre.replace(old_pre_t, new_pre_t, 1)
+if 'installMfg6x:' not in pre:
+    assert pre.count(old_pre_t) == 1, f"preload t anchor count: {pre.count(old_pre_t)}"
+    pre = pre.replace(old_pre_t, new_pre_t, 1)
 
 old_pre_w = 'workshopOpen:(e,r)=>s("silver:workshop-open",e,r),'
 new_pre_w_ws = (
@@ -55,8 +56,9 @@ new_pre_w_ws = (
     'modConflicts:()=>s("silver:mod-conflicts"),'
     'onModQueueApplied:e=>u("silver:mod-queue-applied",e),'
 )
-assert pre.count(old_pre_w) == 1, f"preload workshopOpen anchor count: {pre.count(old_pre_w)}"
-pre = pre.replace(old_pre_w, new_pre_w_ws, 1)
+if 'workshopTranslate:' not in pre:
+    assert pre.count(old_pre_w) == 1, f"preload workshopOpen anchor count: {pre.count(old_pre_w)}"
+    pre = pre.replace(old_pre_w, new_pre_w_ws, 1)
 
 old_pre_w = 'setFreeCamDither:e=>s(a.setFreeCamDither,e),'
 new_pre_w = (
@@ -77,8 +79,9 @@ new_pre_w = (
     'consolidateInGame:()=>s(a.consolidateInGame),'
     'openWebUrl:e=>s(a.openWebUrl,e),'
 )
-assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
-pre = pre.replace(old_pre_w, new_pre_w, 1)
+if 'installMfg6x:()=>' not in pre:
+    assert pre.count(old_pre_w) == 1, f"preload w anchor count: {pre.count(old_pre_w)}"
+    pre = pre.replace(old_pre_w, new_pre_w, 1)
 
 preload_dst.write_text(pre, "utf8")
 print("Patched localized-preload.cjs (MFG 6x, Ray Tracing, Rust FastLaunch, Viet Hoa IPC)")
@@ -509,16 +512,16 @@ if 'mfgMultiplier: number().int().min(2).max(6)' not in js:
 home_mfg_block = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
-          label: t2("MFG 多帧生成 (Ada 6×)", "MFG 6× (RTX 40 Ada)"),
+          label: t2("MFG 多帧生成 (Ada 6×)", "MFG 6×"),
           hotkey: !status.mfgAddon
-            ? t2("安装", "Cài đặt")
+            ? t2("安装", "Cài")
             : !status.mfgPatched
-              ? t2("补丁", "Vá VRAM")
+              ? t2("补丁", "Vá")
               : s.mfgUnlock
                 ? (s.mfgDynamic ? `DMFG ${s.mfgMultiplier ?? 6}×` : `${s.mfgMultiplier ?? 6}×`)
-                : t2("配置", "Cấu hình"),
+                : t2("配置", "Chỉnh"),
           hotkeyMuted: !status.mfgAddon || !s.mfgUnlock,
-          hotkeyTitle: t2("点击前往画质页安装或调整 2×–6× 倍率与动态 MFG", "Nhấp để cài đặt hoặc chỉnh bội số 2×–6× và Dynamic MFG trong mục DLSS5 & FG"),
+          hotkeyTitle: t2("点击前往画质页安装或调整 2×–6× 倍率与动态 MFG", "Cài đặt hoặc chỉnh bội số 2×–6× và Dynamic MFG"),
           onHotkeyClick: () => setPage("frame"),
           checked: dlssReady && !!status.mfgAddon && !!s.mfgUnlock,
           muted: !dlssReady || !status.mfgAddon,
@@ -560,6 +563,11 @@ if 'const [viCfg, setViCfg] = reactExports.useState(null);' not in js[fp_fn_pos:
     vi_r_pos = js.index(vi_r_anchor, fp_fn_pos) + len(vi_r_anchor)
     vi_cfg_state = nl + '  const [viCfg, setViCfg] = reactExports.useState(null);' + nl + '  const [viCfgBusy, setViCfgBusy] = reactExports.useState(false);' + nl + '  reactExports.useEffect(() => { window.silver?.viConfigGet?.().then((r) => { if (r?.ok && r.value) setViCfg(r.value); }).catch(() => {}); }, [status?.game?.dir, status?.viInstalled]);'
     js = js[:vi_r_pos] + vi_cfg_state + js[vi_r_pos:]
+if 'const [mfgAdvOpen, setMfgAdvOpen] = reactExports.useState(false);' not in js[fp_fn_pos:fp_fn_pos + 1600]:
+    vi_cb_anchor = '  const [viCfgBusy, setViCfgBusy] = reactExports.useState(false);'
+    vi_cb_pos = js.index(vi_cb_anchor, fp_fn_pos) + len(vi_cb_anchor)
+    adv_state = nl + '  const [mfgAdvOpen, setMfgAdvOpen] = reactExports.useState(false);' + nl + '  const [viAdvOpen, setViAdvOpen] = reactExports.useState(false);'
+    js = js[:vi_cb_pos] + adv_state + js[vi_cb_pos:]
 i_fps = js.index(fp_start) + len(fp_start)
 i_fpe = js.index(fp_end, i_fps)
 
@@ -738,8 +746,8 @@ js = js[:i_fps] + frame_handlers_extra.replace("\n", nl) + js[i_fpe:]
 frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ */ jsxRuntimeExports.jsxs(
         Panel$1,
         {
-          title: t2("MFG 6× 多帧生成 & 显存解锁（RTX 40 Ada）", "MFG 6× & Bỏ giới hạn VRAM (RTX 40 Ada)"),
-          en: "MFG 6×",
+          title: t2("MFG 6× 多帧生成", "MFG 6×"),
+          en: "RTX 40 ADA",
           icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Sparkles, { size: 15 }),
           aside: /* @__PURE__ */ jsxRuntimeExports.jsx(
             Pill$1,
@@ -748,63 +756,37 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
               children: !status.mfgAddon
                 ? t2("未安装", "Chưa cài")
                 : !status.mfgPatched
-                  ? t2("需补丁", "Cần vá VRAM")
+                  ? t2("需补丁", "Cần vá")
                   : s.mfgUnlock
                     ? (s.mfgDynamic
-                        ? t2(`已开启 · DMFG ≤${s.mfgMultiplier ?? 6}×`, `Đang bật · DMFG ≤${s.mfgMultiplier ?? 6}×`)
-                        : t2(`已开启 · ${s.mfgMultiplier ?? 6}×`, `Đang bật · ${s.mfgMultiplier ?? 6}×`))
+                        ? `DMFG ≤${s.mfgMultiplier ?? 6}×`
+                        : `${s.mfgMultiplier ?? 6}×`)
                     : t2("已关闭", "Đang tắt")
             }
           ),
           children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
+            (!status.mfgAddon || !status.mfgPatched) && /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: t2("内置 MFG 6× + VRAM 解锁组件包", "Gói tích hợp MFG 6× + Bỏ giới hạn VRAM"),
-                hint: status.mfgAddon && status.mfgPatched
-                  ? t2("已部署 Streamline 2.14.16 + DLSS 310.9.16 与双显存解锁补丁（sl::Result 39 & NR 512MB Guard）。原文件已备份。", "Đã cài Streamline 2.14.16 + DLSS 310.9.16 và cả 2 bản vá VRAM (sl::Result 39 & NR 512 MB guard). Tệp gốc đã được sao lưu.")
-                  : t2("一键自动备份原文件，部署 Streamline 2.14.16 + DLSS 310.9.16 + 已修补插件，解除 8 GB 显存限制。", "Tự sao lưu tệp gốc và cài Streamline 2.14.16 + DLSS 310.9.16 + 2 addon đã vá để chạy MFG 6× cùng DLSS 5 NR trên GPU 8 GB."),
-                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
-                  (!status.mfgAddon || !status.mfgPatched) && status.mfgBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "gold",
-                      disabled: locked,
-                      onClick: () => void installMfg6xPack(),
-                      children: !status.mfgAddon
-                        ? t2("一键安装 MFG 6×", "Cài MFG 6× + Vá VRAM")
-                        : t2("应用显存解锁补丁", "Vá lại bỏ giới hạn VRAM")
-                    }
-                  ),
-                  status.mfgAddon && status.mfgPatched && status.mfgBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "ghost",
-                      disabled: locked,
-                      onClick: () => void installMfg6xPack(),
-                      children: t2("重新安装", "Cài lại")
-                    }
-                  ),
-                  status.mfgAddon && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "crimson",
-                      disabled: locked,
-                      onClick: () => void uninstallMfg6xPack(),
-                      children: t2("卸载并恢复", "Gỡ & Khôi phục")
-                    }
-                  )
-                ] })
+                title: t2("内置 MFG 6× 组件包", "Gói MFG 6× & gỡ giới hạn VRAM"),
+                hint: t2("一键备份原文件并部署 Streamline 2.14.16 + DLSS 310.9.16。", "Tự sao lưu tệp gốc để chạy MFG 6× cùng DLSS 5 NR trên GPU 8 GB."),
+                children: status.mfgBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  Btn$1,
+                  {
+                    size: "sm",
+                    variant: "gold",
+                    disabled: locked,
+                    onClick: () => void installMfg6xPack(),
+                    children: !status.mfgAddon ? t2("一键安装", "Cài đặt") : t2("应用补丁", "Vá lại")
+                  }
+                )
               }
             ),
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: t2("开启 MFG Unlock 多帧生成解锁", "Bật mở khóa đa khung hình (MFG Unlock)"),
-                hint: t2("在 RTX 40 上解锁原生 DLSS-G 多帧生成（最高 6×）。开启时会自动关闭 DLSS5 插件自带帧生成以避免冲突。", "Mở khóa DLSS-G Multi Frame Generation (tối đa 6×) trên RTX 40. Tự động tắt tạo khung hình của plugin DLSS5 để tránh xung đột."),
+                title: t2("开启 MFG Unlock", "Mở khóa MFG"),
+                hint: t2("在 RTX 40 上开启原生多帧生成，自动关闭插件帧生成。", "Đa khung hình gốc tối đa 6× (tự tắt FG của plugin)."),
                 children: /* @__PURE__ */ jsxRuntimeExports.jsx(
                   Toggle$1,
                   {
@@ -818,8 +800,8 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: t2("MFG 倍率上限", "Bội số khung hình (MFG)"),
-                hint: t2("选择 2×–6× 倍率（6× = 1 帧真实 + 5 帧生成）。下次启动游戏生效。", "Chọn bội số từ 2× đến 6× (6× = 1 khung gốc + 5 khung tạo thêm). Có hiệu lực khi mở lại game."),
+                title: t2("MFG 倍率", "Bội số khung hình"),
+                hint: t2("下次启动游戏生效。", "Áp dụng khi mở lại game."),
                 children: /* @__PURE__ */ jsxRuntimeExports.jsx(
                   Segmented$1,
                   {
@@ -834,8 +816,8 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: t2("动态多帧生成（Dynamic MFG）", "Dynamic MFG (Tự động theo tần số quét)"),
-                hint: t2("根据显示器刷新率在 2× 到所选上限之间自动调整倍率，减少无效插帧和延迟。", "Tự động điều chỉnh bội số từ 2× đến mức tối đa đã chọn theo tần số quét màn hình để tối ưu độ mượt và độ trễ."),
+                title: t2("动态 MFG", "Dynamic MFG"),
+                hint: t2("按显示器刷新率自动调节倍率。", "Tự chỉnh 2×–6× theo tần số quét màn hình."),
                 children: /* @__PURE__ */ jsxRuntimeExports.jsx(
                   Toggle$1,
                   {
@@ -846,76 +828,148 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
                 )
               }
             ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: t2("低延迟管线优化（Reflex Boost + DXGI Waitable）", "Giảm độ trễ tối đa (Reflex Boost + DXGI Waitable)"),
-                hint: t2("强制 Reflex On+Boost、DXGI Waitable（MaxFrameLatency=1）、VRR Headroom、UE5 低延迟 CVar 与 DLSS5 NR 1 Pass (0.55×)，不降低画质与滤镜。", "Ép Reflex On+Boost, DXGI Waitable (MaxFrameLatency=1), VRR Headroom, CVar giảm trễ UE5 và DLSS5 NR 1 pass (0.55×) — không hạ đồ họa hay bộ lọc."),
-                children: /* @__PURE__ */ jsxRuntimeExports.jsx(
-                  Toggle$1,
-                  {
-                    checked: !!status.lowLatency,
-                    disabled: locked || !dlssReady || !status.mfgAddon,
-                    onChange: (v) => void toggleLowLatency(v)
-                  }
-                )
-              }
-            ),
-            status.rayTracing !== null && status.rayTracing !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: t2("游戏内光线追踪（Ray Tracing）", "Ray Tracing trong game"),
-                hint: t2("8 GB 显存同时开启 MFG 6× + DLSS5 NR 时建议关闭光线追踪以保持高基础帧率与顺滑视角。", "Khuyến nghị tắt Ray Tracing trên GPU 8 GB khi chạy MFG 6× + DLSS 5 NR để giữ FPS nền cao và xoay camera mượt."),
-                children: /* @__PURE__ */ jsxRuntimeExports.jsx(
-                  Toggle$1,
-                  {
-                    checked: !!status.rayTracing,
-                    disabled: locked,
-                    onChange: (v) => void toggleRayTracing(v)
-                  }
-                )
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: "Tăng tốc nạp game UE5 (FastBoot · Engine.ini)",
-                hint: "Bật AsyncLoadingThread, PSO StartupMode=3 & tăng tốc streaming (lấy cảm hứng từ Silverium) giúp vào màn hình đăng nhập và thế giới 3D nhanh hơn, không ảnh hưởng đồ họa.",
-                children: /* @__PURE__ */ jsxRuntimeExports.jsx(
-                  Toggle$1,
-                  {
-                    checked: !!status.fastBoot,
-                    disabled: locked || !status.game,
-                    onChange: (v) => void toggleFastBoot(v)
-                  }
-                )
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: "Giao diện điều chỉnh trong game (Gốc đẹp · Live)",
-                hint: status.unifiedOverlay
-                  ? "Đang dùng 2 bảng gốc đẹp & hoạt động trực tiếp trong RAM: Home (DLSS 5 NR) và Alt+Home (MFG 6×), giữ 1 thanh FPS duy nhất và đã dọn sạch FGStats tiếng Trung, Silvernia Hub cũ & addon Azur thừa."
-                  : "Khôi phục 2 giao diện gốc đẹp (Home = DLSS 5 NR, Alt+Home = MFG 6×), tắt HUD trùng lặp và dọn bỏ addon thừa (Silvernia Hub cũ, FGStats, sp-filters).",
-                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, { tone: status.unifiedOverlay ? "ok" : "warn", children: status.unifiedOverlay ? "Gốc đẹp · Live" : "Cần đồng bộ" }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-adv-bar", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+                type: "button",
+                className: `sp-adv-btn ${mfgAdvOpen ? "on" : ""}`,
+                "aria-expanded": mfgAdvOpen,
+                onClick: () => setMfgAdvOpen((v) => !v),
+                children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(SlidersHorizontal, { size: 13 }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Nâng cao & phím tắt" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronDown, { size: 13, className: "sp-adv-chev" })
+                ]
+              }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
+                className: "sp-adv-meta",
+                children: [
+                  status.lowLatency ? "Độ trễ thấp" : null,
+                  status.fastBoot ? "FastBoot" : null,
+                  status.rayTracing ? "RT Bật" : status.rayTracing === false ? "RT Tắt" : null,
+                  status.mfgAddon && status.mfgPatched ? "Đã vá VRAM" : null
+                ].filter(Boolean).join(" · ")
+              })
+            ] }),
+            mfgAdvOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-adv-body", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: t2("低延迟优化", "Giảm độ trễ"),
+                  hint: t2("Reflex Boost + DXGI Waitable + NR 1 pass。", "Reflex On+Boost · Waitable · NR 1 pass."),
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "span",
                     {
-                      size: "sm",
-                      variant: status.unifiedOverlay ? "ghost" : "gold",
-                      disabled: locked || !status.game,
-                      onClick: () => void runConsolidateInGame(),
-                      children: status.unifiedOverlay ? "Đồng bộ lại" : "Khôi phục bảng gốc ngay"
+                      title: "Ép Reflex On+Boost, DXGI Waitable (MaxFrameLatency=1), VRR Headroom, CVar giảm trễ UE5 và DLSS5 NR 1 pass (0.55×).",
+                      children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                        Toggle$1,
+                        {
+                          checked: !!status.lowLatency,
+                          disabled: locked || !dlssReady || !status.mfgAddon,
+                          onChange: (v) => void toggleLowLatency(v)
+                        }
+                      )
                     }
                   )
-                ] })
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "note info", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "note-title", children: "Phím tắt gọn trong game (2 bảng gốc đẹp & chỉnh trực tiếp)" }),
-              "Home: mở bảng DLSS 5 NR gốc đẹp (chỉnh live). Alt+Home: mở bảng MFG 6× gốc đẹp (chỉnh live). Phím nhanh: F6 (bật/tắt DLSS5 NR), Ctrl+[ / Ctrl+] (đổi bộ lọc), F9/F8/F11 (FreeCam/Chống mờ/Khóa), Alt+W (Bảng phủ Mod), F7/F10 (Hot reload), Ctrl+Shift+F10 (nạp mod PAK mới)."
+                }
+              ),
+              status.rayTracing !== null && status.rayTracing !== void 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: t2("光线追踪", "Ray Tracing"),
+                  hint: t2("8 GB 显存建议关闭。", "Nên tắt trên GPU 8 GB để giữ FPS nền cao."),
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    Toggle$1,
+                    {
+                      checked: !!status.rayTracing,
+                      disabled: locked,
+                      onChange: (v) => void toggleRayTracing(v)
+                    }
+                  )
+                }
+              ),
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "FastBoot UE5",
+                  hint: "Tăng tốc nạp game qua Engine.ini.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                    "span",
+                    {
+                      title: "Bật AsyncLoadingThread, PSO StartupMode=3 và tăng tốc streaming trong Engine.ini.",
+                      children: /* @__PURE__ */ jsxRuntimeExports.jsx(
+                        Toggle$1,
+                        {
+                          checked: !!status.fastBoot,
+                          disabled: locked || !status.game,
+                          onChange: (v) => void toggleFastBoot(v)
+                        }
+                      )
+                    }
+                  )
+                }
+              ),
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "Giao diện trong game",
+                  hint: "Dùng 2 bảng gốc chỉnh live: Home & Alt+Home.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Pill$1, { tone: status.unifiedOverlay ? "ok" : "warn", children: status.unifiedOverlay ? "Đã đồng bộ" : "Cần đồng bộ" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Btn$1,
+                      {
+                        size: "sm",
+                        variant: status.unifiedOverlay ? "ghost" : "gold",
+                        disabled: locked || !status.game,
+                        onClick: () => void runConsolidateInGame(),
+                        children: status.unifiedOverlay ? "Đồng bộ" : "Khôi phục"
+                      }
+                    )
+                  ] })
+                }
+              ),
+              status.mfgAddon && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "Bảo trì gói MFG 6×",
+                  hint: "Streamline 2.14.16 · DLSS 310.9.16 · đã sao lưu tệp gốc.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                    status.mfgBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Btn$1,
+                      {
+                        size: "sm",
+                        variant: "ghost",
+                        disabled: locked,
+                        onClick: () => void installMfg6xPack(),
+                        children: t2("重新安装", "Cài lại")
+                      }
+                    ),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Btn$1,
+                      {
+                        size: "sm",
+                        variant: "crimson",
+                        disabled: locked,
+                        onClick: () => void uninstallMfg6xPack(),
+                        children: t2("卸载并恢复", "Gỡ & khôi phục")
+                      }
+                    )
+                  ] })
+                }
+              ),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-kbd-grid", children: [
+                ["Home", "Bảng DLSS 5 NR"],
+                ["Alt+Home", "Bảng MFG 6×"],
+                ["F6", "Bật/tắt NR"],
+                ["Ctrl+[ / ]", "Đổi bộ lọc"],
+                ["F9/F8/F11", "FreeCam / Mờ / Khóa"],
+                ["Alt+W", "Bảng phủ Mod"],
+                ["F7/F10", "Nạp nóng"],
+                ["Ctrl+Shift+F10", "Nạp PAK mới"]
+              ].map(([k, desc]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-kbd-chip", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("kbd", { className: "sp-kbd", children: k }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: desc })
+              ] }, k)) })
             ] })
           ]
         }
@@ -923,8 +977,8 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
       status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsxs(
         Panel$1,
         {
-          title: "Việt hóa, Ẩn UID & Font chữ game (Tích hợp SilverPalaceTools)",
-          en: "VIỆT HÓA · UID · FONT",
+          title: "Việt hóa & Font",
+          en: "SILVERPALACETOOLS",
           icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 15 }),
           aside: /* @__PURE__ */ jsxRuntimeExports.jsx(
             Pill$1,
@@ -939,154 +993,140 @@ frame_panels = '''      (status.mfgAddon || status.mfgBundled) && /* @__PURE__ *
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               Row$1,
               {
-                title: "Bật / Tắt Việt hóa game (ViMod)",
+                title: "Gói Việt hóa (ViMod)",
                 hint: status.viInstalled
-                  ? "Đang nạp gói pakchunk99999-ViMod + xinput1_4.dll. Đặt Text Language trong game là English (giọng lồng tiếng tùy chọn)."
+                  ? "Đặt Text Language trong game là English."
                   : status.viHasCache
-                    ? "Đã có sẵn gói ViMod trong cache máy — bấm bật là chạy ngay lập tức."
-                    : "Chưa có bản dựng trên máy — bấm sẽ tự tải & xác minh SHA-256 bộ cài SilverPalaceTools Việt hóa chính thức.",
+                    ? "Đã có sẵn cache — bật là dùng ngay."
+                    : "Tự tải & xác minh SHA-256 từ SilverPalaceTools.",
                 children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
-                  !status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  !status.viInstalled ? /* @__PURE__ */ jsxRuntimeExports.jsx(
                     Btn$1,
                     {
                       size: "sm",
                       variant: "gold",
                       disabled: locked || viCfgBusy,
                       onClick: () => void toggleViMod(true),
-                      children: status.viHasCache ? "Bật Việt hóa ngay" : "Tải & Cài Việt hóa"
+                      children: status.viHasCache ? "Bật Việt hóa" : "Tải & Cài"
                     }
-                  ),
-                  status.viInstalled && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  ) : /* @__PURE__ */ jsxRuntimeExports.jsx(
                     Btn$1,
                     {
                       size: "sm",
                       variant: "crimson",
                       disabled: locked || viCfgBusy,
                       onClick: () => void toggleViMod(false),
-                      children: "Tắt Việt hóa"
+                      children: "Tắt"
                     }
                   ),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs(
                     Btn$1,
                     {
                       size: "sm",
                       variant: "ghost",
-                      disabled: locked || viCfgBusy,
-                      onClick: () => void runViSetup(),
-                      children: "Cập nhật dữ liệu dịch"
-                    }
-                  ),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "ghost",
-                      onClick: () => void checkViUpdate(),
-                      children: "Kiểm tra bản mới"
-                    }
-                  ),
-                  status.viHasApp && /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "ghost",
-                      onClick: () => void openViApp(),
-                      title: "Chỉ cần mở khi muốn dùng chế độ OCR phụ đề trực tiếp",
-                      children: "Công cụ ngoài (OCR)"
-                    }
-                  ),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "ghost",
-                      onClick: () => void window.silver.openLink("viethoa"),
-                      children: "silverpalacetools.com"
-                    }
-                  )
-                ] })
-              }
-            ),
-            viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: "Ẩn / Đổi chữ UID trong game",
-                hint: "Tích hợp trực tiếp từ SilverPalaceTools — chỉnh ngay tại đây không cần mở app ngoài (sau khi chỉnh bấm «Áp dụng Font & UID»).",
-                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Segmented$1,
-                    {
-                      value: viCfg.uidReplace ? "replace" : viCfg.uidHide ? "hide" : "show",
-                      disabled: locked || viCfgBusy,
-                      onChange: (mode) => setViCfg((prev) => ({
-                        ...prev,
-                        uidHide: mode !== "show",
-                        uidReplace: mode === "replace"
-                      })),
-                      options: [
-                        { value: "hide", label: "Ẩn UID" },
-                        { value: "replace", label: "Đổi chữ" },
-                        { value: "show", label: "Hiện gốc" }
+                      "aria-expanded": viAdvOpen,
+                      onClick: () => setViAdvOpen((v) => !v),
+                      children: [
+                        "Tùy chỉnh",
+                        /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronDown, { size: 13, className: `sp-adv-chev ${viAdvOpen ? "is-open" : ""}` })
                       ]
                     }
-                  ),
-                  viCfg.uidReplace && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
-                    type: "text",
-                    value: viCfg.uidText || "",
-                    disabled: locked || viCfgBusy,
-                    placeholder: "VD: tên kênh / nickname…",
-                    onChange: (e) => setViCfg((prev) => ({ ...prev, uidText: e.target.value })),
-                    style: { width: "170px", padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "rgba(18,15,13,0.85)", color: "#f6efe2", fontSize: "12px" }
-                  })
-                ] })
-              }
-            ),
-            viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
-              Row$1,
-              {
-                title: "Font chữ tiếng Việt & cỡ chữ trong game",
-                hint: "Chọn bộ font tích hợp (hỗ trợ đầy đủ dấu tiếng Việt) và cỡ chữ, sau đó bấm «Áp dụng Font & UID» để tự dựng lại & cài gói ViMod.",
-                children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
-                  /* @__PURE__ */ jsxRuntimeExports.jsxs("select", {
-                    disabled: locked || viCfgBusy,
-                    value: viCfg.fontKind === "bundled" ? viCfg.fontId : "stock",
-                    onChange: (e) => {
-                      const v = e.target.value;
-                      setViCfg((prev) => v === "stock" ? { ...prev, fontKind: "stock" } : { ...prev, fontKind: "bundled", fontId: v });
-                    },
-                    style: { padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "#1b1714", color: "#f6efe2", fontSize: "12px" },
-                    children: [
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "stock", children: "Font gốc của game" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "be-vietnam-pro", children: "Be Vietnam Pro (Sans tiếng Việt)" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "inter", children: "Inter (Sans rõ nét)" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "lora", children: "Lora (Serif mềm)" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "cormorant-garamond", children: "Cormorant Garamond (Victoria)" }),
-                      /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "playfair-display", children: "Playfair Display (Cổ điển)" })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx("select", {
-                    disabled: locked || viCfgBusy,
-                    value: String(viCfg.fontSizePct || 100),
-                    onChange: (e) => setViCfg((prev) => ({ ...prev, fontSizePct: Number(e.target.value) || 100 })),
-                    style: { padding: "5px 8px", borderRadius: "6px", border: "1px solid rgba(216,179,106,0.35)", background: "#1b1714", color: "#f6efe2", fontSize: "12px" },
-                    children: [85, 90, 95, 100, 105, 110, 115, 120].map((pct) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: String(pct), children: pct === 100 ? "100% (Chuẩn)" : `${pct}%` }, pct))
-                  }),
-                  /* @__PURE__ */ jsxRuntimeExports.jsx(
-                    Btn$1,
-                    {
-                      size: "sm",
-                      variant: "gold",
-                      disabled: locked || viCfgBusy || !status.game || !viCfg.hasViTools,
-                      onClick: () => void applyViConfig(),
-                      children: viCfgBusy ? "Đang đóng gói ViMod…" : "Áp dụng Font & UID"
-                    }
                   )
                 ] })
               }
             ),
-            viRemote && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "note info", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "note-title", children: `silverpalacetools.com · ${viRemote.translation?.version ?? ""} (${viRemote.translation?.string_count ?? ""} chuỗi · App v${viRemote.app?.version ?? ""})` }),
-              viRemote.translation?.notes ?? ""
+            viAdvOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-adv-body", children: [
+              viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "UID trong game",
+                  hint: "Nhấn «Áp dụng» sau khi đổi.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Segmented$1,
+                      {
+                        value: viCfg.uidReplace ? "replace" : viCfg.uidHide ? "hide" : "show",
+                        disabled: locked || viCfgBusy,
+                        onChange: (mode) => setViCfg((prev) => ({
+                          ...prev,
+                          uidHide: mode !== "show",
+                          uidReplace: mode === "replace"
+                        })),
+                        options: [
+                          { value: "hide", label: "Ẩn UID" },
+                          { value: "replace", label: "Đổi chữ" },
+                          { value: "show", label: "Hiện gốc" }
+                        ]
+                      }
+                    ),
+                    viCfg.uidReplace && /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+                      type: "text",
+                      value: viCfg.uidText || "",
+                      disabled: locked || viCfgBusy,
+                      placeholder: "Nickname…",
+                      onChange: (e) => setViCfg((prev) => ({ ...prev, uidText: e.target.value })),
+                      className: "sp-mini-input",
+                      style: { width: "150px" }
+                    })
+                  ] })
+                }
+              ),
+              viCfg && /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "Font & cỡ chữ",
+                  hint: "Hỗ trợ đầy đủ dấu tiếng Việt.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("select", {
+                      disabled: locked || viCfgBusy,
+                      value: viCfg.fontKind === "bundled" ? viCfg.fontId : "stock",
+                      onChange: (e) => {
+                        const v = e.target.value;
+                        setViCfg((prev) => v === "stock" ? { ...prev, fontKind: "stock" } : { ...prev, fontKind: "bundled", fontId: v });
+                      },
+                      className: "sp-mini-select",
+                      children: [
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "stock", children: "Font gốc" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "be-vietnam-pro", children: "Be Vietnam Pro" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "inter", children: "Inter" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "lora", children: "Lora" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "cormorant-garamond", children: "Cormorant Garamond" }),
+                        /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "playfair-display", children: "Playfair Display" })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("select", {
+                      disabled: locked || viCfgBusy,
+                      value: String(viCfg.fontSizePct || 100),
+                      onChange: (e) => setViCfg((prev) => ({ ...prev, fontSizePct: Number(e.target.value) || 100 })),
+                      className: "sp-mini-select",
+                      children: [85, 90, 95, 100, 105, 110, 115, 120].map((pct) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: String(pct), children: pct === 100 ? "100%" : `${pct}%` }, pct))
+                    }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(
+                      Btn$1,
+                      {
+                        size: "sm",
+                        variant: "gold",
+                        disabled: locked || viCfgBusy || !status.game || !viCfg.hasViTools,
+                        onClick: () => void applyViConfig(),
+                        children: viCfgBusy ? "Đang áp dụng…" : "Áp dụng"
+                      }
+                    )
+                  ] })
+                }
+              ),
+              /* @__PURE__ */ jsxRuntimeExports.jsx(
+                Row$1,
+                {
+                  title: "Tiện ích",
+                  hint: viRemote ? `${viRemote.translation?.version ?? ""} · ${viRemote.translation?.string_count ?? ""} chuỗi` : "Cập nhật dữ liệu dịch hoặc mở công cụ ngoài.",
+                  children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }, children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", disabled: locked || viCfgBusy, onClick: () => void runViSetup(), children: "Cập nhật dịch" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", onClick: () => void checkViUpdate(), children: "Kiểm tra mới" }),
+                    status.viHasApp && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", onClick: () => void openViApp(), title: "Mở khi cần OCR phụ đề trực tiếp", children: "OCR ngoài" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", onClick: () => void window.silver.openLink("viethoa"), children: "Trang web" })
+                  ] })
+                }
+              )
             ] })
           ]
         }
@@ -1157,16 +1197,16 @@ i_fce = js.index(fce, i_fcs)
 quick_extra_switches = '''      status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
-          label: t2("快速直进游戏", "Vào game siêu nhanh"),
-          hotkey: fastLaunchOn ? t2("Rust · 3D", "Rust · 3D") : t2("关闭", "Tắt"),
+          label: t2("快速直进游戏", "Vào nhanh"),
+          hotkey: fastLaunchOn ? t2("开", "Bật") : t2("关闭", "Tắt"),
           hotkeyMuted: !fastLaunchOn,
-          hotkeyTitle: t2("基于原生 Rust Win32：自动点击开始、死锁自恢复、提升优先级并自动进入 3D 世界", "Lõi Rust Win32 thuần: tự bấm Start, gỡ deadlock Detours, nâng ưu tiên CPU và tự vào thẳng 3D"),
+          hotkeyTitle: t2("基于原生 Rust Win32：自动点击开始、死锁自恢复、提升优先级并自动进入 3D 世界", "Tự dọn tiến trình treo, bấm Start, gỡ deadlock & vào thẳng 3D"),
           onHotkeyClick: () => void ask({
             tone: "info",
-            title: t2("快速直进游戏 (Rust FastLaunch)", "Vào game siêu nhanh (Rust FastLaunch)"),
+            title: t2("快速直进游戏 (Rust FastLaunch)", "Vào nhanh (Rust FastLaunch)"),
             body: t2(
               "开启后点击「启动白银之城」将由原生 Rust 核心自动执行：\\n1. 启动官方启动器并自动点击「开始游戏」\\n2. 自动检测并重试启动死锁（Detours deadlock）\\n3. 提升游戏 CPU 优先级并最小化启动器\\n4. 自动点击标题页直进 3D 世界",
-              "Khi bật, nhấn «Chơi Silver Palace» sẽ chạy lõi Rust FastLaunch v2 tự động:\\n1. Dọn tiến trình treo không cửa sổ (ghost process) từ phiên cũ nếu có\\n2. Mở / khôi phục Launcher chính thức không chờ trễ, nâng ưu tiên CPU và tự bấm Start Game\\n3. Thu nhỏ Launcher ngay khi game vừa chạy, nâng ưu tiên CPU từ giây 0 & tự gỡ deadlock Detours\\n4. Tự bấm CLICK TO START nhanh vào thẳng 3D + tự dọn tiến trình treo khi bạn thoát game"
+              "Tự động khi nhấn Chơi:\\n• Dọn tiến trình treo không cửa sổ\\n• Mở Launcher & bấm Start Game\\n• Thu nhỏ Launcher, nâng ưu tiên CPU & gỡ deadlock\\n• Tự bấm CLICK TO START vào thẳng 3D"
             ),
             confirm: t2("知道了", "Đã hiểu")
           }),
@@ -1181,15 +1221,15 @@ quick_extra_switches = '''      status.fastLaunchBundled && /* @__PURE__ */ jsxR
       status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
-          label: "Tăng tốc nạp UE5",
-          hotkey: status.fastBoot ? "FastBoot" : "Tắt",
+          label: "FastBoot UE5",
+          hotkey: status.fastBoot ? "Bật" : "Tắt",
           hotkeyMuted: !status.fastBoot,
-          hotkeyTitle: "AsyncLoadingThread + PSO StartupMode=3 + Streaming boost trong Engine.ini giúp vào game nhanh hơn",
+          hotkeyTitle: "Tăng tốc nạp game qua Engine.ini (AsyncLoadingThread & PSO)",
           onHotkeyClick: () => setPage("frame"),
           checked: !!status.fastBoot,
           disabled: busyOrRunning || !status.game,
           onChange: (enabled) => void run(
-            enabled ? "Đang bật tăng tốc nạp game UE5 (FastBoot)…" : "Đang tắt tăng tốc nạp game UE5…",
+            enabled ? "Đang bật FastBoot UE5…" : "Đang tắt FastBoot UE5…",
             () => window.silver.setFastBoot(enabled)
           )
         }
@@ -1197,15 +1237,15 @@ quick_extra_switches = '''      status.fastLaunchBundled && /* @__PURE__ */ jsxR
       status.fastLaunchBundled && /* @__PURE__ */ jsxRuntimeExports.jsx(
         HomeSwitch,
         {
-          label: t2("越南语游戏汉化", "Việt hóa game (ViMod)"),
-          hotkey: status.viInstalled ? (status.viVersion || "ViMod") : t2("设置", "Cài đặt"),
+          label: t2("越南语游戏汉化", "Việt hóa"),
+          hotkey: status.viInstalled ? (status.viVersion || "Bật") : t2("设置", "Cài"),
           hotkeyMuted: !status.viInstalled,
-          hotkeyTitle: t2("点击前往管理 silverpalacetools.com 越南语汉化", "Nhấp để quản lý Việt hóa silverpalacetools.com trong mục DLSS5 & FG"),
+          hotkeyTitle: t2("点击前往管理 silverpalacetools.com 越南语汉化", "Quản lý Việt hóa, Font & UID trong mục DLSS5 và FG"),
           onHotkeyClick: () => setPage("frame"),
           checked: !!status.viInstalled,
           disabled: busyOrRunning || !status.game,
           onChange: (enabled) => void run(
-            enabled ? t2("正在开启越南语汉化…", "Đang bật Việt hóa game…") : t2("正在关闭越南语汉化…", "Đang tắt Việt hóa game…"),
+            enabled ? t2("正在开启越南语汉化…", "Đang bật Việt hóa…") : t2("正在关闭越南语汉化…", "Đang tắt Việt hóa…"),
             () => (enabled ? window.silver.viEnable() : window.silver.viDisable())
           )
         }
@@ -1272,9 +1312,6 @@ i_hcs = js.index(hcs_a) + len(hcs_a)
 i_hce = js.index(hce_a, i_hcs)
 new_h_credits = '''
     /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: "Silvernia" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở SilverPalaceTools ngay trong launcher", onClick: () => openInAppSite("sptools", "https://silverpalacetools.com/vi"), children: "SilverPalaceTools" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở Silver Palace Wiki Việt Nam ngay trong launcher", onClick: () => openInAppSite("wikivn", "https://silverpalacewikivietnam.com/"), children: "Wiki Việt Nam" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", title: "Mở Bản đồ tương tác (5.263 điểm + Vị trí trực tiếp)", onClick: () => openInAppSite("wikivn", "https://silverpalacewikivietnam.com/map"), children: "Bản đồ" }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => void window.silver.openLink("github"), children: "GitHub" }),
 '''
 js = js[:i_hcs] + new_h_credits.replace("\n", nl) + js[i_hce:]
@@ -1428,7 +1465,7 @@ function ModPrioSelect({ mod, disabled, onSetPriority }) {
     children: opts.map((p) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", {
       value: String(p),
       style: { background: "#1b1714", color: "#f5ebd8" },
-      children: p === 999 ? "P: 999 (Tối đa)" : p === 500 ? "P: 500 (Cao)" : p === 100 ? "P: 100 (Chuẩn)" : p === 10 ? "P: 10 (Thấp)" : `P: ${p}`
+      children: `P:${p}`
     }, p))
   });
 }
@@ -1531,17 +1568,17 @@ function ExtraModsSection({ disabled, onRefreshMods }) {
             ? { bg: "rgba(104,211,152,0.18)", bd: "rgba(104,211,152,0.45)", fg: "#aef0c9", text: "RESHADE" }
             : { bg: "rgba(242,208,107,0.18)", bd: "rgba(242,208,107,0.45)", fg: "#f7de8c", text: "INI" };
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(Panel$1, {
-    title: t2("高级 Mod 管理器（ASI 插件 · Lua 脚本 · DLL · 外置工具 · UE5 INI）", "Mod nâng cao (ASI · Lua · DLL · Tool · UE5 INI · ReShade)"),
-    en: "ASI · LUA · DLL · TOOL · INI",
+    title: t2("高级 Mod 管理器", "Mod nâng cao"),
+    en: "ASI · LUA · INI · TOOL",
     icon: /* @__PURE__ */ jsxRuntimeExports.jsx(Wrench, { size: 15 }),
-    aside: /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", disabled: disabled || busy, onClick: () => void doImport(), children: [
+    aside: /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", disabled: disabled || busy, title: "Hỗ trợ .zip / .7z / .rar / .asi / .lua / .dll / .exe / .ini", onClick: () => void doImport(), children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(Upload, { size: 13 }),
-      t2("导入 ASI / Lua / DLL / 工具 / INI", "Nhập file (.zip / .asi / .lua / .dll / .exe / .ini)")
+      t2("导入文件", "Nhập file")
     ] }),
     children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
-        title: t2("开启 Everlight Lua 脚本支持（lua_scripting）", "Bật Everlight Lua Scripting (lua_scripting)"),
-        hint: t2("允许 Everlight 加载 Scripts 目录下的 Lua 脚本 Mod（安装 Lua Mod 时也会自动开启）。", "Cho phép Everlight nạp các mod script Lua trong Everlight\\Scripts (cũng tự động bật khi cài mod Lua)."),
+        title: t2("Everlight Lua 脚本", "Hỗ trợ Lua (Everlight)"),
+        hint: t2("安装 Lua Mod 时也会自动开启。", "Tự bật khi cài mod Lua."),
         children: /* @__PURE__ */ jsxRuntimeExports.jsx(Toggle$1, { checked: !!data.everlight?.luaScripting, disabled: disabled || busy, label: "Lua Scripting", onChange: (v) => void toggleLua(v) })
       }),
       data.items.length > 0 ? data.items.map((item) => {
@@ -1566,8 +1603,8 @@ function ExtraModsSection({ disabled, onRefreshMods }) {
           ] })
         }, item.id);
       }) : /* @__PURE__ */ jsxRuntimeExports.jsx(Row$1, {
-        title: t2("暂无 ASI / Lua / INI 扩展 Mod", "Chưa có mod nâng cao (ASI / Lua / INI)"),
-        hint: t2("在「创意工坊」点击一键下载 Cursor Lock / CameraUnlock / 手柄布局等非 PAK Mod 时会自动识别安装到这里，也可手动导入并自动备份还原原 INI 配置。", "Khi bấm «Tải & Cài» trên Kho mod cho các mod không phải .pak (Cursor Lock, CameraUnlock, Controller Layout, Engine.ini...) sẽ tự nhận diện & quản lý tại đây, có tự sao lưu & khôi phục file gốc.")
+        title: t2("暂无扩展 Mod", "Chưa có mod nâng cao"),
+        hint: t2("在工坊下载非 PAK Mod 时会自动识别安装到这里。", "Tự nhận diện mod không phải .pak từ Kho mod, hoặc nhấn Nhập file.")
       })
     ]
   });
@@ -2236,6 +2273,7 @@ ws_body_new = '''
   const [onlyUpdates, setOnlyUpdates] = reactExports.useState(updates);
   const [sourceFilter, setSourceFilter] = reactExports.useState("all");
   const [nxKeyOpen, setNxKeyOpen] = reactExports.useState(false);
+  const [wsOptsOpen, setWsOptsOpen] = reactExports.useState(false);
   const [nxKeyDraft, setNxKeyDraft] = reactExports.useState("");
   const [query, search] = reactExports.useState("");
   const [target, filter] = reactExports.useState(initialCharacter);
@@ -2291,35 +2329,40 @@ ws_body_new = '''
 js = js[:i_wbs] + ws_body_new.replace("\n", nl) + js[i_wbe:]
 
 # Update Silver Palace Workshop Panel title
-ws_title_old = 'className: "spw-filter", title: t2("模序创意工坊", "Kho mod Modulus")'
-ws_title_new = 'className: "spw-filter", title: t2("多源创意工坊 · Modulus · GameBanana · Nexus", "Kho mod · Modulus · GameBanana · Nexus")'
-if ws_title_old in js:
-    js = js.replace(ws_title_old, ws_title_new, 1)
+ws_title_old = 'className: "spw-filter", title: t2("多源创意工坊", "Kho mod")'
+ws_title_new = 'className: "spw-filter", title: t2("多源创意工坊", "Kho mod")'
+js = js.replace('className: "spw-filter", title: t2("多源创意工坊 · Modulus · GameBanana · Nexus", "Kho mod · Modulus · GameBanana · Nexus")', ws_title_new, 1)
+js = js.replace('className: "spw-filter", title: t2("模序创意工坊", "Kho mod Modulus")', ws_title_new, 1)
+# Compact AccountButton label & Workshop header stat/refresh/web buttons so header fits on 1 crisp row
+js = js.replace('ctx.account?.username || t2("登录 / 注册", "Đăng nhập / Đăng ký")', 'ctx.account?.username || t2("登录", "Tài khoản")')
+js = js.replace('        setCount > 0 && t2(`${setCount} 个合集 · `, `${setCount} bộ sưu tập · `),\n        list.length,\n        " / ",\n        entries.length,\n        " Mod"'.replace('\n', nl), '        list.length === entries.length ? `${entries.length} mod` : `${list.length}/${entries.length} mod`')
+js = js.replace('refreshing ? t2("刷新中…", "Đang làm mới…") : t2("全部刷新", "Làm mới tất cả")', 'refreshing ? t2("刷新中…", "Đang tải…") : t2("刷新", "Làm mới")')
+_old_ws_web = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", onClick: () => void window.silver.openLink("workshop"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(ExternalLink, { size: 13 }),
+        t2("网页工坊", "Kho mod trên web")
+      ] })'''.replace('\n', nl)
+_new_ws_web = '''      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sp-ws-iconbtn", title: "Mở kho mod trên web", "aria-label": "Mở kho mod trên web", onClick: () => void window.silver.openLink("workshop"), children: /* @__PURE__ */ jsxRuntimeExports.jsx(ExternalLink, { size: 14 }) })'''
+if _old_ws_web in js:
+    js = js.replace(_old_ws_web, _new_ws_web, 1)
 
 # Workshop header aside controls
 ws_aside_start = '        refreshing ? t2("刷新中…", \n      ] }),'
 ws_aside_end   = '      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "gold", onClick: () => void window.silver.openLink("workshop"),'
-was_a = ws_aside_start.replace("\n", nl)
-wae_a = ws_aside_end.replace("\n", nl)
 _m_ws = re.search(r'        refreshing \? t2\("刷新中…", [^\n]+\r?\n      \] \}\),', js)
-assert _m_ws and wae_a in js, 'Workshop header aside anchors not found'
+_m_wae = re.search(r'      /\* @__PURE__ \*/ jsxRuntimeExports\.(?:jsxs\(Btn\$1, \{ size: "sm", variant: "gold", onClick: \(\) => void window\.silver\.openLink\("workshop"\),|jsx\("button", \{ type: "button", className: "sp-ws-iconbtn", title: "Mở kho mod trên web",)', js)
+assert _m_ws and _m_wae, 'Workshop header aside anchors not found'
 was_a = _m_ws.group(0)
 i_was = js.index(was_a) + len(was_a)
-i_wae = js.index(wae_a, i_was)
-ws_aside_extra = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: autoTranslate ? "gold" : "ghost", disabled: translating, onClick: () => setWorkshopAutoTranslate(!autoTranslate), title: t2("自动将所有新增 Mod 名称与简介翻译为越南语并缓存", "Tự động dịch toàn bộ tên & mô tả mod mới sang tiếng Việt và lưu cache"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 13 }),
-        translating ? t2("翻译中…", "Đang dịch…") : autoTranslate ? t2("自动翻译：开", "Auto dịch: Bật") : t2("自动翻译：关", "Auto dịch: Tắt")
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: autoDownload ? "gold" : "ghost", onClick: () => setWorkshopAutoDownload(!autoDownload), title: t2("检测到工坊新增或更新 Mod 时自动下载并导入 Mod 库", "Tự động tải & cài vào thư viện Mod mỗi khi kho mod có bản mới"), children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Download, { size: 13 }),
-        autoDownload ? t2("自动下载：开", "Auto tải: Bật") : t2("自动下载：关", "Auto tải: Tắt")
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: batchDownloading, onClick: () => void runWorkshopBatchDownload("updates", false), title: t2("立即下载最新或已更新的直连 Mod 到 Mod 库", "Tải ngay các mod mới / bản cập nhật hỗ trợ tải trực tiếp vào thư viện Mod"), children: [
+i_wae = _m_wae.start()
+ws_aside_extra = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "obsidian", disabled: batchDownloading, onClick: () => void runWorkshopBatchDownload("updates", false), title: t2("立即下载最新或已更新的直连 Mod 到 Mod 库", "Tải ngay các mod mới / bản cập nhật hỗ trợ tải trực tiếp"), children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(CloudDownload, { size: 13 }),
-        batchDownloading ? t2("下载中…", "Đang tải mod…") : t2("下载新 Mod", "Tải mod mới")
+        batchDownloading ? t2("下载中…", "Đang tải…") : t2("下载新 Mod", "Tải mới")
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: "ghost", disabled: translating, onClick: () => void runWorkshopTranslate(true), title: t2("立即重新翻译所有工坊 Mod", "Dịch lại toàn bộ tên & mô tả kho mod"), children: [
-        t2("立即翻译", "Dịch ngay")
+      /* @__PURE__ */ jsxRuntimeExports.jsxs(Btn$1, { size: "sm", variant: wsOptsOpen ? "gold" : "obsidian", "aria-expanded": wsOptsOpen, onClick: () => setWsOptsOpen((v) => !v), title: t2("工坊自动设置与 Nexus API Key", "Tự dịch, tự cập nhật, tự tải & Nexus API Key"), children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(SlidersHorizontal, { size: 13 }),
+        t2("选项", "Tùy chọn"),
+        (autoTranslate || autoUpdate || autoEnable || autoDownload) && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-ws-dot" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronDown, { size: 12, className: `sp-adv-chev ${wsOptsOpen ? "is-open" : ""}` })
       ] }),'''
 js = js[:i_was] + nl + ws_aside_extra.replace("\n", nl) + nl + js[i_wae:]
 
@@ -2331,8 +2374,8 @@ sbe_a = src_bar_end.replace("\n", nl)
 assert sbs_a in js and sbe_a in js, "Workshop source-bar anchors not found"
 i_sbs = js.index(sbs_a) + len(sbs_a)
 i_sbe = js.index(sbe_a, i_sbs)
-ws_src_bar = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginTop: "8px" }, children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }, children: [
+ws_src_bar = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ws-bar", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-src-tabs", children: [
           { id: "all", label: t2("全部来源", "Tất cả"), count: srcCounts.all, accent: "#d8b36a" },
           { id: "modulus", label: "Modulus", count: srcCounts.modulus, accent: "#b89bff" },
           { id: "gamebanana", label: "GameBanana", count: srcCounts.gamebanana, accent: "#f2d06b" },
@@ -2343,130 +2386,98 @@ ws_src_bar = '''      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { d
             type: "button",
             "aria-pressed": active,
             onClick: () => setSourceFilter(src.id),
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "4px 10px",
-              borderRadius: "6px",
-              fontSize: "12px",
-              fontWeight: active ? 600 : 500,
-              cursor: "pointer",
-              background: active ? "rgba(216,179,106,0.22)" : "rgba(255,255,255,0.04)",
-              border: `1px solid ${active ? src.accent : "rgba(255,255,255,0.10)"}`,
-              color: active ? "#fff4dc" : "rgba(235,226,208,0.82)"
-            },
+            className: `sp-src-tab ${active ? "on" : ""}`,
+            style: active ? { borderColor: src.accent } : void 0,
             children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: "7px", height: "7px", borderRadius: "50%", background: src.accent, opacity: active ? 1 : 0.7 } }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-src-dot", style: { background: src.accent, opacity: active ? 1 : 0.72 } }),
               src.label,
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { opacity: 0.72, fontSize: "11px" }, children: src.count })
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-src-count", children: src.count })
             ]
           }, src.id);
         }) }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
+          type: "button",
+          disabled: updatingInstalled,
+          onClick: () => void runWorkshopUpdateInstalled(false, outdatedCount === 0),
+          className: `sp-ws-update-btn ${outdatedCount > 0 ? "has-updates" : ""}`,
+          title: t2("检查并更新已安装的 Mod", "Kiểm tra & cập nhật mod đã cài trên cả 3 nguồn"),
+          children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 12, className: updatingInstalled ? "sp-spin" : "" }),
+            updatingInstalled
+              ? t2("更新中…", "Đang cập nhật…")
+              : outdatedCount > 0
+                ? t2(`更新 Mod (${outdatedCount})`, `Cập nhật (${outdatedCount})`)
+                : t2("检查更新", "Kiểm tra cập nhật")
+          ]
+        })
+      ] }),
+      sourceFilter === "nexus" && !hasNexusKey && !wsOptsOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ws-hintbar", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Lock, { size: 12 }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Chưa có Nexus API Key (tùy chọn cho tài khoản Premium để tải 1 chạm)." }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", onClick: () => { setWsOptsOpen(true); setNxKeyOpen(true); }, children: "Nhập Key" })
+      ] }),
+      wsOptsOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ws-drawer", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ws-grid", children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
             type: "button",
-            disabled: updatingInstalled,
-            onClick: () => void runWorkshopUpdateInstalled(false, outdatedCount === 0),
-            title: t2("检查并更新全部三个来源（Modulus / GameBanana / Nexus）中已安装且有新版本的 Mod，自动保留分类与启用状态", "Kiểm tra & cập nhật tất cả mod đã cài có bản mới trên cả 3 nguồn (Modulus · GameBanana · Nexus), tự giữ nguyên trạng thái bật/tắt"),
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "5px",
-              padding: "4px 10px",
-              borderRadius: "6px",
-              fontSize: "11.5px",
-              fontWeight: outdatedCount > 0 ? 600 : 500,
-              cursor: updatingInstalled ? "wait" : "pointer",
-              background: outdatedCount > 0 ? "linear-gradient(180deg, rgba(216,179,106,0.34), rgba(182,141,70,0.22))" : "rgba(255,255,255,0.05)",
-              border: `1px solid ${outdatedCount > 0 ? "rgba(216,179,106,0.68)" : "rgba(255,255,255,0.12)"}`,
-              color: outdatedCount > 0 ? "#fff0cb" : "rgba(235,226,208,0.85)"
-            },
+            className: `sp-ws-toggle ${autoTranslate ? "on" : ""}`,
+            disabled: translating,
+            onClick: () => setWorkshopAutoTranslate(!autoTranslate),
+            title: "Tự dịch tên & mô tả mod sang tiếng Việt và lưu cache",
             children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 12 }),
-              updatingInstalled
-                ? t2("正在更新 Mod…", "Đang cập nhật…")
-                : outdatedCount > 0
-                  ? t2(`更新已装 Mod (${outdatedCount})`, `Cập nhật mod (${outdatedCount})`)
-                  : t2("检查 Mod 更新", "Cập nhật mod")
+              /* @__PURE__ */ jsxRuntimeExports.jsx(Globe, { size: 13 }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: translating ? "Đang dịch…" : "Tự dịch tiếng Việt" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: autoTranslate ? "Bật" : "Tắt" })
             ]
           }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
             type: "button",
+            className: `sp-ws-toggle ${autoUpdate ? "on" : ""}`,
             onClick: () => setWorkshopAutoUpdate(!autoUpdate),
-            title: t2("开启后每次启动工具箱或刷新工坊时，自动更新已安装的 Modulus / GameBanana / Nexus Mod（游戏运行时自动跳过）", "Khi bật, mỗi lần mở Toolbox hoặc làm mới kho sẽ tự động cập nhật các mod đã cài trên cả 3 nguồn (tự bỏ qua nếu game đang chạy)"),
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "5px",
-              padding: "4px 9px",
-              borderRadius: "6px",
-              fontSize: "11.5px",
-              cursor: "pointer",
-              background: autoUpdate ? "rgba(74, 173, 120, 0.18)" : "rgba(255,255,255,0.04)",
-              border: `1px solid ${autoUpdate ? "rgba(104, 211, 152, 0.5)" : "rgba(255,255,255,0.12)"}`,
-              color: autoUpdate ? "#aef0c9" : "rgba(235,226,208,0.72)"
-            },
+            title: "Tự cập nhật mod đã cài khi mở launcher hoặc làm mới kho (bỏ qua khi game đang chạy)",
             children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(Sparkles, { size: 12 }),
-              autoUpdate ? t2("自动更新：开", "Auto cập nhật: Bật") : t2("自动更新：关", "Auto cập nhật: Tắt")
+              /* @__PURE__ */ jsxRuntimeExports.jsx(Sparkles, { size: 13 }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Tự cập nhật mod" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: autoUpdate ? "Bật" : "Tắt" })
             ]
           }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
             type: "button",
+            className: `sp-ws-toggle ${autoEnable ? "on" : ""}`,
             onClick: () => setWorkshopAutoEnable(!autoEnable),
-            title: t2("开启后点击「一键下载安装」下载完 Mod 会自动启用进游戏", "Khi bật, bấm «Tải & Cài» sẽ tự động kích hoạt mod vào game ngay sau khi tải xong"),
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "5px",
-              padding: "4px 9px",
-              borderRadius: "6px",
-              fontSize: "11.5px",
-              cursor: "pointer",
-              background: autoEnable ? "rgba(74, 173, 120, 0.18)" : "rgba(255,255,255,0.04)",
-              border: `1px solid ${autoEnable ? "rgba(104, 211, 152, 0.5)" : "rgba(255,255,255,0.12)"}`,
-              color: autoEnable ? "#aef0c9" : "rgba(235,226,208,0.72)"
-            },
+            title: "Tự bật mod ngay sau khi tải xong",
             children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(Power, { size: 12 }),
-              autoEnable ? t2("下载后自动启用：开", "Auto bật: Bật") : t2("下载后自动启用：关", "Auto bật: Tắt")
+              /* @__PURE__ */ jsxRuntimeExports.jsx(Power, { size: 13 }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Tự bật sau khi tải" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: autoEnable ? "Bật" : "Tắt" })
             ]
           }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("button", {
             type: "button",
-            onClick: () => setNxKeyOpen((v) => !v),
-            title: t2("可选：填入个人 Nexus Premium API Key 即可一键直下 Nexus Mod（留空则直接打开网页下载）", "Tùy chọn: nhập Nexus Personal API Key (tài khoản Premium) để tải & tự cập nhật Nexus 1 chạm; để trống sẽ mở trang tải trên trình duyệt"),
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "5px",
-              padding: "4px 9px",
-              borderRadius: "6px",
-              fontSize: "11.5px",
-              cursor: "pointer",
-              background: hasNexusKey ? "rgba(74, 173, 120, 0.18)" : "rgba(240, 157, 81, 0.12)",
-              border: `1px solid ${hasNexusKey ? "rgba(104, 211, 152, 0.5)" : "rgba(240, 157, 81, 0.35)"}`,
-              color: hasNexusKey ? "#aef0c9" : "#f5c490"
-            },
+            className: `sp-ws-toggle ${autoDownload ? "on" : ""}`,
+            onClick: () => setWorkshopAutoDownload(!autoDownload),
+            title: "Tự tải mod mới / bản cập nhật khi làm mới kho",
             children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx(Lock, { size: 12 }),
-              hasNexusKey ? t2("Nexus Key 已配置", "Nexus Key ✓") : t2("配置 Nexus API Key", "Nexus API Key")
+              /* @__PURE__ */ jsxRuntimeExports.jsx(Download, { size: 13 }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: "Tự tải mod mới" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("b", { children: autoDownload ? "Bật" : "Tắt" })
             ]
           })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ws-keyrow", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Lock, { size: 13, style: { color: hasNexusKey ? "#aef0c9" : "#f5c490", flexShrink: 0 } }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
+            type: "password",
+            value: nxKeyDraft,
+            onChange: (e) => setNxKeyDraft(e.target.value),
+            placeholder: hasNexusKey ? "Đã lưu Nexus API Key — nhập mới để thay…" : "Nexus Mods API Key (tùy chọn, Premium tải 1 chạm)…",
+            className: "sp-mini-input",
+            style: { flex: "1 1 200px", minWidth: "180px" }
+          }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", onClick: async () => { await saveNexusKey(nxKeyDraft); setNxKeyDraft(""); setNxKeyOpen(false); }, children: t2("保存", "Lưu") }),
+          hasNexusKey && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "crimson", onClick: async () => { await saveNexusKey(""); setNxKeyDraft(""); setNxKeyOpen(false); }, children: t2("清除", "Xóa") }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", disabled: translating, onClick: () => void runWorkshopTranslate(true), title: "Dịch lại toàn bộ tên & mô tả kho mod", children: t2("立即翻译", "Dịch lại") })
         ] })
-      ] }),
-      nxKeyOpen && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "6px", padding: "8px 10px", borderRadius: "8px", background: "rgba(0,0,0,0.28)", border: "1px solid rgba(240,157,81,0.28)" }, children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("input", {
-          type: "password",
-          value: nxKeyDraft,
-          onChange: (e) => setNxKeyDraft(e.target.value),
-          placeholder: t2("粘贴你的 Nexus Mods Personal API Key（仅存本机，Premium 可一键下载）…", "Dán Nexus Mods Personal API Key (lưu cục bộ, tài khoản Premium tải 1 chạm)…"),
-          style: { flex: "1 1 240px", minWidth: "200px", padding: "5px 9px", borderRadius: "6px", border: "1px solid rgba(255,255,255,0.14)", background: "rgba(20,17,15,0.85)", color: "#f6efe2", fontSize: "12px" }
-        }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", onClick: async () => { await saveNexusKey(nxKeyDraft); setNxKeyDraft(""); setNxKeyOpen(false); }, children: t2("保存", "Lưu Key") }),
-        hasNexusKey && /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "crimson", onClick: async () => { await saveNexusKey(""); setNxKeyDraft(""); setNxKeyOpen(false); }, children: t2("清除", "Xóa Key") }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "ghost", onClick: () => setNxKeyOpen(false), children: t2("取消", "Đóng") })
       ] }),'''
 js = js[:i_sbs] + nl + ws_src_bar.replace("\n", nl) + nl + js[i_sbe:]
 
@@ -2715,8 +2726,8 @@ new_nav = '''const NAV = [
   { page: "filters", zh: "画面滤镜", en: "Bộ lọc", icon: Palette },
   { page: "mods", zh: "Mod 管理", en: "Mod", icon: Puzzle },
   { page: "presets", zh: "预设管理", en: "Cấu hình", icon: Bookmark },
-  { page: "sptools", zh: "SilverPalaceTools", en: "SilverPalaceTools", icon: Wrench },
-  { page: "wikivn", zh: "Wiki Việt Nam", en: "Wiki Việt Nam", icon: MapPin },
+  { page: "sptools", zh: "SP Tools", en: "SP Tools", icon: Wrench },
+  { page: "wikivn", zh: "Wiki VN", en: "Wiki VN", icon: MapPin },
   { page: "keys", zh: "快捷键", en: "Phím tắt", icon: Keyboard },
   { page: "diag", zh: "诊断与日志", en: "Chẩn đoán", icon: HeartPulse },
   { page: "restore", zh: "恢复与卸载", en: "Khôi phục", icon: LifeBuoy },
@@ -2752,17 +2763,17 @@ embedded_web_code = r'''const SP_WEB_SITES = {
     quick: [
       { label: "Trang chủ", url: "https://silverpalacetools.com/vi" },
       { label: "Bản đồ", url: "https://silverpalacetools.com/vi/map" },
-      { label: "Tracker Gacha", url: "https://silverpalacetools.com/vi/tracker" },
+      { label: "Tracker", url: "https://silverpalacetools.com/vi/tracker" },
       { label: "Tier List", url: "https://silverpalacetools.com/vi/tier-list" },
       { label: "Nhân vật", url: "https://silverpalacetools.com/vi/characters" },
+      { label: "Giftcode", url: "https://silverpalacetools.com/vi/code" }
+    ],
+    more: [
       { label: "Đội hình", url: "https://silverpalacetools.com/vi/team-comps" },
       { label: "Pull Plan", url: "https://silverpalacetools.com/vi/pull-plan" },
       { label: "Planner", url: "https://silverpalacetools.com/vi/planner" },
       { label: "Quay thử", url: "https://silverpalacetools.com/vi/gacha-simulator" },
-      { label: "Giftcode", url: "https://silverpalacetools.com/vi/code" },
-      { label: "Hướng dẫn", url: "https://silverpalacetools.com/vi/guides" }
-    ],
-    more: [
+      { label: "Hướng dẫn", url: "https://silverpalacetools.com/vi/guides" },
       { label: "Thống kê Gacha toàn cầu", url: "https://silverpalacetools.com/vi/tracker/overall" },
       { label: "Thống kê sở hữu nhân vật", url: "https://silverpalacetools.com/vi/tracker/ownership" },
       { label: "Build Card (Hồ sơ)", url: "https://silverpalacetools.com/vi/profile" },
@@ -2787,18 +2798,18 @@ embedded_web_code = r'''const SP_WEB_SITES = {
     homeUrl: "https://silverpalacewikivietnam.com/",
     quick: [
       { label: "Trang chủ", url: "https://silverpalacewikivietnam.com/" },
-      { label: "Bản đồ (5.263)", url: "https://silverpalacewikivietnam.com/map" },
-      { label: "Vụ án (27)", url: "https://silverpalacewikivietnam.com/cases" },
-      { label: "Tracker Gacha", url: "https://silverpalacewikivietnam.com/tracker" },
+      { label: "Bản đồ", url: "https://silverpalacewikivietnam.com/map" },
+      { label: "Vụ án", url: "https://silverpalacewikivietnam.com/cases" },
+      { label: "Tracker", url: "https://silverpalacewikivietnam.com/tracker" },
       { label: "Tier List", url: "https://silverpalacewikivietnam.com/tier-list" },
+      { label: "Giftcode", url: "https://silverpalacewikivietnam.com/codes" }
+    ],
+    more: [
       { label: "Đội hình", url: "https://silverpalacewikivietnam.com/best-teams" },
       { label: "Nhân vật", url: "https://silverpalacewikivietnam.com/characters" },
       { label: "Build", url: "https://silverpalacewikivietnam.com/builds" },
-      { label: "Giftcode", url: "https://silverpalacewikivietnam.com/codes" },
       { label: "Tra UID", url: "https://silverpalacewikivietnam.com/showcase" },
-      { label: "Quay thử", url: "https://silverpalacewikivietnam.com/gacha-simulator" }
-    ],
-    more: [
+      { label: "Quay thử", url: "https://silverpalacewikivietnam.com/gacha-simulator" },
       { label: "Cốt truyện", url: "https://silverpalacewikivietnam.com/story" },
       { label: "Hồ sơ Silvernia", url: "https://silverpalacewikivietnam.com/silvernia-files" },
       { label: "Lệnh truy nã (18 mục tiêu)", url: "https://silverpalacewikivietnam.com/bounties" },
@@ -2958,9 +2969,9 @@ function SilverWebPane({ site, active }) {
               site === "sptools" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", {
                 type: "button",
                 className: "sp-web-pill accent",
-                title: "Mở bảng tích hợp cài Việt hóa, Ẩn UID & đổi Font chữ ngay trong Silvernia Launcher",
+                title: "Mở cài đặt Việt hóa, Font & UID ngay trong Silvernia Launcher",
                 onClick: () => useStore$1.getState().setPage("frame"),
-                children: "Việt hóa · UID · Font"
+                children: "Việt hóa"
               }),
               site === "wikivn" && isMap && /* @__PURE__ */ jsxRuntimeExports.jsx("span", {
                 className: "sp-web-badge",
@@ -3059,9 +3070,8 @@ new_titlebar = '''function TitleBar() {
       /* @__PURE__ */ jsxRuntimeExports.jsx(SilverPalaceEmblem, { size: 38 }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "brand-text", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "brand-title", children: "Silvernia Launcher" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "brand-sub", children: "SILVER PALACE · MFG 6× · MODS" })
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "badge-special", children: "SILVER PALACE" })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "brand-sub", children: "SILVER PALACE · MFG 6×" })
+      ] })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "titlebar-actions", children: [
       showUpdatePill && /* @__PURE__ */ jsxRuntimeExports.jsxs(
