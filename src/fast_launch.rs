@@ -1,4 +1,4 @@
-use crate::config::app_data_dir;
+use crate::config::{app_data_dir, ini_get, ini_merge_section};
 use chrono::Local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -22,7 +22,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
-    SetPriorityClass, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
+    SetPriorityClass, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
@@ -97,6 +97,212 @@ pub fn spawn_self_fast_launch(game_dir: &Path, launcher_exe: &Path) -> Result<St
         }
     }
     Ok("FastLaunch started with Administrator privileges.".into())
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+struct StartBtnCache {
+    w: i32,
+    h: i32,
+    rx: f64,
+    ry: f64,
+}
+
+fn btn_cache_path() -> std::path::PathBuf {
+    app_data_dir().join("start_btn_cache.json")
+}
+
+fn load_btn_cache() -> Option<StartBtnCache> {
+    let raw = fs::read_to_string(btn_cache_path()).ok()?;
+    let c: StartBtnCache = serde_json::from_str(&raw).ok()?;
+    if c.w > 200 && c.h > 120 && c.rx > 0.0 && c.rx < 1.0 && c.ry > 0.0 && c.ry < 1.0 {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+fn save_btn_cache(hwnd: HWND, cx: i32, cy: i32) {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+        return;
+    }
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 200 || h <= 120 {
+        return;
+    }
+    let rx = (cx - r.left) as f64 / w as f64;
+    let ry = (cy - r.top) as f64 / h as f64;
+    if rx <= 0.0 || rx >= 1.0 || ry <= 0.0 || ry >= 1.0 {
+        return;
+    }
+    let c = StartBtnCache { w, h, rx, ry };
+    let path = btn_cache_path();
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    if let Ok(body) = serde_json::to_string(&c) {
+        let _ = fs::write(path, body);
+    }
+}
+
+fn try_click_cached_start(hwnd: HWND, log: &mut dyn FnMut(&str)) -> bool {
+    let Some(c) = load_btn_cache() else {
+        return false;
+    };
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
+        return false;
+    }
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if (w - c.w).abs() > 8 || (h - c.h).abs() > 8 {
+        return false;
+    }
+    bring_to_front(hwnd);
+    let cx = r.left + (w as f64 * c.rx).round() as i32;
+    let cy = r.top + (h as f64 * c.ry).round() as i32;
+    click_screen(cx, cy);
+    log(&format!(
+        "Fast-clicked cached Launcher Start at ({},{}) [{}x{}]",
+        cx, cy, w, h
+    ));
+    true
+}
+
+fn update_ue4ss_scanner_threads(content: &str, threads: usize) -> (String, bool) {
+    let target_val = threads.to_string();
+    let sep = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut found = false;
+    let mut changed = false;
+    let mut lines: Vec<String> = content.split(|c| c == '\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("SigScannerNumThreads") {
+                found = true;
+                let cur = v.trim();
+                if cur != target_val {
+                    let eq_pad = if line.contains(" = ") { " = " } else { "=" };
+                    *line = format!("{}{}{}", k.trim(), eq_pad, target_val);
+                    changed = true;
+                }
+                break;
+            }
+        }
+    }
+    if found {
+        (lines.join(sep), changed)
+    } else {
+        (
+            ini_merge_section(content, "Threads", &[("SigScannerNumThreads", target_val)]),
+            true,
+        )
+    }
+}
+
+/// Apply safe, non-destructive boot optimizations right before game launch:
+/// 1. Re-apply UE5.4 FastBoot CVars in Engine.ini (Silver Palace resets Engine.ini to 97B on exit).
+///    Skipped when `<game_dir>/.sp-no-fastboot` exists.
+/// 2. Set ReShade.ini SkipLoadingDisabledEffects=1 & PresetTransitionDuration=0 (avoids compiling
+///    599 unused .fx shaders during D3D12 init). Sets NoReloadOnInit=1 only when PresetPath is Disabled.ini.
+/// 3. Scale UE4SS SigScannerNumThreads to logical CPU count (clamped 8..=24) to cut pattern-scan time.
+pub(crate) fn apply_boot_tuning(game_dir: &Path, log: &mut dyn FnMut(&str)) {
+    let no_fastboot = game_dir.join(".sp-no-fastboot").is_file();
+    if !no_fastboot {
+        let engine_ini = game_dir
+            .join("SilverPalace")
+            .join("Saved")
+            .join("Config")
+            .join("WindowsClient")
+            .join("Engine.ini");
+        if let Some(parent) = engine_ini.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let orig = fs::read_to_string(&engine_ini).unwrap_or_default();
+        let mut next = ini_merge_section(
+            &orig,
+            "/Script/Engine.RendererSettings",
+            &[
+                ("r.ShaderPipelineCache.StartupMode", "3".into()),
+                ("r.ShaderPipelineCache.BatchTime", "16.0".into()),
+                ("r.ShaderPipelineCache.BackgroundBatchTime", "2.0".into()),
+                ("r.CreateShadersOnLoad", "0".into()),
+                ("gc.TimeBetweenPurgingPendingKillObjects", "60".into()),
+            ],
+        );
+        next = ini_merge_section(
+            &next,
+            "/Script/Engine.StreamingSettings",
+            &[
+                ("s.AsyncLoadingThreadEnabled", "1".into()),
+                ("s.AsyncLoadingUseFullTimeLimit", "1".into()),
+                ("s.AsyncLoadingTimeLimit", "15.0".into()),
+                ("s.PriorityAsyncLoadingExtraTime", "30.0".into()),
+                ("s.UseBackgroundLevelStreaming", "1".into()),
+                ("s.LevelStreamingActorsUpdateTimeLimit", "10.0".into()),
+                ("s.LevelStreamingComponentsRegistrationGranularity", "25".into()),
+            ],
+        );
+        if next != orig {
+            match fs::write(&engine_ini, &next) {
+                Ok(_) => log("Boot tuning: re-applied UE5.4 FastBoot CVars to Engine.ini"),
+                Err(e) => log(&format!("WARN: Failed writing Engine.ini: {}", e)),
+            }
+        }
+    }
+
+    let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
+    let reshade_ini = win64.join("ReShade.ini");
+    if reshade_ini.is_file() {
+        if let Ok(orig) = fs::read_to_string(&reshade_ini) {
+            let preset = ini_get(&orig, "GENERAL", "PresetPath").unwrap_or_default();
+            let preset_low = preset.trim().to_ascii_lowercase();
+            let is_disabled = preset_low.is_empty()
+                || preset_low.ends_with("disabled.ini")
+                || preset_low == "disabled.ini";
+            let no_reload = if is_disabled { "1" } else { "0" };
+            let next = ini_merge_section(
+                &orig,
+                "GENERAL",
+                &[
+                    ("SkipLoadingDisabledEffects", "1".into()),
+                    ("NoReloadOnInit", no_reload.into()),
+                    ("PresetTransitionDuration", "0".into()),
+                ],
+            );
+            if next != orig {
+                match fs::write(&reshade_ini, &next) {
+                    Ok(_) => log(&format!(
+                        "Boot tuning: ReShade SkipLoadingDisabledEffects=1, NoReloadOnInit={}, PresetTransitionDuration=0",
+                        no_reload
+                    )),
+                    Err(e) => log(&format!("WARN: Failed writing ReShade.ini: {}", e)),
+                }
+            }
+        }
+    }
+
+    let ue4ss_ini = win64.join("ue4ss").join("UE4SS-settings.ini");
+    if ue4ss_ini.is_file() {
+        if let Ok(orig) = fs::read_to_string(&ue4ss_ini) {
+            let target_threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(8)
+                .saturating_sub(2)
+                .clamp(8, 24);
+            let (next, changed) = update_ue4ss_scanner_threads(&orig, target_threads);
+            if changed {
+                match fs::write(&ue4ss_ini, &next) {
+                    Ok(_) => log(&format!(
+                        "Boot tuning: UE4SS SigScannerNumThreads={}",
+                        target_threads
+                    )),
+                    Err(e) => log(&format!("WARN: Failed writing UE4SS-settings.ini: {}", e)),
+                }
+            }
+        }
+    }
 }
 
 pub fn launch_standard(launcher_exe: &Path) -> Result<String, String> {
@@ -223,7 +429,7 @@ fn bring_to_front(hwnd: HWND) {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         let _ = SetForegroundWindow(hwnd);
-        thread::sleep(Duration::from_millis(40));
+        thread::sleep(Duration::from_millis(15));
         let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
     }
 }
@@ -251,9 +457,9 @@ fn click_screen(x: i32, y: i32) {
 
         let sz = std::mem::size_of::<INPUT>() as i32;
         SendInput(&[make(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)], sz);
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(Duration::from_millis(6));
         SendInput(&[make(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE)], sz);
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(12));
         SendInput(&[make(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE)], sz);
     }
 }
@@ -285,10 +491,15 @@ fn kill_pid(pid: u32) {
     }
 }
 
-fn boost_priority(pid: u32) -> bool {
+fn boost_priority(pid: u32, high: bool) -> bool {
     unsafe {
         if let Ok(h) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) {
-            let ok = SetPriorityClass(h, ABOVE_NORMAL_PRIORITY_CLASS).is_ok();
+            let cls = if high {
+                HIGH_PRIORITY_CLASS
+            } else {
+                ABOVE_NORMAL_PRIORITY_CLASS
+            };
+            let ok = SetPriorityClass(h, cls).is_ok();
             let _ = CloseHandle(h);
             return ok;
         }
@@ -334,6 +545,7 @@ fn click_launcher_start(hwnd: HWND, max_polls: u32, log: &mut dyn FnMut(&str)) -
                                                     let cx = rect.left + w / 2;
                                                     let cy = rect.top + h / 2;
                                                     click_screen(cx, cy);
+                                                    save_btn_cache(hwnd, cx, cy);
                                                     log(&format!(
                                                         "Clicked Launcher '{}' via native UIA at ({},{})",
                                                         trimmed, cx, cy
@@ -352,7 +564,7 @@ fn click_launcher_start(hwnd: HWND, max_polls: u32, log: &mut dyn FnMut(&str)) -
                 if clicked {
                     break;
                 }
-                thread::sleep(Duration::from_millis(80));
+                thread::sleep(Duration::from_millis(40));
             }
         }
         CoUninitialize();
@@ -652,7 +864,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     let log_path = log_dir.join("FastLaunch.log");
     let _ = fs::write(
         &log_path,
-        format!("=== Native Rust FastLaunch v2 ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
+        format!("=== Native Rust FastLaunch v3 ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
     );
 
     let start = Instant::now();
@@ -669,7 +881,28 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         is_elevated()
     ));
 
-    // Clean stale UE backup logs (fast non-blocking sweep)
+    // Focus live game immediately, or clean stale windowless ghost process from prior session
+    if let Some((pid, hwnd)) = check_or_clean_existing_game(&mut log) {
+        launch_enabled_extra_tools(&mut log);
+        bring_to_front(hwnd);
+        log(&format!("Game already running (PID {}); focused", pid));
+        return Ok(());
+    }
+
+    // Re-apply UE5 FastBoot, ReShade skip-disabled-effects & UE4SS thread tuning before boot (<1ms)
+    apply_boot_tuning(game_dir, &mut log);
+
+    // Start or locate official Launcher (including minimized windows!)
+    let mut launcher = find_launcher_pid_and_hwnd(true);
+    let spawned_launcher = launcher.is_none();
+    if spawned_launcher && launcher_exe.is_file() {
+        log(&format!("Starting {}", launcher_exe.display()));
+        let _ = Command::new(launcher_exe)
+            .current_dir(launcher_exe.parent().unwrap_or(Path::new(".")))
+            .spawn();
+    }
+
+    // Clean stale UE backup logs while official Launcher is initializing (zero critical-path delay)
     let ue_logs = game_dir.join("SilverPalace").join("Saved").join("Logs");
     if let Ok(rd) = fs::read_dir(&ue_logs) {
         for e in rd.flatten() {
@@ -682,29 +915,13 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         }
     }
 
-    // Focus live game immediately, or clean stale windowless ghost process from prior session
-    if let Some((pid, hwnd)) = check_or_clean_existing_game(&mut log) {
-        launch_enabled_extra_tools(&mut log);
-        bring_to_front(hwnd);
-        log(&format!("Game already running (PID {}); focused", pid));
-        return Ok(());
-    }
-
-    // Start or locate official Launcher (including minimized windows!)
-    let mut launcher = find_launcher_pid_and_hwnd(true);
     if launcher.is_none() {
-        if launcher_exe.is_file() {
-            log(&format!("Starting {}", launcher_exe.display()));
-            let _ = Command::new(launcher_exe)
-                .current_dir(launcher_exe.parent().unwrap_or(Path::new(".")))
-                .spawn();
-        }
-        for _ in 0..360 {
-            thread::sleep(Duration::from_millis(50));
+        for _ in 0..900 {
             launcher = find_launcher_pid_and_hwnd(true);
             if launcher.is_some() {
                 break;
             }
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -712,14 +929,35 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         log("ERROR: Official launcher window not found");
         return Err("Official launcher window not found.".into());
     };
-    let _ = boost_priority(lpid);
+    let _ = boost_priority(lpid, false);
     log(&format!("Launcher window ready (PID {}, priority boosted)", lpid));
 
-    // Launch with self-healing click retry + Detours startup-deadlock auto-recovery (up to 3 attempts)
+    // Launch with cached instant click -> UIA fallback + Detours startup-deadlock auto-recovery
     let mut game_pid_hwnd: Option<(u32, HWND)> = None;
     let mut tools_started = false;
+    let mut tried_cached_click = false;
     for attempt in 1..=3 {
-        if !click_launcher_start(lhwnd, 80, &mut log) {
+        if attempt == 1 && !tried_cached_click {
+            tried_cached_click = true;
+            if try_click_cached_start(lhwnd, &mut log) {
+                let wait_start = Instant::now();
+                let mut spawned_early = false;
+                while wait_start.elapsed() < Duration::from_millis(750) {
+                    if find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]).is_some() {
+                        spawned_early = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                if !spawned_early && !click_launcher_start(lhwnd, 80, &mut log) {
+                    log("ERROR: Cached click missed and UIA Start Game not found");
+                    return Err("Could not click Start Game on official Launcher.".into());
+                }
+            } else if !click_launcher_start(lhwnd, 80, &mut log) {
+                log(&format!("ERROR: Could not click Start Game (attempt {})", attempt));
+                return Err("Could not click Start Game on official Launcher.".into());
+            }
+        } else if !click_launcher_start(lhwnd, 80, &mut log) {
             log(&format!("ERROR: Could not click Start Game (attempt {})", attempt));
             return Err("Could not click Start Game on official Launcher.".into());
         }
@@ -730,16 +968,17 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
         let mut stall_ticks = 0u32;
         let mut deadlocked = false;
 
-        for _ in 0..350 {
+        for _ in 0..1400 {
             if let Some(pid) = find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]) {
                 if spawn_time.is_none() {
                     spawn_time = Some(Instant::now());
-                    let boosted = boost_priority(pid);
+                    // High priority during boot only; lowered back to AboveNormal once title transitions
+                    let boosted = boost_priority(pid, true);
                     unsafe {
                         let _ = ShowWindowAsync(lhwnd, SW_MINIMIZE);
                     }
                     log(&format!(
-                        "Game spawned (PID {}, attempt {}, AboveNormal={}); Launcher minimized immediately",
+                        "Game spawned (PID {}, attempt {}, HighBoot={}); Launcher minimized immediately",
                         pid, attempt, boosted
                     ));
                     if !tools_started {
@@ -756,13 +995,13 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                     if let Some(cur_cpu) = process_cpu_seconds(pid) {
                         if last_cpu >= 0.0 && (cur_cpu - last_cpu) < 0.03 {
                             stall_ticks += 1;
-                            if stall_ticks >= 12 {
+                            if stall_ticks >= 48 {
                                 log(&format!(
                                     "WARN: Detected startup hook deadlock (PID {}, CPU stuck at {:.2}s) -> retrying!",
                                     pid, cur_cpu
                                 ));
                                 kill_pid(pid);
-                                thread::sleep(Duration::from_millis(600));
+                                thread::sleep(Duration::from_millis(500));
                                 deadlocked = true;
                                 break;
                             }
@@ -772,16 +1011,16 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                         last_cpu = cur_cpu;
                     }
                 }
-            } else if reclicks < 4 && last_click_at.elapsed() >= Duration::from_millis(2200) {
+            } else if reclicks < 5 && last_click_at.elapsed() >= Duration::from_millis(1200) {
                 reclicks += 1;
                 log(&format!(
-                    "Game not spawned after 2.2s -> re-clicking Launcher Start (retry {})",
+                    "Game not spawned after 1.2s -> re-clicking Launcher Start (retry {})",
                     reclicks
                 ));
                 let _ = click_launcher_start(lhwnd, 15, &mut log);
                 last_click_at = Instant::now();
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(25));
         }
 
         if game_pid_hwnd.is_some() || !deadlocked {
@@ -799,9 +1038,9 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     }
     bring_to_front(ghwnd);
 
-    // Poll for title screen blue swirl -> auto-click CLICK TO START
+    // Poll for title screen blue swirl -> auto-click CLICK TO START as fast as physically possible
     let mut blue_hits = 0u32;
-    for _ in 0..350 {
+    for _ in 0..1200 {
         if !process_is_alive(gpid) {
             log("Game exited early");
             return Ok(());
@@ -814,7 +1053,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                         "Title screen ready (swirl B-R={:.1}, left B-R={:.1})",
                         swirl_br, left_br
                     ));
-                    thread::sleep(Duration::from_millis(400));
+                    thread::sleep(Duration::from_millis(40));
                     bring_to_front(ghwnd);
 
                     let mut rect = RECT::default();
@@ -826,15 +1065,15 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                     let tx = rect.left + (w as f64 * 0.50) as i32;
                     let ty = rect.top + (h as f64 * 0.687) as i32;
 
-                    for click_try in 1..=8 {
+                    for click_try in 1..=14 {
                         click_screen(tx, ty);
                         log(&format!(
                             "Auto-clicked CLICK TO START (attempt {}) at ({},{}) [{}x{}]",
                             click_try, tx, ty, w, h
                         ));
                         let mut left_title = false;
-                        for _ in 0..5 {
-                            thread::sleep(Duration::from_millis(180));
+                        for _ in 0..6 {
+                            thread::sleep(Duration::from_millis(40));
                             if let Some((still_blue, _, _)) = is_title_screen_blue(ghwnd) {
                                 if !still_blue {
                                     left_title = true;
@@ -843,7 +1082,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                             }
                         }
                         if left_title {
-                            log("Title screen transitioned -> loading 3D world! FastLaunch complete.");
+                            log("Title screen transitioned -> loading 3D world! FastLaunch v3 complete.");
                             break;
                         }
                     }
@@ -853,8 +1092,11 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                 blue_hits = 0;
             }
         }
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(35));
     }
+
+    // Restore AboveNormal priority after boot burst so system/audio stay smooth in-game
+    let _ = boost_priority(gpid, false);
 
     // Stay quietly in background (~0% CPU) to clean any windowless ghost process when the user closes the game
     if process_is_alive(gpid) {
@@ -883,5 +1125,76 @@ mod tests {
         let pid = std::process::id();
         assert!(process_is_alive(pid));
         assert!(!process_is_alive(u32::MAX - 3));
+    }
+
+    #[test]
+    fn boot_tuning_preserves_existing_ini_and_skips_disabled_effects() {
+        let tmp = std::env::temp_dir().join(format!("sp-fastboot-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let cfg = tmp.join("SilverPalace/Saved/Config/WindowsClient");
+        let w64 = tmp.join("SilverPalace/Binaries/Win64");
+        let ue4ss = w64.join("ue4ss");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::create_dir_all(&ue4ss).unwrap();
+        fs::write(
+            cfg.join("Engine.ini"),
+            "[/Script/Engine.RendererSettings]\r\nr.Streamline.DLSSG.Load=1\r\nr.D3D12.MaxFrameLatency=1\r\n",
+        )
+        .unwrap();
+        fs::write(
+            w64.join("ReShade.ini"),
+            "[GENERAL]\r\nPresetPath=.\\DLSS5-XeFG-ReShade\\Presets\\Disabled.ini\r\nSkipLoadingDisabledEffects=0\r\nNoReloadOnInit=0\r\nPresetTransitionDuration=1000\r\n[RenoDX.DLSS5]\r\nNRToggleKey=35\r\n",
+        )
+        .unwrap();
+        fs::write(
+            ue4ss.join("UE4SS-settings.ini"),
+            "[Threads]\r\nSigScannerNumThreads = 8\r\n",
+        )
+        .unwrap();
+
+        let mut logs = Vec::new();
+        apply_boot_tuning(&tmp, &mut |m| logs.push(m.to_string()));
+
+        let eng = fs::read_to_string(cfg.join("Engine.ini")).unwrap();
+        assert!(eng.contains("r.Streamline.DLSSG.Load=1"));
+        assert!(eng.contains("r.D3D12.MaxFrameLatency=1"));
+        assert!(eng.contains("r.ShaderPipelineCache.StartupMode=3"));
+        assert!(eng.contains("r.ShaderPipelineCache.BatchTime=16.0"));
+        assert!(eng.contains("s.AsyncLoadingThreadEnabled=1"));
+        assert!(eng.contains("s.AsyncLoadingTimeLimit=15.0"));
+
+        let rs = fs::read_to_string(w64.join("ReShade.ini")).unwrap();
+        assert!(rs.contains("SkipLoadingDisabledEffects=1"));
+        assert!(rs.contains("NoReloadOnInit=1"));
+        assert!(rs.contains("PresetTransitionDuration=0"));
+        assert!(rs.contains("NRToggleKey=35"));
+
+        // Non-Disabled preset must keep NoReloadOnInit=0 so user's chosen preset loads automatically
+        fs::write(
+            w64.join("ReShade.ini"),
+            "[GENERAL]\r\nPresetPath=.\\DLSS5-XeFG-ReShade\\Presets\\Bright Anime.ini\r\nSkipLoadingDisabledEffects=1\r\nNoReloadOnInit=1\r\n",
+        )
+        .unwrap();
+        apply_boot_tuning(&tmp, &mut |_| {});
+        let rs2 = fs::read_to_string(w64.join("ReShade.ini")).unwrap();
+        assert!(rs2.contains("NoReloadOnInit=0"));
+        assert!(rs2.contains("SkipLoadingDisabledEffects=1"));
+
+        let u = fs::read_to_string(ue4ss.join("UE4SS-settings.ini")).unwrap();
+        let expected_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8)
+            .saturating_sub(2)
+            .clamp(8, 24);
+        assert!(u.contains(&format!("SigScannerNumThreads = {}", expected_threads)));
+
+        // Respect .sp-no-fastboot marker
+        fs::write(cfg.join("Engine.ini"), "[/Script/Engine.RendererSettings]\r\nr.Streamline.DLSSG.Load=1\r\n").unwrap();
+        fs::write(tmp.join(".sp-no-fastboot"), "").unwrap();
+        apply_boot_tuning(&tmp, &mut |_| {});
+        let eng2 = fs::read_to_string(cfg.join("Engine.ini")).unwrap();
+        assert!(!eng2.contains("s.AsyncLoadingThreadEnabled=1"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
