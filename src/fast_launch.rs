@@ -751,7 +751,16 @@ fn sample_region_br(x: i32, y: i32, w: i32, h: i32) -> Option<(f64, f64)> {
     }
 }
 
-fn is_title_screen_blue(hwnd: HWND) -> Option<(bool, f64, f64)> {
+fn title_matches_enter(b1: f64, r1: f64, b2: f64, r2: f64) -> bool {
+    b1 > 115.0 && (b1 - r1) > 55.0 && b2 > 95.0 && (b2 - r2) > 65.0
+}
+
+fn title_matches_stay(b1: f64, r1: f64, b2: f64, r2: f64) -> bool {
+    // Hysteresis: gold swirl animation pulses (b1-r1) down to ~45-53 while left stays deep blue (~70-116)
+    b1 > 110.0 && (b1 - r1) > 25.0 && b2 > 90.0 && (b2 - r2) > 40.0
+}
+
+fn is_title_screen_blue(hwnd: HWND, stay: bool) -> Option<(bool, f64, f64)> {
     let mut r = RECT::default();
     unsafe {
         if GetWindowRect(hwnd, &mut r).is_err() {
@@ -779,7 +788,11 @@ fn is_title_screen_blue(hwnd: HWND) -> Option<(bool, f64, f64)> {
 
     let swirl_br = b1 - r1;
     let left_br = b2 - r2;
-    let matched = b1 > 115.0 && swirl_br > 55.0 && b2 > 95.0 && left_br > 65.0;
+    let matched = if stay {
+        title_matches_stay(b1, r1, b2, r2)
+    } else {
+        title_matches_enter(b1, r1, b2, r2)
+    };
     Some((matched, swirl_br, left_br))
 }
 
@@ -1057,7 +1070,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
             if try_click_cached_start(lhwnd, &mut log) {
                 let wait_start = Instant::now();
                 let mut spawned_early = false;
-                while wait_start.elapsed() < Duration::from_millis(750) {
+                while wait_start.elapsed() < Duration::from_millis(1100) {
                     if find_pid_by_names(&["silverpalaceclient-win64-shipping.exe"]).is_some() {
                         spawned_early = true;
                         break;
@@ -1160,7 +1173,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
             log("Game exited early");
             return Ok(());
         }
-        if let Some((is_blue, swirl_br, left_br)) = is_title_screen_blue(ghwnd) {
+        if let Some((is_blue, swirl_br, left_br)) = is_title_screen_blue(ghwnd, false) {
             if is_blue {
                 blue_hits += 1;
                 if blue_hits >= 2 {
@@ -1180,19 +1193,28 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
                     let tx = rect.left + (w as f64 * 0.50) as i32;
                     let ty = rect.top + (h as f64 * 0.687) as i32;
 
-                    for click_try in 1..=14 {
+                    for click_try in 1..=16 {
+                        if click_try % 4 == 1 {
+                            bring_to_front(ghwnd);
+                        }
                         click_screen(tx, ty);
                         log(&format!(
                             "Auto-clicked CLICK TO START (attempt {}) at ({},{}) [{}x{}]",
                             click_try, tx, ty, w, h
                         ));
                         let mut left_title = false;
+                        let mut away_streak = 0u32;
                         for _ in 0..6 {
-                            thread::sleep(Duration::from_millis(40));
-                            if let Some((still_blue, _, _)) = is_title_screen_blue(ghwnd) {
+                            thread::sleep(Duration::from_millis(80));
+                            if let Some((still_blue, _, _)) = is_title_screen_blue(ghwnd, true) {
                                 if !still_blue {
-                                    left_title = true;
-                                    break;
+                                    away_streak += 1;
+                                    if away_streak >= 3 {
+                                        left_title = true;
+                                        break;
+                                    }
+                                } else {
+                                    away_streak = 0;
                                 }
                             }
                         }
@@ -1349,5 +1371,19 @@ mod tests {
         assert_eq!(args, vec!["-dx11", "-windowed", "-LOG"]);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn title_hysteresis_handles_gold_swirl_pulse() {
+        // Measured live title screen frames (blue swirl vs gold swirl pulse)
+        assert!(title_matches_enter(167.1, 75.0, 140.0, 24.1));
+        assert!(title_matches_stay(167.1, 75.0, 140.0, 24.1));
+        // Gold swirl dips (b1-r1) to 51-54; stay must remain true so FastLaunch keeps clicking
+        assert!(!title_matches_enter(165.4, 111.6, 117.7, 48.0));
+        assert!(title_matches_stay(165.4, 111.6, 117.7, 48.0));
+        assert!(title_matches_stay(159.1, 107.8, 120.3, 46.8));
+        // Loading black screen & warm 3D world must exit both enter and stay
+        assert!(!title_matches_stay(10.0, 10.0, 12.0, 12.0));
+        assert!(!title_matches_stay(120.0, 115.0, 95.0, 90.0));
     }
 }

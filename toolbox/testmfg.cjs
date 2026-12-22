@@ -43,6 +43,22 @@ for (const auChan of [
 assert(preload.includes('onOneClick:') && cjs.includes('setAsDefaultProtocolClient("silvernia")') && js.includes('window.__spOcBound'), 'One-click silvernia:// protocol handler missing');
 assert(js.includes('function ModAuroraManagerPanel(') && js.includes('function ScreenshotManagerPanel(') && js.includes('function AdvancedBootProxyPanel('), 'Missing Aurora-suite UI panels');
 assert(cjs.includes('["dwmapi.dll","xinput1_4.dll","d3d12.dll"].includes(nm)'), 'Proxy DLL switcher must protect dwmapi.dll (UE4SS), xinput1_4.dll (Viet Hoa), and d3d12.dll (ReShade)');
+assert(cjs.includes('st.size<=16777216'), '_auIdentifyProxy must scan full DLL up to 16 MB so ReShade d3d12.dll is detected');
+// Guard custom React panels against undefined JSX symbols or browser global collisions (e.g. Image vs Image$1)
+for (const panelName of ['ModAuroraManagerPanel', 'ScreenshotManagerPanel', 'AdvancedBootProxyPanel', 'ModSnapshotsPanel']) {
+  const fnIdx = js.indexOf(`function ${panelName}(`);
+  assert(fnIdx > 0, `Missing custom panel function: ${panelName}`);
+  const fnEnd = js.indexOf('\nfunction ', fnIdx + 10);
+  const chunk = js.slice(fnIdx, fnEnd > 0 ? fnEnd : fnIdx + 10000);
+  const jsxRefs = new Set();
+  for (const m of chunk.matchAll(/jsxRuntimeExports\.jsxs?\(\s*([A-Z][A-Za-z0-9_$]*)\s*,/g)) jsxRefs.add(m[1]);
+  for (const m of chunk.matchAll(/jsxRuntimeExports\.jsxs?\(\s*[^,]+\?\s*([A-Z][A-Za-z0-9_$]*)\s*:\s*([A-Z][A-Za-z0-9_$]*)/g)) { jsxRefs.add(m[1]); jsxRefs.add(m[2]); }
+  for (const sym of jsxRefs) {
+    const esc = sym.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert(new RegExp(`(?:const|let|var|function)\\s+${esc}(?![A-Za-z0-9_$])`).test(js), `Undefined JSX symbol ${sym} in ${panelName}`);
+  }
+}
+assert(js.includes('jsxRuntimeExports.jsx(Image$1, { size: 22 })'), 'ScreenshotManagerPanel must use Image$1 Lucide icon, never global window.Image');
 
 
 // Verify preload & IPC bindings + embedded Vietnamese tools/wiki

@@ -538,6 +538,11 @@ EXTRA_MAIN_PAIRS: list[tuple[str, str]] = [
     ('"The quality pack has no ReShade checksum, so it cannot be signed."', '"Gói GPU thiếu mã kiểm tra ReShade nên chưa ký được."'),
     ('"Turn off AutoReload first."', '"Hãy tắt AutoReload trước."'),
     ('"Reopen mod details."', '"Hãy mở lại chi tiết mod."'),
+    # Diagnostics English leftovers caught by agent-desktop QA
+    ('"No load record for the FPS monitor add-on"', '"Chưa có bản ghi nạp tiện ích theo dõi FPS"'),
+    ('"An older add-on, or rendering never started."', '"Tiện ích bản cũ hoặc quá trình kết xuất chưa bắt đầu."'),
+    ('"FPS monitor add-on loaded"', '"Đã nạp tiện ích theo dõi FPS"'),
+    ('"Use the game’s built-in frame generation"', '"Nên dùng tạo khung hình tích hợp sẵn trong game"'),
     ('trò chơi', 'game'),
 ]
 
@@ -600,6 +605,15 @@ def _smooth_vi_renderer(text: str) -> tuple[str, int]:
         ('_t("不使用画质插件", "No quality plugin")', '_t("不使用画质插件", "Không dùng plugin đồ họa")'),
         ('"\\n\\nRestart the toolbox as administrator now? Windows will ask for confirmation."',
          '"\\n\\nMở lại launcher với quyền Quản trị viên ngay? Windows sẽ hỏi xác nhận."'),
+        ('t2("打开", "Để bật lên")', 't2("打开", "Mở")'),
+        ('checked ? t2("开启", "Bật") : t2("关闭", "Đóng")', 'checked ? t2("开启", "Bật") : t2("关闭", "Tắt")'),
+        ('ds.nr ? t2("开启", "Bật") : t2("关闭", "Đóng")', 'ds.nr ? t2("开启", "Bật") : t2("关闭", "Tắt")'),
+        ('neuralRendering ? t2("开启", "Bật") : t2("关闭", "Đóng")', 'neuralRendering ? t2("开启", "Bật") : t2("关闭", "Tắt")'),
+        ('settings.nr ? t2("开启", "Bật") : t2("关闭", "Đóng")', 'settings.nr ? t2("开启", "Bật") : t2("关闭", "Tắt")'),
+        ('if (source === "none") return t2("关闭", "Đóng");', 'if (source === "none") return t2("关闭", "Tắt");'),
+        ('opti.multiplier + "×" : t2("关闭", "Đóng")', 'opti.multiplier + "×" : t2("关闭", "Tắt")'),
+        ('settings.fgMultiplier + "×" : t2("关闭", "Đóng")', 'settings.fgMultiplier + "×" : t2("关闭", "Tắt")'),
+        ('{ value: "off", children: t2("关闭", "Đóng") }', '{ value: "off", children: t2("关闭", "Tắt") }'),
         ('tập tin', 'tệp'),
         ('Tập tin', 'Tệp'),
         ('trò chơi', 'game'),
