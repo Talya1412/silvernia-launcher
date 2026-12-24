@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Talya1412/silvernia-launcher?label=Download&color=D8B36A&style=for-the-badge)](https://github.com/Talya1412/silvernia-launcher/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#quick-start)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20%E4%B8%AD%E6%96%87-5A4628?style=for-the-badge)](#features)
-[![License](https://img.shields.io/badge/License-MIT--NC-D8B36A?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-MIT-D8B36A?style=for-the-badge)](LICENSE)
 
 **A clean, all-in-one launcher for *Silver Palace* on Windows.**
 
@@ -62,6 +62,6 @@ All shortcuts are chosen to avoid *Silver Palace* controls (`F1`–`F6`, `Alt + 
 
 - Built on [modulus-dot/silverpalace-toolbox](https://github.com/modulus-dot/silverpalace-toolbox) and [mavismmg/MFGAdaUnlock-RenoDx](https://github.com/mavismmg/MFGAdaUnlock-RenoDx).
 - Community tools: [SilverPalaceTools](https://silverpalacetools.com/vi) and [Silver Palace Wiki VN](https://silverpalacewikivietnam.com/).
-- Licensed under **[MIT-NC](LICENSE)** (free for personal and non-commercial community use).
+- Licensed under the **[MIT License](LICENSE)**.
 
 > Unofficial community launcher for *Silver Palace*, not affiliated with the game's developers.
