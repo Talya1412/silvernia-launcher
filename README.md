@@ -71,7 +71,7 @@ Silvernia's original source code is licensed under the [Mozilla Public License 2
 
 > This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Third-party code, binaries and assets retain their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details.
+Third-party code, binaries and assets retain their own terms.
 
 The original Silvernia code in [v1.7.6.10](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.10) and [v1.7.6.11 Preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview) is also available under MPL-2.0. Both the ZIP and tar.gz source archives include the MPL-2.0 license. For older versions, see the license at the corresponding Git tag.
 
