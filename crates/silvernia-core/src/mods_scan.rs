@@ -1,0 +1,710 @@
+use crate::readers::Ctx;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+pub struct ModItem {
+    pub name: String,
+    pub folder: String,
+    pub stem: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+    pub added_at: u64,
+    pub updated_at: u64,
+    pub dir: PathBuf,
+}
+
+fn ts_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn created_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.created())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_else(|| ts_ms(path))
+}
+
+
+
+pub fn library_dir(ctx: &Ctx) -> Option<PathBuf> {
+    let game = ctx.game.as_ref()?;
+    let root = &game.root;
+    let parent = root.parent()?;
+    let name = root.file_name()?.to_string_lossy();
+    Some(parent.join(format!("{}.ToolboxMods", name)))
+}
+
+pub fn aurora_mods_dir(ctx: &Ctx) -> Option<PathBuf> {
+    let game = ctx.game.as_ref()?;
+    Some(game.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods"))
+}
+
+
+fn game_resolved(ctx: &Ctx) -> Option<String> {
+    let g = ctx.game.as_ref()?;
+    Some(g.root.to_string_lossy().replace('/', "\\"))
+}
+
+fn modpaths_dir(ctx: &Ctx) -> PathBuf {
+    ctx.user_data.join("silver-mod-paths")
+}
+
+fn de_hash(text: &str) -> String {
+    crate::status::sha256_bytes(text.as_bytes())
+}
+
+fn mp_file(ctx: &Ctx) -> Option<PathBuf> {
+    let game = game_resolved(ctx)?;
+    Some(modpaths_dir(ctx).join(format!("{}.json", de_hash(&game.to_lowercase()))))
+}
+
+pub fn current_library(ctx: &Ctx) -> Option<PathBuf> {
+    let default = library_dir(ctx)?;
+    let f = mp_file(ctx)?;
+    match std::fs::read_to_string(&f) {
+        Ok(s) => {
+            let p = PathBuf::from(s.trim());
+            if !p.is_absolute() {
+                return Some(default);
+            }
+            let gamestr = game_resolved(ctx).unwrap_or_default().to_lowercase();
+            let ps = p.to_string_lossy().replace('/', "\\").to_lowercase();
+            let nested = |a: &str, b: &str| -> bool {
+                if a.is_empty() || b.is_empty() {
+                    return false;
+                }
+                if a == b {
+                    return true;
+                }
+                b.starts_with(&format!("{}\\", a)) || a.starts_with(&format!("{}\\", b))
+            };
+            if nested(&gamestr, &ps) {
+                return Some(default);
+            }
+            Some(p)
+        }
+        Err(_) => Some(default),
+    }
+}
+
+pub fn auto_reload_enabled(ctx: &Ctx) -> bool {
+    let Some(f) = mp_file(ctx) else { return true };
+    let path = PathBuf::from(format!("{}.auto-reload", f.to_string_lossy()));
+    match std::fs::read_to_string(&path) {
+        Ok(s) => s.trim() == "true",
+        Err(_) => true,
+    }
+}
+
+fn saved_live_keys(ctx: &Ctx) -> Option<Value> {
+    let f = mp_file(ctx)?;
+    let path = PathBuf::from(format!("{}.live-keys", f.to_string_lossy()));
+    let v = crate::readers::read_json_file(&path)?;
+    let toggle = v.get("toggle").and_then(|x| x.as_str())?;
+    let reload = v.get("reload").and_then(|x| x.as_str())?;
+    if toggle == reload {
+        return None;
+    }
+    Some(json!({"toggle": toggle, "reload": reload}))
+}
+
+fn js_key(name: &str, stem: &str) -> String {
+    let json_str = serde_json::to_string(&json!([name, stem])).unwrap_or_default();
+    de_hash(&json_str.to_lowercase())
+}
+
+fn order_map(ctx: &Ctx, lib: &Path) -> std::collections::HashMap<String, (u64, u64)> {
+    let mut out = std::collections::HashMap::new();
+    let Some(game) = game_resolved(ctx) else { return out };
+    let libstr = lib.to_string_lossy().replace('/', "\\");
+    let json_str = serde_json::to_string(&json!([game, libstr])).unwrap_or_default();
+    let f = modpaths_dir(ctx).join(format!("{}.order", de_hash(&json_str.to_lowercase())));
+    if let Some(v) = crate::readers::read_json_file(&f) {
+        if let Some(obj) = v.as_object() {
+            for (k, val) in obj {
+                let added = val.get("addedAt").and_then(|x| x.as_u64()).unwrap_or(0);
+                let updated = val.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0);
+                if added > 0 && updated >= added {
+                    out.insert(k.clone(), (added, updated));
+                }
+            }
+        }
+    }
+    out
+}
+
+const PAK_EXTS: [&str; 3] = ["pak", "ucas", "utoc"];
+
+pub fn pak_set_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if let Ok(m) = std::fs::symlink_metadata(&p) {
+                if m.file_type().is_symlink() || !m.is_file() {
+                    continue;
+                }
+                let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if PAK_EXTS.contains(&ext.as_str()) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn vi_valid(files: &[PathBuf]) -> bool {
+    if files.is_empty() || files.len() > 3 {
+        return false;
+    }
+    let exts: std::collections::HashSet<String> = files.iter().map(|p| p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()).collect();
+    if exts.len() != files.len() || !exts.contains("pak") {
+        return false;
+    }
+    let stems: std::collections::HashSet<String> = files
+        .iter()
+        .map(|p| {
+            let parent = p.parent().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            format!("{}/{}", parent, p.file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default())
+        })
+        .collect();
+    stems.len() == 1
+}
+
+pub fn is_real_dir(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => m.is_dir() && !m.file_type().is_symlink(),
+        Err(_) => false,
+    }
+}
+
+pub fn valid_folder_name(t: &str) -> bool {
+    if t.is_empty() {
+        return true;
+    }
+    if t.len() > 80 {
+        return false;
+    }
+    if t.starts_with('.') || t.ends_with('.') || t.ends_with(' ') {
+        return false;
+    }
+    !t.chars().any(|c| "\\/:*?\"<>|".contains(c))
+}
+
+pub fn walk_library(lib: &Path) -> Vec<(String, String, Vec<PathBuf>)> {
+    let mut out = vec![];
+    let entries: Vec<PathBuf> = match std::fs::read_dir(lib) {
+        Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| is_real_dir(p)).collect(),
+        Err(_) => return out,
+    };
+    for dir in entries {
+        let name = dir.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        let files = pak_set_files(&dir);
+        if vi_valid(&files) {
+            out.push((String::new(), name, files));
+        } else if files.is_empty() {
+            if let Ok(rd2) = std::fs::read_dir(&dir) {
+                for e2 in rd2.flatten() {
+                    let sub = e2.path();
+                    if !is_real_dir(&sub) {
+                        continue;
+                    }
+                    let subname = sub.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                    if subname.starts_with('.') {
+                        continue;
+                    }
+                    let subfiles = pak_set_files(&sub);
+                    if vi_valid(&subfiles) {
+                        out.push((name.clone(), subname, subfiles));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn deployed_dir(ctx: &Ctx) -> Option<PathBuf> {
+    let game = ctx.game.as_ref()?;
+    let paks = game.root.join("SilverPalace").join("Content").join("Paks");
+    let aurora = paks.join("AuroraMods");
+    if aurora.exists() {
+        Some(aurora)
+    } else {
+        Some(paks.join("SilverPalaceMods"))
+    }
+}
+
+fn deployed_valid(deployed: &Path, folder: &str, name: &str) -> bool {
+    let target = if folder.is_empty() { deployed.join(name) } else { deployed.join(folder).join(name) };
+    is_real_dir(&target) && vi_valid(&pak_set_files(&target))
+}
+
+pub fn scan_library(ctx: &Ctx) -> Vec<ModItem> {
+    let mut items = vec![];
+    let Some(lib) = current_library(ctx) else { return items };
+    let order = order_map(ctx, &lib);
+    let deployed = deployed_dir(ctx);
+    for (folder, name, files) in walk_library(&lib) {
+        let stem = files[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let enabled = deployed.as_ref().map(|d| deployed_valid(d, &folder, &name)).unwrap_or(false);
+        let dir = if folder.is_empty() { lib.join(&name) } else { lib.join(&folder).join(&name) };
+        let birth = created_ms(&dir);
+        let key = js_key(&name, &stem);
+        let (added, updated) = order.get(&key).copied().unwrap_or((birth, birth));
+        let size: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len())).sum();
+        items.push(ModItem {
+            name,
+            folder,
+            stem,
+            enabled,
+            size_bytes: size,
+            added_at: added,
+            updated_at: updated,
+            dir,
+        });
+    }
+
+    items
+}
+
+pub fn scan_unmanaged(ctx: &Ctx, items: &[ModItem]) -> Vec<Value> {
+    let mut out = vec![];
+    let Some(deployed) = deployed_dir(ctx) else { return out };
+    let Some(lib) = current_library(ctx) else { return out };
+    if !is_real_dir(&deployed) {
+        return out;
+    }
+    for (folder, name, files) in walk_library(&deployed) {
+        let dup = items.iter().any(|m| m.name.eq_ignore_ascii_case(&name) && m.folder.eq_ignore_ascii_case(&folder));
+        if dup {
+            continue;
+        }
+        let dir = if folder.is_empty() { deployed.join(&name) } else { deployed.join(&folder).join(&name) };
+        let total_entries = std::fs::read_dir(&dir).map(|rd| rd.count()).unwrap_or(0);
+        let lib_target = if folder.is_empty() { lib.join(&name) } else { lib.join(&folder).join(&name) };
+        let name_clash = items.iter().any(|m| m.name.eq_ignore_ascii_case(&name));
+        let recoverable = valid_folder_name(&folder) && !name_clash && !lib_target.exists() && total_entries == files.len();
+        let stem = files[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        out.push(json!({"folder": folder, "name": name, "stem": stem, "recoverable": recoverable}));
+    }
+    out
+}
+
+pub fn mods_action_list(ctx: &Ctx) -> Value {
+    let items = scan_library(ctx);
+    let lib = current_library(ctx).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let installed = ctx.bin_dir().map(|b| crate::deploy::hot_issues(&b).is_empty() && (b.join("Everlight").exists() || b.join("ModLoader").exists())).unwrap_or(false);
+    let list: Vec<Value> = items
+        .iter()
+        .map(|it| {
+            json!({
+                "name": it.name,
+                "enabled": it.enabled,
+                "stem": it.stem,
+                "folder": it.folder,
+                "addedAt": it.added_at,
+                "updatedAt": it.updated_at,
+                "sizeBytes": it.size_bytes,
+            })
+        })
+        .collect();
+    let unmanaged = scan_unmanaged(ctx, &items);
+    let live_keys_saved = saved_live_keys(ctx);
+    let mut out = json!({"library": lib, "installed": installed, "items": list});
+    out["liveKeys"] = live_keys_saved.unwrap_or_else(|| json!({"toggle": "F12", "reload": "F10"}));
+    if !unmanaged.is_empty() {
+        out["unmanaged"] = json!(unmanaged);
+    }
+    out["autoReloadEnabled"] = json!(auto_reload_enabled(ctx));
+    if let Some(aurora) = ctx.game.as_ref().map(|g| g.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods")) {
+        if std::fs::symlink_metadata(&aurora).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            out["auroraLinked"] = json!(true);
+        }
+    }
+    if let Some(res) = crate::status::resources_dir() {
+        if ["HotReload", "hot-reload"].iter().any(|d| res.join("silver").join(d).is_dir() || res.join(d).is_dir()) {
+            out["bundledHotReload"] = json!(true);
+        }
+    }
+    if let Some(bin) = ctx.bin_dir() {
+        let everlight = bin.join("Everlight").exists() || bin.join("ModLoader").exists();
+        if everlight {
+            let issues = crate::deploy::hot_issues(&bin);
+            let ready = installed && issues.is_empty();
+            let mut hr = json!({"ready": ready});
+            let g = crate::deploy::gg(&bin, 0);
+            if let Some(gv) = &g {
+                if let Some(sc) = gv.get("shortcut") {
+                    if !sc.is_null() {
+                        hr["shortcut"] = sc.clone();
+                    }
+                }
+            }
+            out["hotReload"] = hr;
+            if let Some(st) = crate::deploy::ai_status(&bin) {
+                out["liveSync"] = json!(st);
+                if st == "enabled" {
+                    if let Ok(keys) = crate::deploy::ta_keys(&bin) {
+                        out["liveKeys"] = keys;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn mod_meta_get(ctx: &Ctx) -> Value {
+    let items = scan_library(ctx);
+    let user_meta = crate::readers::read_json_file(&ctx.user_data.join("silver-mod-meta.json")).unwrap_or_else(|| json!({}));
+    let queue = crate::readers::read_json_file(&ctx.user_data.join("silver-mod-queue.json")).filter(|v| v.is_array()).unwrap_or_else(|| json!([]));
+    let qnames: std::collections::HashSet<String> = queue.as_array().map(|a| a.iter().filter_map(|x| x.get("modName").and_then(|m| m.as_str()).map(|m| m.to_lowercase())).collect()).unwrap_or_default();
+    let mut manifests = serde_json::Map::new();
+    let mut out_items = vec![];
+    for it in &items {
+        let mod_json = crate::readers::read_json_file(&it.dir.join("mod.json"));
+        let key = it.name.to_lowercase();
+        let queued = qnames.contains(&key);
+        let mut requires_restart = queued;
+        if let Some(mj) = &mod_json {
+            manifests.insert(key.clone(), mj.clone());
+            requires_restart = requires_restart || mj.get("requiresRestart").and_then(|v| v.as_bool()).unwrap_or(false);
+        }
+        out_items.push(json!({
+            "name": it.name,
+            "folder": it.folder,
+            "stem": it.stem,
+            "enabled": it.enabled,
+            "group": "",
+            "requiresRestart": requires_restart,
+            "queued": queued,
+        }));
+    }
+    let running = crate::game::game_running();
+    json!({"ok": true, "userMeta": user_meta, "manifests": manifests, "items": out_items, "running": running})
+}
+
+fn ws_parse_prio(stem: &str) -> i64 {
+    let re = regex::Regex::new(r"_(\d+)_P$").unwrap();
+    re.captures(stem)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn asset_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, String>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, String>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn scan_mod_assets(dir: &Path) -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap;
+    let mut out = HashMap::new();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+    let mut names: Vec<String> = rd.flatten().filter_map(|e| e.file_name().to_str().map(|s| s.to_string())).collect();
+    names.retain(|n| {
+        let low = n.to_lowercase();
+        low.ends_with(".utoc") || low.ends_with(".pak")
+    });
+    let utoc = names.iter().find(|n| n.to_lowercase().ends_with(".utoc"));
+    let pak = names.iter().find(|n| n.to_lowercase().ends_with(".pak"));
+    let target = utoc.or(pak).cloned();
+    let Some(target) = target else { return out };
+    let fp = dir.join(&target);
+    let meta = match std::fs::metadata(&fp) {
+        Ok(m) if m.is_file() => m,
+        _ => return out,
+    };
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let ck = format!("{}|{}|{}", fp.to_string_lossy(), meta.len(), mtime);
+    if let Some(hit) = asset_cache().lock().unwrap().get(&ck) {
+        return hit.clone();
+    }
+    let is_utoc = target.to_lowercase().ends_with(".utoc");
+    let buf: Vec<u8> = if !is_utoc && meta.len() > 524288 {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut v = vec![0u8; 524288];
+        match std::fs::File::open(&fp) {
+            Ok(mut f) => {
+                if f.seek(SeekFrom::End(-524288)).is_err() || f.read_exact(&mut v).is_err() {
+                    return out;
+                }
+                v
+            }
+            Err(_) => return out,
+        }
+    } else {
+        match std::fs::read(&fp) {
+            Ok(b) => b,
+            Err(_) => return out,
+        }
+    };
+    let re = regex::bytes::Regex::new(r"(?i)([A-Za-z0-9_][A-Za-z0-9_.\-]{2,110}\.(?:uasset|umap|lua))\b").unwrap();
+    for cap in re.captures_iter(&buf) {
+        if let Some(m) = cap.get(1) {
+            let raw = String::from_utf8_lossy(m.as_bytes()).to_string();
+            let low = raw.to_lowercase();
+            if low == "modactor.uasset" || low == "assetregistry.uasset" {
+                continue;
+            }
+            out.entry(low).or_insert(raw);
+        }
+    }
+    {
+        let mut cache = asset_cache().lock().unwrap();
+        if cache.len() > 400 {
+            cache.clear();
+        }
+        cache.insert(ck, out.clone());
+    }
+    out
+}
+
+fn ws_asset_rank(nm: &str) -> u8 {
+    let low = nm.to_lowercase();
+    if low.starts_with("sk_") {
+        0
+    } else if low.starts_with("bp_") || low.starts_with("mm_") || low.starts_with("wbp_") {
+        1
+    } else if low.ends_with(".lua") {
+        2
+    } else if low.starts_with("t_") {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn compute_conflicts(items: &[&ModItem]) -> Value {
+    use std::collections::HashMap;
+    let t0 = std::time::Instant::now();
+    let enabled: Vec<&&ModItem> = items.iter().filter(|x| x.enabled).collect();
+    let scanned: Vec<(&ModItem, i64, std::collections::HashMap<String, String>)> = enabled
+        .iter()
+        .map(|it| (**it, ws_parse_prio(&it.stem), scan_mod_assets(&it.dir)))
+        .collect();
+    let n = scanned.len();
+    let mut par: Vec<usize> = (0..n).collect();
+    fn fnd(par: &mut [usize], mut x: usize) -> usize {
+        while par[x] != x {
+            par[x] = par[par[x]];
+            x = par[x];
+        }
+        x
+    }
+    let mut edge_shared: Vec<(usize, usize, Vec<String>)> = vec![];
+    for i in 0..n {
+        if scanned[i].2.is_empty() {
+            continue;
+        }
+        for j in (i + 1)..n {
+            if scanned[j].2.is_empty() {
+                continue;
+            }
+            let (small, big) = if scanned[i].2.len() <= scanned[j].2.len() {
+                (&scanned[i].2, &scanned[j].2)
+            } else {
+                (&scanned[j].2, &scanned[i].2)
+            };
+            let mut shared: Vec<String> = vec![];
+            for (low, raw) in small.iter() {
+                if big.contains_key(low) {
+                    shared.push(raw.clone());
+                }
+            }
+            if !shared.is_empty() {
+                let ra = fnd(&mut par, i);
+                let rb = fnd(&mut par, j);
+                if ra != rb {
+                    par[ra] = rb;
+                }
+                edge_shared.push((i, j, shared));
+            }
+        }
+    }
+    let mut cluster_order: Vec<usize> = vec![];
+    let mut clusters: HashMap<usize, (std::collections::BTreeSet<usize>, HashMap<String, String>)> = HashMap::new();
+    for (i, j, shared) in edge_shared.iter() {
+        let rt = fnd(&mut par, *i);
+        if !clusters.contains_key(&rt) {
+            cluster_order.push(rt);
+        }
+        let cl = clusters.entry(rt).or_default();
+        cl.0.insert(*i);
+        cl.0.insert(*j);
+        for raw in shared {
+            cl.1.entry(raw.to_lowercase()).or_insert_with(|| raw.clone());
+        }
+    }
+    let mut groups: Vec<(String, Value)> = vec![];
+    for rt in cluster_order.iter() {
+        let (idx_set, assets) = clusters.remove(rt).unwrap();
+        let mut mods: Vec<&usize> = idx_set.iter().collect();
+        mods.sort_by(|a, b| {
+            let pa = scanned[**a].1;
+            let pb = scanned[**b].1;
+            pb.cmp(&pa).then_with(|| scanned[**a].0.name.cmp(&scanned[**b].0.name))
+        });
+        let mods_json: Vec<Value> = mods
+            .iter()
+            .map(|idx| {
+                let (it, prio, _) = &scanned[**idx];
+                json!({"name": it.name, "folder": it.folder, "stem": it.stem, "priority": prio})
+            })
+            .collect();
+        let mut shared_assets: Vec<&String> = assets.values().collect();
+        shared_assets.sort_by(|a, b| ws_asset_rank(a).cmp(&ws_asset_rank(b)).then_with(|| a.cmp(b)));
+        let mut names: Vec<&str> = mods_json.iter().map(|m| m["name"].as_str().unwrap_or("")).collect();
+        names.sort();
+        let id = names.join("|");
+        let g = json!({"id": id, "mods": mods_json, "sharedAssets": shared_assets});
+        groups.push((id.clone(), g));
+    }
+    let groups_json: Vec<Value> = groups.into_iter().map(|(_, g)| g).collect();
+    json!({"groups": groups_json, "scannedCount": n, "elapsedMs": t0.elapsed().as_millis() as u64})
+}
+
+pub fn mod_conflicts(ctx: &Ctx) -> Value {
+    let items = scan_library(ctx);
+    let refs: Vec<&ModItem> = items.iter().collect();
+    compute_conflicts(&refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sp-conflict-test-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_utoc(dir: &Path, stem: &str, assets: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut f = std::fs::File::create(dir.join(format!("{}.utoc", stem))).unwrap();
+        f.write_all(b"\x00\x01fake-utoc-header\x00").unwrap();
+        for a in assets {
+            f.write_all(a.as_bytes()).unwrap();
+            f.write_all(b"\x00\x00").unwrap();
+        }
+        std::fs::File::create(dir.join(format!("{}.pak", stem))).unwrap().write_all(b"pak").unwrap();
+    }
+
+    fn item(lib: &Path, name: &str, stem: &str, enabled: bool) -> ModItem {
+        ModItem {
+            name: name.into(),
+            folder: String::new(),
+            stem: stem.into(),
+            enabled,
+            size_bytes: 0,
+            added_at: 0,
+            updated_at: 0,
+            dir: lib.join(name),
+        }
+    }
+
+    #[test]
+    fn conflict_overlap_detected_with_priority_winner() {
+        let lib = tmpdir("overlap");
+        write_utoc(&lib.join("ModA"), "ModA_10_P", &["SK_Hero_Costume.uasset", "T_Shared.uasset"]);
+        write_utoc(&lib.join("ModB"), "ModB_20_P", &["sk_hero_costume.uasset", "T_Other.uasset"]);
+        let a = item(&lib, "ModA", "ModA_10_P", true);
+        let b = item(&lib, "ModB", "ModB_20_P", true);
+        let refs: Vec<&ModItem> = vec![&a, &b];
+        let out = compute_conflicts(&refs);
+        let groups = out["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "expected one conflict group: {}", out);
+        let g = &groups[0];
+        let mods = g["mods"].as_array().unwrap();
+        assert_eq!(mods.len(), 2);
+        assert_eq!(mods[0]["name"], "ModB", "higher priority (20_P) first");
+        assert_eq!(mods[0]["priority"], 20);
+        let shared: Vec<&str> = g["sharedAssets"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert!(shared.iter().any(|s| s.to_lowercase() == "sk_hero_costume.uasset"), "shared asset listed: {:?}", shared);
+        assert_eq!(out["scannedCount"], 2);
+    }
+
+    #[test]
+    fn conflict_no_overlap_empty_groups() {
+        let lib = tmpdir("nooverlap");
+        write_utoc(&lib.join("ModA"), "ModA", &["SK_A.uasset"]);
+        write_utoc(&lib.join("ModB"), "ModB", &["SK_B.uasset"]);
+        let a = item(&lib, "ModA", "ModA", true);
+        let b = item(&lib, "ModB", "ModB", true);
+        let refs: Vec<&ModItem> = vec![&a, &b];
+        let out = compute_conflicts(&refs);
+        assert_eq!(out["groups"].as_array().unwrap().len(), 0);
+        assert_eq!(out["scannedCount"], 2);
+    }
+
+    #[test]
+    fn conflict_unreadable_files_no_crash_no_group() {
+        let lib = tmpdir("unreadable");
+        std::fs::create_dir_all(lib.join("ModA")).unwrap();
+        std::fs::create_dir_all(lib.join("ModB")).unwrap();
+        let a = item(&lib, "ModA", "ModA", true);
+        let b = item(&lib, "ModB", "ModB", true);
+        let refs: Vec<&ModItem> = vec![&a, &b];
+        let out = compute_conflicts(&refs);
+        assert_eq!(out["groups"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn conflict_disabled_mods_not_scanned() {
+        let lib = tmpdir("disabled");
+        write_utoc(&lib.join("ModA"), "ModA", &["SK_Same.uasset"]);
+        write_utoc(&lib.join("ModB"), "ModB", &["sk_same.uasset"]);
+        let a = item(&lib, "ModA", "ModA", true);
+        let b = item(&lib, "ModB", "ModB", false);
+        let refs: Vec<&ModItem> = vec![&a, &b];
+        let out = compute_conflicts(&refs);
+        assert_eq!(out["scannedCount"], 1);
+        assert_eq!(out["groups"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn conflict_transitive_cluster() {
+        let lib = tmpdir("transitive");
+        write_utoc(&lib.join("ModA"), "ModA", &["SK_AB.uasset"]);
+        write_utoc(&lib.join("ModB"), "ModB", &["sk_ab.uasset", "SK_BC.uasset"]);
+        write_utoc(&lib.join("ModC"), "ModC", &["sk_bc.uasset"]);
+        let a = item(&lib, "ModA", "ModA", true);
+        let b = item(&lib, "ModB", "ModB", true);
+        let c = item(&lib, "ModC", "ModC", true);
+        let refs: Vec<&ModItem> = vec![&a, &b, &c];
+        let out = compute_conflicts(&refs);
+        let groups = out["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1, "A-B-C transitive cluster merges into one group: {}", out);
+        assert_eq!(groups[0]["mods"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn noise_assets_excluded() {
+        let lib = tmpdir("noise");
+        write_utoc(&lib.join("ModA"), "ModA", &["ModActor.uasset", "AssetRegistry.uasset"]);
+        write_utoc(&lib.join("ModB"), "ModB", &["modactor.uasset", "assetregistry.umap"]);
+        let a = item(&lib, "ModA", "ModA", true);
+        let b = item(&lib, "ModB", "ModB", true);
+        let refs: Vec<&ModItem> = vec![&a, &b];
+        let out = compute_conflicts(&refs);
+        assert_eq!(out["groups"].as_array().unwrap().len(), 0, "modactor/assetregistry must not conflict");
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "silvernia-core"
+version = "0.1.0"
+edition = "2021"
+description = "Silvernia core library: game detection, status, config, workshop, diagnostics, mods engine"
+
+[dependencies]
+serde_json = "1"
+regex = "1"
+ureq = { version = "3", features = ["json"] }
+ed25519-dalek = { version = "2", features = ["pkcs8"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sevenz-rust = "0.6"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+unicode-normalization = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_UI_Shell", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Time"] }

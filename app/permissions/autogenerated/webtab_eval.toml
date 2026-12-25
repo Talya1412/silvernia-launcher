@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webtab-eval"
+description = "Enables the webtab_eval command without any pre-configured scope."
+commands.allow = ["webtab_eval"]
+
+[[permission]]
+identifier = "deny-webtab-eval"
+description = "Denies the webtab_eval command without any pre-configured scope."
+commands.deny = ["webtab_eval"]

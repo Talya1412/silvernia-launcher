@@ -1,0 +1,210 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use tauri::{Emitter, Listener, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewUrl};
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+
+pub struct WebTabEntry {
+    pub wv: tauri::Webview,
+    pub history: Vec<String>,
+    pub hindex: usize,
+}
+
+pub struct WebTabs(pub Mutex<HashMap<String, WebTabEntry>>);
+
+fn emit(app: &tauri::AppHandle, id: &str, kind: &str, url: &str) {
+    let _ = app.emit("webtab-event", serde_json::json!({"id": id, "kind": kind, "url": url}));
+}
+
+pub fn host_allowed(url_str: &str) -> bool {
+    let parsed = match url::Url::parse(url_str) {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let h = parsed.host_str().unwrap_or("").to_lowercase();
+    h == "silverpalacetools.com"
+        || h.ends_with(".silverpalacetools.com")
+        || h == "silverpalacewikivietnam.com"
+        || h.ends_with(".silverpalacewikivietnam.com")
+}
+
+pub fn host_oauth(url_str: &str) -> bool {
+    let parsed = match url::Url::parse(url_str) {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let h = parsed.host_str().unwrap_or("").to_lowercase();
+    for domain in ["accounts.google.com", "discord.com", "discordapp.com", "github.com", "facebook.com"] {
+        if h == domain || h.ends_with(&format!(".{}", domain)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn open_in_browser(url: &str) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        let _ = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+    }
+}
+
+fn data_dir() -> std::path::PathBuf {
+    crate::ipc::user_data_dir().join("webview2").join("webtabs")
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
+    let state = app.state::<WebTabs>();
+    if state.0.lock().unwrap().contains_key(&id) {
+        webtab_bounds(app.clone(), id, x, y, w, h, visible).await?;
+        return Ok(());
+    }
+    if !host_allowed(&url) {
+        return Err("blocked host".into());
+    }
+    let win = app.get_window("main").ok_or("no main window")?;
+    let parsed = url.parse::<url::Url>().map_err(|e| e.to_string())?;
+    let idc = id.clone();
+    let idc2 = id.clone();
+    let appc = app.clone();
+    let appc2 = app.clone();
+    let appc3 = app.clone();
+    let idc3 = id.clone();
+    let initial_url = url.clone();
+    let builder = WebviewBuilder::new(id.clone(), WebviewUrl::External(parsed))
+        .data_directory(data_dir())
+        .on_navigation(move |u| {
+            if host_allowed(u.as_str()) {
+                emit(&appc, &idc, "nav", u.as_str());
+                if let Some(state) = appc.try_state::<WebTabs>() {
+                    if let Some(entry) = state.0.lock().unwrap().get_mut(&idc) {
+                        let cur = u.as_str().to_string();
+                        entry.history.truncate(entry.hindex + 1);
+                        entry.history.push(cur);
+                        entry.hindex = entry.history.len() - 1;
+                    }
+                }
+                true
+            } else {
+                if u.scheme() == "https" || u.scheme() == "http" {
+                    open_in_browser(u.as_str());
+                }
+                false
+            }
+        })
+        .on_page_load(move |_wv, payload| {
+            match payload.event() {
+                tauri::webview::PageLoadEvent::Started => emit(&appc2, &idc2, "start", payload.url().as_str()),
+                tauri::webview::PageLoadEvent::Finished => {
+                    emit(&appc2, &idc2, "stop", payload.url().as_str());
+                    emit(&appc2, &idc2, "nav", payload.url().as_str());
+                }
+            }
+        })
+        .on_new_window(move |u, _features| {
+            if host_allowed(u.as_str()) {
+                if let Some(state) = appc3.try_state::<WebTabs>() {
+                    let guard = state.0.lock().unwrap();
+                    if let Some(entry) = guard.get(&idc3) {
+                        let _ = entry.wv.navigate(u.clone());
+                    }
+                }
+                NewWindowResponse::Deny
+            } else if host_oauth(u.as_str()) {
+                NewWindowResponse::Allow
+            } else {
+                if u.scheme() == "https" || u.scheme() == "http" {
+                    open_in_browser(u.as_str());
+                }
+                NewWindowResponse::Deny
+            }
+        });
+    let size = if visible { Size::Logical(LogicalSize::new(w.max(1.0), h.max(1.0))) } else { Size::Logical(LogicalSize::new(1.0, 1.0)) };
+    let wv = win.add_child(builder, Position::Logical(LogicalPosition::new(x, y)), size).map_err(|e| e.to_string())?;
+    state.0.lock().unwrap().insert(id, WebTabEntry { wv, history: vec![initial_url], hindex: 0 });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn webtab_bounds(app: tauri::AppHandle, id: String, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
+    let state = app.state::<WebTabs>();
+    let map = state.0.lock().unwrap();
+    let entry = match map.get(&id) { Some(v) => v, None => return Ok(()) };
+    let _ = entry.wv.set_position(Position::Logical(LogicalPosition::new(x, y)));
+    let (w, h) = if visible && w > 2.0 && h > 2.0 { (w, h) } else { (1.0, 1.0) };
+    let _ = entry.wv.set_size(Size::Logical(LogicalSize::new(w, h)));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn webtab_navigate(app: tauri::AppHandle, id: String, url: String) -> Result<(), String> {
+    if !host_allowed(&url) {
+        return Err("blocked host".into());
+    }
+    let state = app.state::<WebTabs>();
+    let map = state.0.lock().unwrap();
+    let entry = match map.get(&id) { Some(v) => v, None => return Ok(()) };
+    let parsed = url.parse::<url::Url>().map_err(|e| e.to_string())?;
+    entry.wv.navigate(parsed).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn webtab_go(app: tauri::AppHandle, id: String, action: String) -> Result<(), String> {
+    let state = app.state::<WebTabs>();
+    let map = state.0.lock().unwrap();
+    let entry = match map.get(&id) { Some(v) => v, None => return Ok(()) };
+    let js = match action.as_str() {
+        "back" => "history.back()",
+        "forward" => "history.forward()",
+        "reload" => "location.reload()",
+        "stop" => "window.stop()",
+        _ => return Err("bad action".into()),
+    };
+    entry.wv.eval(js).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn webtab_can_go_back(app: tauri::AppHandle, id: String) -> Result<bool, String> {
+    let state = app.state::<WebTabs>();
+    let map = state.0.lock().unwrap();
+    Ok(map.get(&id).map(|e| e.hindex > 0).unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn webtab_eval(app: tauri::AppHandle, id: String, script: String) -> Result<(), String> {
+    let state = app.state::<WebTabs>();
+    let map = state.0.lock().unwrap();
+    let entry = match map.get(&id) { Some(v) => v, None => return Err("no such webtab".into()) };
+    entry.wv.eval(script).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn webtab_destroy(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<WebTabs>();
+    if let Some(entry) = state.0.lock().unwrap().remove(&id) {
+        let _ = entry.wv.close();
+    }
+    Ok(())
+}
+
+pub fn setup_close_cleanup(app: &tauri::App) {
+    let handle = app.handle().clone();
+    app.listen_any("tauri://close-requested", move |_e| {
+        if let Some(state) = handle.try_state::<WebTabs>() {
+            let ids: Vec<String> = state.0.lock().unwrap().keys().cloned().collect();
+            for id in ids {
+                if let Some(entry) = state.0.lock().unwrap().remove(&id) {
+                    let _ = entry.wv.close();
+                }
+            }
+        }
+    });
+}

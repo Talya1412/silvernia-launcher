@@ -24,3 +24,9 @@ __pycache__/
 node_modules/
 .DS_Store
 Thumbs.db
+app/ui/
+tools/contract/cmp.out
+tools/contract/cmp.err
+app/gen/
+tools/contract/cmp.*
+tools/contract/golden/

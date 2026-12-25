@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webtab-go"
+description = "Enables the webtab_go command without any pre-configured scope."
+commands.allow = ["webtab_go"]
+
+[[permission]]
+identifier = "deny-webtab-go"
+description = "Denies the webtab_go command without any pre-configured scope."
+commands.deny = ["webtab_go"]

@@ -1,0 +1,703 @@
+// Journaled filesystem transaction primitive. Every mutation in the mod engine
+// goes through run_tx. The journal records, per operation, the exact paths and
+// the pre-state of every touched file (absent | sha256 | dir), so recovery can
+// roll back idempotently by inspecting actual on-disk state rather than assumptions.
+use super::{Clock, GameRunning, ModsError, ModsResult};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+pub trait TrashBin {
+    fn trash(&self, path: &Path) -> ModsResult<()>;
+}
+
+pub struct RealTrashBin;
+
+impl TrashBin for RealTrashBin {
+    fn trash(&self, path: &Path) -> ModsResult<()> {
+        trash_bin_move(path)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn trash_bin_move(path: &Path) -> ModsResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{FALSE, HWND};
+    use windows::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    const FO_DELETE_VAL: u32 = 0x3;
+    const FOF_ALLOWUNDO_VAL: u16 = 0x40;
+    const FOF_NOCONFIRMATION_VAL: u16 = 0x10;
+    const FOF_SILENT_VAL: u16 = 0x4;
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.hwnd = HWND(std::ptr::null_mut());
+    op.wFunc = FO_DELETE_VAL;
+    op.pFrom = windows::core::PCWSTR(wide.as_ptr());
+    op.fFlags = FOF_ALLOWUNDO_VAL | FOF_NOCONFIRMATION_VAL | FOF_SILENT_VAL;
+    let _ = FALSE;
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        return Err(ModsError::Io(format!("recycle bin failed ({}): {}", rc, path.display())));
+    }
+    if op.fAnyOperationsAborted.as_bool() {
+        return Err(ModsError::Io(format!("recycle bin aborted: {}", path.display())));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trash_bin_move(path: &Path) -> ModsResult<()> {
+    let trash = std::env::temp_dir().join("sln-trash");
+    std::fs::create_dir_all(&trash)?;
+    let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut target = trash.join(&name);
+    let mut i = 0;
+    while target.exists() {
+        i += 1;
+        target = trash.join(format!("{}-{}", i, name.to_string_lossy()));
+    }
+    std::fs::rename(path, &target)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub enum FsOp {
+    Move { from: PathBuf, to: PathBuf },
+    CopyVerified { from: PathBuf, to: PathBuf, sha256: String },
+    Trash { path: PathBuf },
+    MkDir { path: PathBuf },
+    WriteFile { path: PathBuf, data: Vec<u8> },
+    RemoveFile { path: PathBuf },
+}
+
+impl FsOp {
+    pub fn describe(&self) -> Value {
+        match self {
+            FsOp::Move { from, to } => json!({"op": "move", "from": from.to_string_lossy(), "to": to.to_string_lossy()}),
+            FsOp::CopyVerified { from, to, sha256 } => json!({"op": "copy-verified", "from": from.to_string_lossy(), "to": to.to_string_lossy(), "sha256": sha256}),
+            FsOp::Trash { path } => json!({"op": "trash", "path": path.to_string_lossy()}),
+            FsOp::MkDir { path } => json!({"op": "mkdir", "path": path.to_string_lossy()}),
+            FsOp::WriteFile { path, data } => json!({"op": "write-file", "path": path.to_string_lossy(), "size": data.len()}),
+            FsOp::RemoveFile { path } => json!({"op": "remove-file", "path": path.to_string_lossy()}),
+        }
+    }
+
+    pub fn target(&self) -> &Path {
+        match self {
+            FsOp::Move { to, .. } => to,
+            FsOp::CopyVerified { to, .. } => to,
+            FsOp::Trash { path } => path,
+            FsOp::MkDir { path } => path,
+            FsOp::WriteFile { path, .. } => path,
+            FsOp::RemoveFile { path } => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreState {
+    Absent,
+    File(String, u64),
+    Dir,
+}
+
+impl PreState {
+    pub fn of(path: &Path) -> ModsResult<PreState> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => {
+                if m.is_dir() {
+                    Ok(PreState::Dir)
+                } else {
+                    let hash = super::apply::sha256_file(path)?;
+                    Ok(PreState::File(hash, m.len()))
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PreState::Absent),
+            Err(e) => Err(ModsError::Io(format!("pre-state stat {}: {}", path.display(), e))),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            PreState::Absent => json!("absent"),
+            PreState::File(h, sz) => json!({"file": h, "size": sz}),
+            PreState::Dir => json!("dir"),
+        }
+    }
+}
+
+pub trait TxFault {
+    fn fail_at(&self, point: &str) -> bool;
+}
+
+pub struct NoTxFault;
+
+impl TxFault for NoTxFault {
+    fn fail_at(&self, _point: &str) -> bool {
+        false
+    }
+}
+
+pub struct TxRun<'a> {
+    pub user_data: &'a Path,
+    pub backup_volume_root: &'a Path,
+    pub game_running: &'a dyn GameRunning,
+    pub clock: &'a dyn Clock,
+    pub trash: &'a dyn TrashBin,
+    pub fault: &'a dyn TxFault,
+}
+
+pub fn journal_dir(user_data: &Path) -> PathBuf {
+    user_data.join("silver").join("mods-v2").join("journal")
+}
+
+pub fn backup_root_for(backup_volume_root: &Path, txid: &str) -> PathBuf {
+    backup_volume_root.join(".silvernia-tx").join(txid)
+}
+
+fn append_line(path: &Path, line: &Value) -> ModsResult<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    use std::io::Write;
+    writeln!(f, "{}", serde_json::to_string(line).unwrap_or_default())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+pub fn read_journal(path: &Path) -> ModsResult<Vec<Value>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut out = vec![];
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str(t) {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+fn point_fail(fault: &dyn TxFault, point: &str) -> ModsResult<()> {
+    if fault.fail_at(point) {
+        Err(ModsError::Io(format!("injected fault at {}", point)))
+    } else {
+        Ok(())
+    }
+}
+
+fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
+    match op {
+        FsOp::Move { from, to } => {
+            if let Some(parent) = to.parent() {
+                if !parent.exists() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            if to.exists() {
+                // the backup move already captured the pre-state; clear the way
+                if to.is_dir() {
+                    std::fs::remove_dir_all(to)?;
+                } else {
+                    std::fs::remove_file(to)?;
+                }
+            }
+            std::fs::rename(from, to).or_else(|_| {
+                std::fs::copy(from, to)?;
+                std::fs::remove_file(from)
+            })?;
+        }
+        FsOp::CopyVerified { from, to, sha256 } => {
+            if let Some(parent) = to.parent() {
+                if !parent.exists() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::copy(from, to)?;
+            let actual = super::apply::sha256_file(to)?;
+            if actual != *sha256 {
+                return Err(ModsError::Io(format!("copy verification failed for {}", to.display())));
+            }
+        }
+        FsOp::Trash { path } => {
+            if path.exists() {
+                trash.trash(path)?;
+            }
+        }
+        FsOp::MkDir { path } => {
+            std::fs::create_dir_all(path)?;
+        }
+        FsOp::WriteFile { path, data } => {
+            if let Some(parent) = path.parent() {
+                if !parent.exists() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let tmp = path.with_file_name(format!(
+                "{}.sln-tmp",
+                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+            ));
+            std::fs::write(&tmp, data)?;
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+            std::fs::rename(&tmp, path)?;
+        }
+        FsOp::RemoveFile { path } => {
+            if path.exists() {
+                if path.is_dir() {
+                    // dir removals are cleanup-only: never recursive, never permanent
+                    // delete of contents. non-empty dirs stay behind.
+                    if std::fs::read_dir(path).map(|mut r| r.next().is_none()).unwrap_or(false) {
+                        std::fs::remove_dir(path)?;
+                    }
+                } else {
+                    std::fs::remove_file(path)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct TxResult {
+    pub txid: String,
+    pub committed: bool,
+    pub commit_payload: Option<Value>,
+}
+
+// Runs ops as one journaled transaction. On error the in-process rollback uses
+// the same journal-driven rollback as crash recovery. Trash ops are deferred:
+// they execute only after the commit record is durable.
+pub fn run_tx(run: &TxRun, ops: &[FsOp], commit_payload: Value, intent_extra: Value) -> ModsResult<TxResult> {
+    if run.game_running.running() {
+        return Err(ModsError::GameRunning);
+    }
+    let now = run.clock.now_ms();
+    let txid = format!("tx-{}-{}", now, std::process::id());
+    let dir = journal_dir(run.user_data);
+    std::fs::create_dir_all(&dir)?;
+    let journal_path = dir.join(format!("{}.json", txid));
+    if journal_path.exists() {
+        return Err(ModsError::Invalid(format!("txid collision: {}", txid)));
+    }
+    let backup_root = backup_root_for(run.backup_volume_root, &txid);
+    let intent = json!({
+        "type": "intent",
+        "txid": txid,
+        "time": now,
+        "ops": ops.iter().map(|o| o.describe()).collect::<Vec<_>>(),
+        "backupRoot": backup_root.to_string_lossy(),
+        "extra": intent_extra,
+    });
+    append_line(&journal_path, &intent)?;
+
+    let result = execute_ops(run, &journal_path, &backup_root, ops, &commit_payload);
+    match result {
+        Ok(()) => {
+            post_commit_cleanup(run, &backup_root, ops)?;
+            std::fs::remove_file(&journal_path)?;
+            Ok(TxResult { txid, committed: true, commit_payload: Some(commit_payload) })
+        }
+        Err(e) => {
+            // injected faults simulate process death: stop exactly where we are,
+            // no in-process rollback, no cleanup — recovery must reconstruct from records
+            if e.to_string().starts_with("injected fault") {
+                return Err(e);
+            }
+            // a commit record may be durable even if a later fault fired: finish as committed
+            let committed = read_journal(&journal_path).map(|ls| ls.iter().any(|l| l["type"] == "commit")).unwrap_or(false);
+            if committed {
+                post_commit_cleanup(run, &backup_root, ops)?;
+                std::fs::remove_file(&journal_path)?;
+                return Ok(TxResult { txid, committed: true, commit_payload: Some(commit_payload) });
+            }
+            match rollback_journal(&journal_path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&journal_path);
+                    if backup_root.exists() {
+                        let empty = std::fs::read_dir(&backup_root).map(|mut r| r.next().is_none()).unwrap_or(false);
+                        if empty {
+                            let _ = std::fs::remove_dir(&backup_root);
+                            prune_tx_parent(&backup_root);
+                        }
+                    }
+                }
+                Err(rbe) => {
+                    return Err(ModsError::Io(format!("{}; rollback incomplete: {} (journal and backups kept at {})", e, rbe, backup_root.display())));
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+fn prune_tx_parent(backup_root: &Path) {
+    if let Some(parent) = backup_root.parent() {
+        if parent.file_name().map(|n| n == ".silvernia-tx").unwrap_or(false) {
+            let empty = std::fs::read_dir(parent).map(|mut r| r.next().is_none()).unwrap_or(false);
+            if empty {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+    }
+}
+
+fn execute_ops(run: &TxRun, journal_path: &Path, backup_root: &Path, ops: &[FsOp], commit_payload: &Value) -> ModsResult<()> {
+    let fault = run.fault;
+    for (seq, op) in ops.iter().enumerate() {
+        point_fail(fault, &format!("pre-begin:{}", seq))?;
+        let target = op.target();
+        let pre = PreState::of(target)?;
+        let touches_file = matches!(op, FsOp::Move { .. } | FsOp::CopyVerified { .. } | FsOp::WriteFile { .. } | FsOp::RemoveFile { .. });
+        let mut backup_path: Option<PathBuf> = None;
+        // exception: RemoveFile on a directory is empty-only cleanup — backing up
+        // (moving!) a non-empty dir would itself destroy the tree before the op
+        // decides to do nothing. an empty dir needs no content backup.
+        let is_dir_cleanup = matches!(op, FsOp::RemoveFile { .. }) && matches!(pre, PreState::Dir);
+        if touches_file && !is_dir_cleanup && !matches!(pre, PreState::Absent) {
+            backup_path = Some(backup_root.join(format!("pre-{:06}", seq)));
+        }
+        // parents the op will implicitly create, outermost first, so rollback can
+        // remove them again (tree fidelity incl. empty dirs)
+        let mut mkdirs: Vec<String> = vec![];
+        if let Some(mut par) = op.target().parent().map(|p| p.to_path_buf()) {
+            let mut chain = vec![];
+            loop {
+                if par.exists() {
+                    break;
+                }
+                chain.push(par.clone());
+                match par.parent() {
+                    Some(pp) => par = pp.to_path_buf(),
+                    None => break,
+                }
+            }
+            chain.reverse();
+            mkdirs = chain.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        }
+        let begin = json!({
+            "type": "op-begin",
+            "seq": seq,
+            "op": op.describe(),
+            "pre": pre.to_json(),
+            "backup": backup_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+            "mkdirs": mkdirs,
+        });
+        append_line(journal_path, &begin)?;
+        point_fail(fault, &format!("post-begin:{}", seq))?;
+        if let Some(bp) = &backup_path {
+            if target.exists() {
+                point_fail(fault, &format!("pre-backup-fs:{}", seq))?;
+                if let Some(parent) = bp.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::rename(target, bp).or_else(|_| -> std::io::Result<()> {
+                    if target.is_dir() {
+                        copy_dir_into(target, bp).map_err(std::io::Error::other)?;
+                        std::fs::remove_dir_all(target)
+                    } else {
+                        std::fs::copy(target, bp)?;
+                        std::fs::remove_file(target)
+                    }
+                })?;
+                point_fail(fault, &format!("post-backup-fs:{}", seq))?;
+                append_line(journal_path, &json!({"type": "backup-done", "seq": seq, "backup": bp.to_string_lossy().to_string()}))?;
+            }
+        }
+        point_fail(fault, &format!("pre-fs:{}", seq))?;
+        execute_op(op, run.trash)?;
+        point_fail(fault, &format!("post-fs:{}", seq))?;
+        append_line(journal_path, &json!({"type": "op-done", "seq": seq}))?;
+        point_fail(fault, &format!("post-done:{}", seq))?;
+    }
+    point_fail(fault, "pre-commit")?;
+    append_line(journal_path, &json!({"type": "commit", "payload": commit_payload}))?;
+    point_fail(fault, "post-commit")?;
+    Ok(())
+}
+
+fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
+    // never copy a tree into itself or its own descendant (backup-root misplacement
+    // would otherwise recurse until the stack or disk dies)
+    let src_c = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+    let dst_c = dst.canonicalize().unwrap_or_else(|_| dst.to_path_buf());
+    if dst_c.starts_with(&src_c) {
+        return Err(ModsError::Unsafe(format!("refusing recursive copy: {} into {}", src.display(), dst.display())));
+    }
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let p = e.path();
+        let t = dst.join(e.file_name());
+        if p.is_dir() {
+            copy_dir_into(&p, &t)?;
+        } else {
+            std::fs::copy(&p, &t)?;
+        }
+    }
+    Ok(())
+}
+
+fn post_commit_cleanup(run: &TxRun, backup_root: &Path, ops: &[FsOp]) -> ModsResult<()> {
+    let mut first_err: Option<ModsError> = None;
+    for op in ops {
+        if let FsOp::Trash { path } = op {
+            if !path.exists() {
+                continue;
+            }
+            if let Err(e) = run.trash.trash(path) {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    // commit is the point of no return: backups of replaced pre-states are only
+    // restorable while the tx is uncommitted. anything still in the backup root is
+    // obsolete now — remove it completely. (replaced content was either receipt-owned
+    // or explicitly allow_replaced; disabled-file backups are hash-verified copies of
+    // files that remain in the library.)
+    if backup_root.exists() {
+        std::fs::remove_dir_all(backup_root)?;
+        prune_tx_parent(backup_root);
+    }
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    Ok(())
+}
+
+// Idempotent rollback driven purely by journal records and actual fs state.
+// Returns Err if any step could not be reversed; journal and backups are kept.
+pub fn rollback_journal(journal_path: &Path) -> ModsResult<()> {
+    let lines = read_journal(journal_path)?;
+    let committed = lines.iter().any(|l| l["type"] == "commit");
+    if committed {
+        return Err(ModsError::Invalid("cannot roll back a committed tx".into()));
+    }
+    let mut begins: Vec<&Value> = lines.iter().filter(|l| l["type"] == "op-begin").collect();
+    begins.sort_by_key(|l| l["seq"].as_u64().unwrap_or(0));
+    let dones: std::collections::HashSet<u64> = lines
+        .iter()
+        .filter(|l| l["type"] == "op-done")
+        .filter_map(|l| l["seq"].as_u64())
+        .collect();
+    let mut errors: Vec<String> = vec![];
+    for begin in begins.iter().rev() {
+        let seq = begin["seq"].as_u64().unwrap_or(0) as usize;
+        let op = &begin["op"];
+        let kind = op["op"].as_str().unwrap_or("").to_string();
+        let pre = begin["pre"].clone();
+        let backup = begin["backup"].as_str().map(PathBuf::from);
+        let target = match kind.as_str() {
+            "move" | "copy-verified" => PathBuf::from(op["to"].as_str().unwrap_or("")),
+            "write-file" | "remove-file" | "mkdir" => PathBuf::from(op["path"].as_str().unwrap_or("")),
+            _ => continue,
+        };
+        let done = dones.contains(&(seq as u64));
+        let mkdirs: Vec<PathBuf> = begin["mkdirs"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect())
+            .unwrap_or_default();
+        if let Err(e) = rollback_one(seq, &kind, &target, &pre, backup.as_deref(), done) {
+            errors.push(format!("op {}: {}", seq, e));
+        } else {
+            for d in mkdirs.iter().rev() {
+                if d.is_dir() {
+                    let empty = std::fs::read_dir(d).map(|mut r| r.next().is_none()).unwrap_or(false);
+                    if empty {
+                        let _ = std::fs::remove_dir(d);
+                    }
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ModsError::Io(format!("rollback steps failed: {}", errors.join("; "))))
+    }
+}
+
+fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Option<&Path>, _done: bool) -> Result<(), String> {
+    // rollback is driven by the ACTUAL state, idempotently:
+    // - backup present on disk -> the original content is safe there; whatever sits at
+    //   the target is tx-placed or partial: remove it and move the backup back.
+    // - no backup, pre absent -> anything at target was created by the tx: remove it.
+    // - no backup, pre present -> untouched or already restored iff target hash equals
+    //   the recorded pre hash; anything else is unrecoverable data loss: report, keep.
+    let absent = pre.as_str().map(|s| s == "absent").unwrap_or(false);
+    let pre_hash = pre["file"].as_str().map(|s| s.to_string());
+    let backup_on_disk = backup.map(|b| b.exists()).unwrap_or(false);
+    let target_exists = target.exists();
+    let target_hash = if target_exists && target.is_file() {
+        super::apply::sha256_file(target).ok()
+    } else {
+        None
+    };
+    match kind {
+        "move" | "copy-verified" | "write-file" | "remove-file" => {
+            if backup_on_disk {
+                let bp = backup.unwrap();
+                if target_exists {
+                    remove_path(target)?;
+                }
+                if let Some(parent) = target.parent() {
+                    if !parent.exists() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                }
+                std::fs::rename(bp, target)
+                    .or_else(|_| {
+                        if bp.is_dir() {
+                            copy_dir_into(bp, target).map_err(|e| std::io::Error::other(e.to_string()))?;
+                            std::fs::remove_dir_all(bp)
+                        } else {
+                            std::fs::copy(bp, target)?;
+                            std::fs::remove_file(bp)
+                        }
+                    })
+                    .map_err(|e| format!("restore backup {}: {}", bp.display(), e))?;
+                return Ok(());
+            }
+            if absent {
+                if target_exists {
+                    remove_path(target)?;
+                }
+                return Ok(());
+            }
+            // pre present, no backup on disk
+            match (&pre_hash, &target_hash) {
+                (Some(ph), Some(th)) if ph == th => Ok(()), // never touched or already restored
+                (None, _) if target_exists && target.is_dir() => Ok(()), // pre was a dir, still there
+                (None, _) if !target_exists && pre.as_str().map(|s| s == "dir").unwrap_or(false) => {
+                    // removed empty dir: recreate it (it held no content)
+                    std::fs::create_dir_all(target).map_err(|e| e.to_string())
+                }
+                (None, _) if !target_exists => Err(format!("pre-state was a dir but {} is missing and no backup recorded", target.display())),
+                _ => Err(format!(
+                    "cannot restore {}: backup missing and content does not match the recorded pre-state (unrecoverable; journal and backups kept)",
+                    target.display()
+                )),
+            }
+        }
+        "mkdir" => {
+            if absent && target.is_dir() {
+                let empty = std::fs::read_dir(target).map(|mut r| r.next().is_none()).unwrap_or(false);
+                if empty {
+                    std::fs::remove_dir(target).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn remove_path(target: &Path) -> Result<(), String> {
+    if target.is_dir() {
+        std::fs::remove_dir_all(target).map_err(|e| format!("remove {}: {}", target.display(), e))
+    } else {
+        std::fs::remove_file(target).map_err(|e| format!("remove {}: {}", target.display(), e))
+    }
+}
+
+// Crash recovery entry point: scan journals, finish committed cleanups (incl.
+// the receipt recorded inside the commit payload), roll back uncommitted.
+// Every step idempotent; failures keep the journal and backups.
+pub fn recover_pending(user_data: &Path, backup_volume_root: &Path, trash: &dyn TrashBin) -> Vec<Value> {
+    let mut outcomes = vec![];
+    let dir = journal_dir(user_data);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(_) => return outcomes,
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.extension().map(|x| x == "json").unwrap_or(false) {
+            continue;
+        }
+        outcomes.push(recover_one(&p, backup_volume_root, trash));
+    }
+    outcomes
+}
+
+fn recover_one(journal_path: &Path, backup_volume_root: &Path, trash: &dyn TrashBin) -> Value {
+    let txid = journal_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let lines = match read_journal(journal_path) {
+        Ok(l) => l,
+        Err(e) => return json!({"txid": txid, "error": format!("journal unreadable: {}", e)}),
+    };
+    let committed = lines.iter().any(|l| l["type"] == "commit");
+    let backup_root = lines
+        .iter()
+        .find(|l| l["type"] == "intent")
+        .and_then(|l| l["backupRoot"].as_str().map(PathBuf::from))
+        .unwrap_or_else(|| backup_root_for(backup_volume_root, &txid));
+    if committed {
+        if let Some(commit) = lines.iter().find(|l| l["type"] == "commit") {
+            // item 2: the full receipt lives in the commit record; recovery writes it
+            if let Some(receipt) = commit["payload"].get("receipt") {
+                if let (Some(user_data), Some(mod_key)) = (user_data_of(journal_path), receipt["modKey"].as_str()) {
+                    let dir = super::apply::receipts_dir(&user_data);
+                    let target = dir.join(format!("{}.json", mod_key));
+                    if !target.exists() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Err(e) = std::fs::write(&target, serde_json::to_string_pretty(receipt).unwrap_or_default()) {
+                            return json!({"txid": txid, "error": format!("receipt rewrite failed: {}", e)});
+                        }
+                    }
+                }
+            }
+            let mut trash_err: Option<String> = None;
+            if let Some(intent) = lines.iter().find(|l| l["type"] == "intent") {
+                if let Some(ops) = intent["ops"].as_array() {
+                    for op in ops {
+                        if op["op"].as_str() == Some("trash") {
+                            let path = PathBuf::from(op["path"].as_str().unwrap_or(""));
+                            if path.exists() {
+                                if let Err(e) = trash.trash(&path) {
+                                    trash_err = Some(e.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(e) = trash_err {
+                return json!({"txid": txid, "error": format!("post-commit trash incomplete: {}", e)});
+            }
+        }
+        if backup_root.exists() {
+            let _ = std::fs::remove_dir_all(&backup_root);
+        }
+        prune_tx_parent(&backup_root);
+        let _ = std::fs::remove_file(journal_path);
+        return json!({"txid": txid, "recovery": "committed-cleanup"});
+    }
+    match rollback_journal(journal_path) {
+        Ok(()) => {
+            if backup_root.exists() {
+                let leftover = std::fs::read_dir(&backup_root).map(|mut r| r.next().is_some()).unwrap_or(false);
+                if leftover {
+                    return json!({"txid": txid, "error": "rollback completed but backup root not empty; kept for inspection"});
+                }
+                let _ = std::fs::remove_dir(&backup_root);
+                prune_tx_parent(&backup_root);
+            }
+            let _ = std::fs::remove_file(journal_path);
+            json!({"txid": txid, "recovery": "rolled-back"})
+        }
+        Err(e) => json!({"txid": txid, "error": format!("rollback incomplete: {} (journal and backups kept)", e)}),
+    }
+}
+
+fn user_data_of(journal_path: &Path) -> Option<PathBuf> {
+    let journal_dir = journal_path.parent()?;
+    let mods_v2 = journal_dir.parent()?;
+    let silver = mods_v2.parent()?;
+    let user_data = silver.parent()?;
+    Some(user_data.to_path_buf())
+}
