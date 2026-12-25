@@ -539,13 +539,6 @@ if cl_new not in cjs:
     assert cjs.count(cl_old) == 1, "cleanup dirs anchor not found"
     cjs = cjs.replace(cl_old, cl_new, 1)
 
-# Recognize sp_pak_mount.log activity in diagnostics scanStatus
-sc_old = 'scanStatus:o?"recorded":I?"not-recorded":"unknown",'
-sc_new = 'scanStatus:o?"recorded":I?(/(?:newly_mounted=[1-9]|already_mounted=[1-9]|Mount\\([^)]+\\) .+-> OK)/i.test(await w.readFile(B.join(B.dirname(t),"sp_pak_mount.log"),"utf8").catch(()=>""))?"recorded":"not-recorded"):"unknown",'
-if 'sp_pak_mount.log' not in cjs:
-    assert cjs.count(sc_old) == 1, "scanStatus anchor not found"
-    cjs = cjs.replace(sc_old, sc_new, 1)
-
 # 1m. Silvernia Launcher rebrand, lock edition to Silver Palace (keep appName="SilverPalaceToolbox" to preserve %APPDATA% userData!)
 li_start = 'const li={'
 li_end = 'function Km(t,A,e,i){'
@@ -1378,7 +1371,7 @@ new_about_page = '''function AboutPage() {
         ] }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "about-sub", children: [
           "v",
-          status?.version.replace(/\\.0$/, "") ?? "1.7.6.10",
+          status?.version.replace(/\\.0$/, "") ?? "1.7.6.11",
           " · Silvernia Launcher · ",
           t2("非官方玩家工具，与游戏开发商无关。", "Trình khởi chạy & quản lý mod không chính thức cho Silver Palace, độc lập với nhà phát triển trò chơi.")
         ] })
@@ -3476,6 +3469,20 @@ js_path.write_text(_vfx_engine.apply_renderer(js_path.read_text("utf8"), nl), "u
 import polish_vi as _polish_vi
 _polish_vi.polish_main(cjs_path)
 _polish_vi.polish_renderer(js_path)
+import clipboard_paths as _clipboard_paths
+preload_dst.write_text(_clipboard_paths.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_clipboard_paths.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_clipboard_paths.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import workshop_detail as _workshop_detail
+preload_dst.write_text(_workshop_detail.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_workshop_detail.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_workshop_detail.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import diag_accuracy as _diag_accuracy
+preload_dst.write_text(_diag_accuracy.apply_preload(preload_dst.read_text("utf8")), "utf8")
+cjs_path.write_text(_diag_accuracy.apply_main(cjs_path.read_text("utf8")), "utf8")
+js_path.write_text(_diag_accuracy.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
+import locale_fixes as _locale_fixes
+js_path.write_text(_locale_fixes.apply_renderer(js_path.read_text("utf8"), nl), "utf8")
 import i18n_multi as _i18n_multi
 cjs_path.write_text(_i18n_multi.apply_main(cjs_path.read_text("utf8")), "utf8")
 js_path.write_text(_i18n_multi.apply_renderer(js_path.read_text("utf8"), nl), "utf8")

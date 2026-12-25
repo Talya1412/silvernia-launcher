@@ -1,0 +1,250 @@
+{
+ "gamebanana": {
+  "profile": {
+   "_sName": "Censorship Remover",
+   "_sText": "<div class=\"markdown-heading\" dir=\"auto\"><h2 tabindex=\"-1\" class=\"heading-element\" dir=\"auto\">Key Features</h2><a class=\"anchor\" aria-label=\"Permalink: Key Features\" href=\"https://github.com/nyfair/nte-greendamn#key-features\" target=\"_blank\"><svg data-component=\"Octicon\" class=\"octicon octicon-link\"",
+   "_nViewCount": 61014,
+   "_nLikeCount": 326,
+   "_nDownloadCount": 21186,
+   "_nPostCount": 48,
+   "_nSubscriberCount": 63,
+   "_nThanksCount": 6,
+   "_tsDateAdded": 1797212188,
+   "_tsDateUpdated": 1797861171,
+   "_sVersion": "1.0beta6",
+   "_sLicense": "<a rel=\"license\" href=\"http://creativecommons.org/licenses/by-nc-nd/4.0/\"><img alt=\"Creative Commons License\" style=\"border-width:0\" src=\"https://i.creativecommons.org/l/by-nc-nd/4.0/88x31.png\" /></a><br />This work is licensed under a <a rel=\"license\" href=\"http://creativecommons.org/licenses/by-nc-nd/4.0/\">Creative Commons Attribution-NonCommercial-NoDerivs 4.0 Unported License</a>.",
+   "_aContentRatings": {
+    "lp": "Lewd Angles & Poses"
+   },
+   "_aCredits": [
+    {
+     "_sGroupName": "Key Authors",
+     "_aAuthors": [
+      {
+       "_sRole": "author",
+       "_sName": "nyfair"
+      }
+     ]
+    }
+   ],
+   "_aCategory": {
+    "_sName": "Other/Misc"
+   },
+   "_aSubmitter": {
+    "_sName": "nyfair",
+    "_sAvatarUrl": "https://images.gamebanana.com/static/img/defaults/avatar.gif",
+    "_sProfileUrl": "https://gamebanana.com/members/5913338",
+    "_sUserTitle": "Bananite"
+   },
+   "_aPreviewMedia": {
+    "_aImages": [
+     {
+      "_sType": "screenshot",
+      "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+      "_sFile": "6b292b6a18930.jpg",
+      "_sFile220": "220-90_6b292b6a18930.jpg",
+      "_hFile220": 116,
+      "_wFile220": 220,
+      "_sFile530": "530-90_6b292b6a18930.jpg",
+      "_hFile530": 280,
+      "_wFile530": 530,
+      "_sFile100": "100-90_6b292b6a18930.jpg",
+      "_hFile100": 53,
+      "_wFile100": 100,
+      "_sFile800": "800-90_6b292b6a18930.jpg",
+      "_hFile800": 423,
+      "_wFile800": 800
+     },
+     {
+      "_sType": "screenshot",
+      "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+      "_sFile": "6b1f46d062536.jpg",
+      "_sFile100": "100-90_6b1f46d062536.jpg",
+      "_hFile100": 98,
+      "_wFile100": 100
+     }
+    ]
+   },
+   "_aFiles": [
+    {
+     "_idRow": 1946456,
+     "_sFile": "sp-greendamn-beta6.7z",
+     "_nFilesize": 337260,
+     "_tsDateAdded": 1797860872,
+     "_nDownloadCount": 2426,
+     "_sDownloadUrl": "https://gamebanana.com/dl/1946456",
+     "_sMd5Checksum": "c6fad374bb27298df0b700657edcba08",
+     "_sAnalysisState": "done",
+     "_sAnalysisResult": "ok",
+     "_sAnalysisResultVerbose": "File passed preliminary analysis",
+     "_sAvState": "done",
+     "_sAvResult": "clean",
+     "_bIsArchived": false,
+     "_bHasContents": true,
+     "_sVersion": "1.0beta6",
+     "_sDescription": "awakening image"
+    }
+   ],
+   "_aArchivedFiles": [
+    {
+     "_idRow": 1940057,
+     "_sFile": "sp-greendamn-beta2a.7z",
+     "_nFilesize": 309019,
+     "_tsDateAdded": 1797514242,
+     "_nDownloadCount": 846,
+     "_sDownloadUrl": "https://gamebanana.com/dl/1940057",
+     "_sMd5Checksum": "8b8587b3a3e8a35cfe7504df50b660c0",
+     "_sAnalysisState": "done",
+     "_sAnalysisResult": "ok",
+     "_sAnalysisResultVerbose": "File passed preliminary analysis",
+     "_sAvState": "done",
+     "_sAvResult": "clean",
+     "_bIsArchived": true,
+     "_bHasContents": true,
+     "_sVersion": "1.0beta2",
+     "_sDescription": "mod loader"
+    }
+   ]
+  },
+  "updates": {
+   "_aRecords": [
+    {
+     "_sName": "Awakening Image",
+     "_sVersion": "1.0beta6",
+     "_tsDateAdded": 1797861171,
+     "_sText": "",
+     "_aChangeLog": [
+      {
+       "text": "(Optional) Displays character awakening personality image regardless of the character's awakening level",
+       "cat": "Addition"
+      }
+     ]
+    }
+   ]
+  },
+  "posts": {
+   "_aMetadata": {
+    "_nRecordCount": 27,
+    "_nPerpage": 15,
+    "_bIsComplete": false
+   },
+   "_aRecords": [
+    {
+     "_idRow": 14233871,
+     "_tsDateAdded": 1797310857,
+     "_nReplyCount": 0,
+     "_iPinLevel": 0,
+     "_nStampScore": 11,
+     "_sText": "<p>Also a quick suggestion, other characters besides the one you control still go transparent and disappear if you move the camera too close, is that something you could add to fix it?</p>",
+     "_aPoster": {
+      "_sName": "DyonisXX",
+      "_sAvatarUrl": "https://images.gamebanana.com/static/img/defaults/avatar.gif"
+     }
+    },
+    {
+     "_idRow": 14244015,
+     "_tsDateAdded": 1797539119,
+     "_nReplyCount": 1,
+     "_iPinLevel": 0,
+     "_nStampScore": 8,
+     "_sText": "<p>For Aurora users what worked for me. <br>Download sp-greendamn-beta3.7z ---> Find downloaded zip file ---> Right click it ---> 7zip ---> Open Archive ---> Drag sp-greendamn.asi on to desktop or a folder ---> Open Aurora ---> Click on three lines at bottom left ---> Click Third Party Modules ---> Click on <strong>+</strong> Add Modules at the top ---> Navigate to where you put sp-greendamn.asi (on your desktop or a folder you put it in) and double click it---> Click on Enable Modules and make sure sp-greendamn.asi is also checked (they will look green when enabled) ---> Launch game with mods and it should work. <br><br>Make sure your Aurora is up to date. Open Aurora and click on the three dots at the bottom right then click on Check for Updates.</p>",
+     "_aPoster": {
+      "_sName": "dewme44",
+      "_sAvatarUrl": "https://images.gamebanana.com/static/img/defaults/avatar.gif"
+     }
+    }
+   ]
+  }
+ },
+ "nexus": {
+  "data": {
+   "mod": {
+    "name": "Zephyr Mount - Royal Damask",
+    "summary": "A little makeover for the Zephyr skin mount.",
+    "description": "[size=4][b]Description[/b][/size]\n<br />[heading][size=3][color=#D4D4D8]✦ Zephyr - Royal Damask ✦[/color][/size][/heading]\n<br />[color=#D4D4D8]Mod of the Zephyr skin with a slightly more elegant look while keeping the original design and its distinctive blue glow.\n<br />\n<br />Royal Damask replaces the grey metallic armor with an ivory finish, warm gold accents and delicate floral damask patterns, extending from the headpiece down to the hooves.\n<br />\n<br />The original blue body, mane and effects have been preserved.\n<br />\n<br />This recolor is mostly proposed to complement Gratia's Refine",
+    "endorsements": 0,
+    "downloads": 10,
+    "version": "1.0",
+    "author": "Alaunae",
+    "uploader": {
+     "name": "Alaunae",
+     "avatar": "https://avatars.nexusmods.com/176226153/100"
+    },
+    "category": "Miscellaneous",
+    "createdAt": "2026-12-23T01:57:46Z",
+    "updatedAt": "2026-12-23T01:57:46Z",
+    "adultContent": false,
+    "pictureUrl": "https://staticdelivery.nexusmods.com/mods/11554/images/48/48-1797990972-1107636218.png",
+    "modRequirements": {
+     "nexusRequirements": {
+      "nodes": []
+     }
+    }
+   },
+   "modFiles": [
+    {
+     "fileId": 77,
+     "name": "Zephyr - Royal Damask",
+     "version": "1.0",
+     "category": "MAIN",
+     "description": "",
+     "sizeInBytes": "2838521",
+     "date": 1797991018,
+     "totalDownloads": 9,
+     "changelogText": []
+    }
+   ]
+  }
+ },
+ "modulus": {
+  "detail": {
+   "mod": {
+    "id": 11231,
+    "name": "载具-皇家锦缎",
+    "characterName": "载具",
+    "version": "1.0",
+    "description": "作者：Kinyco\n原址：https://gamebanana.com/mods/761715\n\n为 Zephyr 坐骑重新配色,将灰色金属护甲改为象牙白底色、暖金装饰与花卉锦缎纹样,并统一头饰、蹄部和翅膀细节。保留原版蓝色身体、鬃毛、辉光与魔法特效,仅修改纹理。",
+    "downloadCount": 68,
+    "publishedAt": "2026-12-23T10:24:39.000Z",
+    "updatedAt": "2026-12-23 10:26:39.305",
+    "isNsfw": 0,
+    "images": [
+     {
+      "url": "https://pic.imgdd.cc/i/035JccterOvtVruxdSNGGx.jpg"
+     }
+    ],
+    "directInstall": {
+     "enabled": true,
+     "fileName": "载具-皇家锦缎.zip",
+     "fileSize": 5443093,
+     "sha256": "7b284b410ed0b89c9f706be9eccdec5b37470e6310fabaff97f1a9dd43d90822",
+     "updatedAt": "2026-12-23T10:25:51Z"
+    },
+    "author": "Kinyco"
+   }
+  },
+  "comments": {
+   "total": 60,
+   "comments": [
+    {
+     "id": 8384,
+     "nickname": "数据猎手#5CFE",
+     "avatarUrl": null,
+     "createdAt": "2026-08-25 15:10:25",
+     "likes": 0,
+     "replies": [],
+     "content": "nice <b>mod</b>\nthanks"
+    },
+    {
+     "id": 8380,
+     "nickname": "旅行者#AC7B",
+     "avatarUrl": null,
+     "createdAt": "2026-08-25 12:15:16",
+     "likes": 0,
+     "replies": [],
+     "content": "nice <b>mod</b>\nthanks"
+    }
+   ]
+  }
+ }
+}

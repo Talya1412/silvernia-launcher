@@ -223,19 +223,34 @@ function SilverniaReleaseNotes({ notes }) {
 
   const sig = `${lang}|${parsed.srcLang}|${parsed.text.length}|${Array.from(parsed.text.slice(0, 140)).reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 0).toString(16)}`;
 
+  const usableTr = reactExports.useCallback((cand) => {
+    const t = String(cand || "").trim();
+    if (!t || t === parsed.text.trim()) return "";
+    const srcLines = parsed.text.trim().split("\n"), trLines = t.split("\n");
+    if (srcLines.length === trLines.length) {
+      let check = 0, same = 0;
+      for (let i = 0; i < srcLines.length; i++) {
+        if (!/[a-zA-Z一-鿿]{4}/.test(srcLines[i]) || srcLines[i].trim().length < 12) continue;
+        check++;
+        if (trLines[i].trim() === srcLines[i].trim()) same++;
+      }
+      if (check >= 3 && same / check > 0.5) return "";
+    }
+    return t;
+  }, [parsed.text]);
   reactExports.useEffect(() => {
     if (!parsed.text || parsed.srcLang === lang) return;
-    const ck = `sp_sgrn_v1_${sig}`;
+    const ck = `sp_sgrn_v2_${sig}`;
     try {
       const hit = localStorage.getItem(ck);
-      if (hit) { setTrState({ key: sig, text: hit, busy: false }); return; }
+      if (hit && usableTr(hit)) { setTrState({ key: sig, text: usableTr(hit), busy: false }); return; }
     } catch {}
     if (!window.silver?.translateText) return;
     let alive = true;
     setTrState({ key: sig, text: "", busy: true });
     window.silver.translateText({ text: parsed.text, sourceLang: parsed.srcLang, targetLang: lang }).then((r) => {
       if (!alive) return;
-      const tr = (r?.ok && r.value?.text) ? String(r.value.text).trim() : "";
+      const tr = usableTr((r?.ok && r.value?.text) ? r.value.text : "");
       if (tr) {
         setTrState({ key: sig, text: tr, busy: false });
         try { localStorage.setItem(ck, tr); } catch {}
@@ -315,7 +330,7 @@ function SilverniaReleaseNotes({ notes }) {
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "sp-md-meta", children: metaLabel }),
       hasTr && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sp-md-tog", onClick: () => setShowOrig((v) => !v), children: showOrig ? (lang === "zh" ? "查看译文" : lang === "vi" ? "Xem bản dịch" : "Show translated") : (lang === "zh" ? "查看原文" : lang === "vi" ? "Xem bản gốc" : "Show original") })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-md-body", tabIndex: 0, children: blocks })
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "sp-md-body", tabIndex: 0, "data-ugc": showOrig ? true : void 0, children: blocks })
   ] });
 }
 function SilverniaAutoUpdatePanel() {
@@ -328,7 +343,7 @@ function SilverniaAutoUpdatePanel() {
   const [downloading, setDownloading] = reactExports.useState(false);
   const [progress, setProgress] = reactExports.useState(null);
   const [err, setErr] = reactExports.useState("");
-  const curVer = status?.version?.replace(/\.0$/, "") || "1.7.6.10";
+  const curVer = status?.version?.replace(/\.0$/, "") || "1.7.6.11";
 
   const check = reactExports.useCallback(async (quiet = false) => {
     if (!window.silver?.appUpdateCheck) return;

@@ -83,6 +83,13 @@ EXTRA_CSS = (
     '.sp-ar-log-row{display:flex;gap:8px;align-items:flex-start;font-size:11.5px;color:rgba(236,226,208,.82)}\n'
     '.sp-ar-log-row code{flex-shrink:0;color:#f2d28a;font:500 10.5px/1.4 Consolas,monospace}\n'
     '.sp-ab-cmds{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}\n'
+    '.sp-ab-code{cursor:pointer}.sp-ab-code:hover{border-color:rgba(248,214,136,.55)}.sp-ab-code:focus-visible{outline:2px solid #ffe2a0;outline-offset:2px}\n'
+    '.sp-copy-path{min-width:0;margin:0;padding:0;border:0;border-radius:4px;background:none;font:inherit;text-align:left;cursor:pointer}'
+    '.h-path.sp-copy-path{display:flex;align-items:center;gap:6px;width:100%;font-size:13.5px;color:#fff}.h-path.sp-copy-path>span{flex:0 1 auto;min-width:0}'
+    '.h-launcher button.sp-copy-path{display:inline-flex;align-items:center;gap:5px;flex:0 1 auto;font-size:12px}'
+    '.sp-launcher-path.sp-copy-path>span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}'
+    '.sp-copy-path:hover{color:#ffe9ba}.sp-copy-path:focus-visible{outline:2px solid #ffe2a0;outline-offset:2px}'
+    '.sp-copy-ico{flex:none;opacity:0;transition:opacity .15s ease}.sp-copy-path:hover .sp-copy-ico,.sp-copy-path:focus-visible .sp-copy-ico,.sp-copy-ico.is-done{opacity:.92}\n'
     '.home-left .wsx-shelf-all{text-shadow:0 1px 8px rgba(0,0,0,.95)!important;color:rgba(255,246,226,.92)!important}\n'
     '.silver-view .spw-links{flex-wrap:wrap!important;gap:6px!important}'
     '.silver-view .spw-links>button{flex:1 1 auto!important;min-width:max-content!important;padding:0 9px!important;min-height:30px!important;font-size:11.5px!important;gap:5px!important}'
@@ -392,7 +399,7 @@ for n, v in walk(h):
         data = P('localized-preload.cjs').read_bytes()
     if n == 'package.json':
         pkg = json.loads(data.decode('utf-8'))
-        pkg['version'] = '1.7.6.10'
+        pkg['version'] = '1.7.6.11'
         data = (json.dumps(pkg, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if n == 'out/renderer/index.html':
         data = (
@@ -415,7 +422,7 @@ for n, v in walk(h):
             if marker in data:
                 data = data[:data.index(marker)]
                 break
-        data += EXTRA_CSS
+        data += EXTRA_CSS + P(__file__).with_name('workshop_detail.css').read_bytes()
     v['offset'] = str(len(body))
     v['size'] = len(data)
     size = 4194304

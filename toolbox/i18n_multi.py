@@ -252,54 +252,77 @@ def _load_en_map() -> dict[str, str]:
     return merged
 
 
-def _js_en_bootstrap() -> str:
-    data = json.dumps(_load_en_map(), ensure_ascii=False, separators=(",", ":"))
-    return (
-        f"globalThis.__SP_EN={data};\n"
-        'globalThis.__SP_SYS_LANG=function(){try{const l=(navigator.language||"").toLowerCase();'
-        'return l.startsWith("zh")?"zh":l.startsWith("vi")?"vi":"en";}catch{return"en";}};\n'
-        'globalThis.__SP_TR=function(lang,zh,vi){'
-        'if(lang==="zh")return zh;'
-        'if(lang==="vi")return vi;'
-        'const m=globalThis.__SP_EN;'
-        'if(m&&Object.prototype.hasOwnProperty.call(m,zh))return m[zh];'
-        'const tr=String(zh||"").trim();'
-        'if(tr&&m&&Object.prototype.hasOwnProperty.call(m,tr))return String(zh).replace(tr,m[tr]);'
-        'return vi;'
-        '};\n'
-        'globalThis.__SP_PICK=function(o,lang){'
-        'if(!o)return"";'
-        'if(lang==="zh")return o.zh??o.en??"";'
-        'if(lang==="vi")return o.vi??o.en??o.zh??"";'
-        'const m=globalThis.__SP_EN;'
-        'const zh=o.zh??"";'
-        'return(m&&Object.prototype.hasOwnProperty.call(m,zh))?m[zh]:(o.en??zh);'
-        '};\n'
-        'globalThis.__SP_APPLY_HTML_LANG=function(lang){'
-        'try{document.documentElement.lang=lang==="zh"?"zh-CN":lang==="vi"?"vi-VN":"en-US";}catch{}'
-        '};\n'
-    )
+_UGC = re.compile(r'(jsxRuntimeExports\.jsxs?\("[a-z0-9]+", \{ )(?=(?:[^{}\n]|\{[^{}\n]*\})*?children: (?:workshopTitle\(|titleOf\$1\(|(?:op\.modName|(?:mod|m|item|entry|shot|mod\.mod)\.(?:name|nameEn|author|note|stem|fileName))(?![\w$]))[^\n]*)')
 
 
-def _cjs_en_bootstrap() -> str:
-    data = json.dumps(_load_en_map(), ensure_ascii=False, separators=(",", ":"))
-    return (
-        f"globalThis.__SP_EN={data};"
-        'globalThis.__SP_TR=function(lang,zh,vi){'
-        'if(lang==="zh")return zh;'
-        'if(lang==="vi")return vi;'
-        'const m=globalThis.__SP_EN;'
-        'return(m&&Object.prototype.hasOwnProperty.call(m,zh))?m[zh]:vi;'
-        '};'
-        'globalThis.__SP_PICK=function(o,lang){'
-        'if(!o)return"";'
-        'if(lang==="zh")return o.zh??o.en??"";'
-        'if(lang==="vi")return o.vi??o.en??o.zh??"";'
-        'const m=globalThis.__SP_EN;'
-        'const zh=o.zh??"";'
-        'return(m&&Object.prototype.hasOwnProperty.call(m,zh))?m[zh]:(o.en??zh);'
-        '};'
-    )
+_STR = r'(?:"(?:[^"\\\r\n]|\\.)*"|`(?:[^`\\]|\\.)*`)'
+_REF = r'[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\??\.?\[[^\[\]\r\n]*\])*'
+_COND = (r'(?<![\w$.])(?P<c>(?:useStore(?:\$1)?\.getState\(\)\.|this\.|t\.|input\.)?lang|[A-Za-z_$][\w$]{0,2}\(\)) ?=== ?"en" ?\? ?')
+_HAN = re.compile(r'[\u4e00-\u9fff]')
+_THREE_WAY = re.compile(r'[!=]== ?"(?:vi|zh)"')
+
+
+def _localize_leftovers(src: str) -> str:
+    def guarded(build):
+        def run(m):
+            head = src_now[max(src_now.rfind("\n", 0, m.start()), src_now.rfind(";", 0, m.start()), m.start() - 120) + 1:m.start()]
+            end = src_now.find("\n", m.end())
+            tail = src_now[m.end():min(len(src_now) if end < 0 else end, m.end() + 160)].split(";")[0]
+            if _THREE_WAY.search(head) or _THREE_WAY.search(tail):
+                return m.group(0)
+            out = build(m)
+            return m.group(0) if out is None else out
+        return run
+
+    def sub(pattern, build):
+        nonlocal src_now
+        src_now = re.sub(pattern, guarded(build), src_now)
+
+    def literals(m):
+        en, zh = m.group("a"), m.group("b")
+        if en == '"en-US"' and zh == '"zh-CN"' or en == '"vi-VN"' and zh == '"zh-CN"':
+            return f'globalThis.__SP_LOC({m.group("c")})'
+        if _HAN.search(en) or not _HAN.search(zh):
+            return None
+        return f'globalThis.__SP_TR({m.group("c")}, {zh}, {en})'
+
+    src_now = src.replace('lang === "en" ? "Installed · " : "已安装 · "', 'globalThis.__SP_TR(lang, "已安装 · ", "Installed · ")')
+    src_now = src_now.replace('notes: lang === "en" && mod.hotkeysEn', 'notes: lang !== "zh" && mod.hotkeysEn').replace('const zh = lang !== "en";', 'const zh = lang === "zh";')
+    for old, new in (
+        ('const tagLabel = (name2) => lang === "en" ? tagNames?.[name2] ?? name2 : name2;', 'const tagLabel = (name2) => globalThis.__SP_TR(lang, name2, tagNames?.[name2] ?? name2);'),
+        ('lang === "en" ? p.nameEn ?? p.name : p.name', 'globalThis.__SP_TR(lang, p.name, p.nameEn ?? p.name)'),
+        ('lang === "en" ? p.noteEn ?? p.note : p.note', 'globalThis.__SP_TR(lang, p.note ?? "", p.noteEn ?? p.note ?? "")'),
+        ('lang === "en" ? p.authorEn ?? p.author : p.author', 'globalThis.__SP_TR(lang, p.author ?? "", p.authorEn ?? p.author ?? "")'),
+    ):
+        src_now = src_now.replace(old, new)
+    for name, cond in re.findall(r'\b([A-Za-z_$][\w$]*)=\(\)=>([A-Za-z_$][\w$]*\(\))==="en"', src_now):
+        start = src_now.index(f'{name}=()=>{cond}==="en"')
+        region = src_now[start:start + 6000]
+        fixed = re.sub(rf'(?<![\w$.]){re.escape(name)}\(\)\?(?P<a>{_STR}):(?P<b>{_STR})', lambda m: f'globalThis.__SP_TR({cond},{m.group("b")},{m.group("a")})', region)
+        src_now = src_now[:start] + fixed + src_now[start + 6000:]
+    start = src_now.find('const i=e==="en";for(;;)')
+    if start >= 0:
+        region = src_now[start:start + 1500]
+        fixed = re.sub(rf'(?<![\w$.])i\?(?P<a>{_STR}):(?P<b>{_STR})', lambda m: f'globalThis.__SP_TR(e,{m.group("b")},{m.group("a")})', region)
+        src_now = src_now[:start] + fixed + src_now[start + 1500:]
+    sub(_COND + rf'(?P<x>{_REF})\.en ?: ?(?P=x)\.zh(?![\w$])', lambda m: f'globalThis.__SP_PICK({m.group("x")}, {m.group("c")})')
+    sub(_COND + rf'(?P<a>{_STR}) ?: ?(?P<b>{_STR})', literals)
+    sub(_COND + r'en \|\| zh ?: ?zh \|\| en', lambda m: f'globalThis.__SP_TR({m.group("c")}, zh || en, en || zh)')
+    sub(_COND + r'(?P<a>en|e) ?: ?(?P<b>zh|A)(?![\w$.])', lambda m: f'globalThis.__SP_TR({m.group("c")}, {m.group("b")}, {m.group("a")})')
+    sub(_COND, lambda m: f'{m.group("c")} !== "zh" ? ')
+    return src_now
+
+
+def _load_extra() -> dict:
+    path = _HERE / "i18n_extra.json"
+    data = json.loads(path.read_text("utf-8")) if path.exists() else {}
+    return {k: data.get(k, {}) for k in ("en", "vi", "src")}
+
+
+def _bootstrap() -> str:
+    dump = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    runtime = (_HERE / "i18n_runtime.js").read_text("utf-8")
+    return f"globalThis.__SP_EN={dump(_load_en_map())};\nglobalThis.__SP_X={dump(_load_extra())};\n{runtime}\n"
 
 
 LANG_SWITCHER_COMPONENT = r'''
@@ -372,12 +395,7 @@ function SpLangSwitcher() {
 
 
 def apply_main(cjs: str) -> str:
-    # 1. Inject __SP_EN lookup right after "use strict";
-    if 'globalThis.__SP_EN=' not in cjs:
-        if cjs.startswith('"use strict";'):
-            cjs = '"use strict";' + _cjs_en_bootstrap() + cjs[len('"use strict";'):]
-        else:
-            cjs = _cjs_en_bootstrap() + cjs
+    bootstrap = 'globalThis.__SP_EN=' not in cjs
 
     # 2. Expand Zod language enums from ["zh","en"] -> ["zh","en","vi"]
     cjs = cjs.replace('const FI=g.z.enum(["zh","en"])', 'const FI=g.z.enum(["zh","en","vi"])')
@@ -416,6 +434,8 @@ def apply_main(cjs: str) -> str:
     elif old_orig in cjs:
         cjs = cjs.replace(old_orig, new_detect, 1)
 
+    cjs = _localize_leftovers(cjs)
+
     # 5. Localize common Workshop auto-download / game-dir error messages cleanly in 3 languages
     cjs = cjs.replace(
         'throw new Error("Hãy chọn thư mục game Silver Palace ở trang chủ trước khi tải mod.");',
@@ -426,6 +446,9 @@ def apply_main(cjs: str) -> str:
         't.core.deps?.log?.({zh:`自动下载/更新 Mod 失败（${mod.id}）：${em}`,vi:`Tải/cập nhật mod #${mod.id} thất bại: ${em}`,en:`Failed to download/update mod #${mod.id}: ${em}`})',
     )
 
+    if bootstrap:
+        head = '"use strict";' if cjs.startswith('"use strict";') else ''
+        cjs = head + _bootstrap() + cjs[len(head):]
     return cjs
 
 
@@ -645,9 +668,7 @@ def _wrap_custom_panels_with_t2(js: str) -> str:
 
 
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
-    # 1. Inject __SP_EN lookup & helpers once at top of module
-    if 'globalThis.__SP_EN=' not in js:
-        js = _js_en_bootstrap().replace("\n", nl) + js
+    bootstrap = 'globalThis.__SP_EN=' not in js
 
     # 2. Upgrade useT, useT$1, pick$1, pick$2 and inline t2/zh/en pickers to 3-way resolution
     js = js.replace(
@@ -719,8 +740,13 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
     )
     js = js.replace(
         'setLang: (lang) => set({ lang })',
-        'setLang: (lang) => { globalThis.__SP_APPLY_HTML_LANG?.(lang); set({ lang }); }',
+        'setLang: (lang) => { globalThis.__SP_APPLY_HTML_LANG?.(lang); set((s) => s.lang === lang ? { lang } : { lang, footer: void 0, toast: s.toast?.tone === "loading" ? s.toast : void 0 }); }',
     )
+    guard_anchor = 'var jsxRuntimeExports = requireJsxRuntime();'
+    if 'globalThis.__SP_GUARD(jsxRuntimeExports)' not in js:
+        assert js.count(guard_anchor) == 1, "i18n_multi jsx runtime anchor not found"
+        js = js.replace(guard_anchor, guard_anchor + nl + 'jsxRuntimeExports = globalThis.__SP_GUARD(jsxRuntimeExports);', 1)
+    js = _localize_leftovers(js)
     # 3b. Replace "children: \"Mọi nhân vật\"" and other raw VI bits in custom panels (preserve generic keys carefully)
     if 'const t2 = useT();' in js:
         pass
@@ -762,6 +788,8 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
         js = js[:di] + '/* @__PURE__ */ jsxRuntimeExports.jsx(SpLangSwitcher, {}),' + nl + '      ' + js[di:]
 
     # 7. Wrap our custom Silvernia panels with t2(zh, vi) so all 3 languages switch live
-    js = _wrap_custom_panels_with_t2(js)
+    if bootstrap:
+        js = _wrap_custom_panels_with_t2(js)
+    js = _UGC.sub(lambda m: m.group(1) if '"data-ugc"' in js[m.end():m.end() + 40] else m.group(1) + '"data-ugc": true, ', js)
 
-    return js
+    return _bootstrap().replace("\n", nl) + js if bootstrap else js

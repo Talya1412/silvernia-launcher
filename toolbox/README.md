@@ -1,6 +1,6 @@
 # Silvernia Launcher — Electron Patch Pipeline (`toolbox/`)
 
-Idempotent patching, verification, and ASAR packaging modules for **Silvernia Launcher v1.7.6.10**.
+Idempotent patching, verification, and ASAR packaging modules for **Silvernia Launcher v1.7.6.11**.
 
 | Module | Purpose |
 | --- | --- |
@@ -18,6 +18,11 @@ Idempotent patching, verification, and ASAR packaging modules for **Silvernia La
 | `vfx_engine.py` | Subtle GPU-composited obsidian-gold ambient VFX. |
 | `polish_vi.py` / `polish_vi_extra.py` | Natural Vietnamese localization strings for the `VI` locale option. |
 | `i18n_multi.py` / `i18n_en.json` | 3-language support (**English default / Vietnamese / Simplified Chinese**), Liquid Glass dropdown switcher & `od.load()`/`od.save()` hardening. |
+| `clipboard_paths.py` | Clipboard through main-process IPC and click-to-copy game/launcher paths. |
+| `diag_accuracy.py` | PAK mount confirmation from `sp_pak_mount.log`, stale engine log filtering, frame-generation state and the persistent event log. |
+| `workshop_detail.py` (+ `_main.js`, `_ui.js`, `.css`) | Full Workshop mod details (GameBanana / Nexus / Modulus) with tabs, safe rich text and translation. |
+| `i18n_runtime.js` / `i18n_extra.json` | Display-boundary translation runtime and the extra EN / VI / source-text dictionaries. |
+| `audit_i18n.cjs` / `audit_ignore.json` | i18n audit of the patched bundles; exits non-zero on unresolved user-visible strings. |
 | `pack.py` | Repacks `resources/app.asar`, injects Liquid Glass CSS & strict CSP, and verifies SHA-256 integrity. |
 | `testmfg.cjs` | AST parse checks, `ReShade.ini` round-trip tests, MFG 6× / FastBoot / conflict scanner / module assertions. |
 
@@ -31,4 +36,6 @@ node --check localized-preload.cjs
 node --check localized-index.cjs
 python pack.py
 node testmfg.cjs
+node audit_i18n.cjs localized-index-BKBZt0e8.js
+node audit_i18n.cjs localized-index.cjs
 ```
