@@ -23,6 +23,7 @@
 - **MFG 6× & DLSS 5** — One-click setup for Multi-Frame Generation (up to 6×), DLSS 5 Neural Rendering, and Ray Tracing, with smooth performance even on 8 GB GPUs.
 - **Filters & In-Game FPS Display** — Browse, save, and switch color filters directly in-game, and customize your in-game FPS counter (corner, size, color, frame time, and clock) with a live preview.
 - **Mod Manager & Workshop** — Download, install, update, toggle, and organize *Silver Palace* mods from Modulus, GameBanana, and Nexus Mods in one place. Switch outfits while playing, see mod conflicts, and back up your setup anytime.
+- **In-app mod details** — Full description, files, changelog, comments and credits from GameBanana, Nexus Mods and Modulus inside the launcher, with on-demand translation.
 - **FreeCam & Anti-Dither** — Built-in FreeCam, camera lock, and Anti-Dither so characters stay crisp up close for screenshots.
 - **Built-in Tools & Interactive Map** — Access *SilverPalaceTools* (gacha tracker, tier list, build planner, gift codes) and the *Silver Palace* interactive map & case guides right inside the launcher.
 - **Optional Language Patch & UID Hider** — Install the Vietnamese translation pack, hide or customize your on-screen UID, and swap in-game fonts for cleaner screenshots and videos.
@@ -34,7 +35,7 @@
 ## Quick Start
 
 1. Close *Silver Palace*.
-2. Download **`SilverniaLauncher-1.7.6.10.exe`** from [**Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest).
+2. Download **`SilverniaLauncher-1.7.6.11.exe`** from [**Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest).
 3. Run the launcher — it automatically locates your *Silver Palace* installation.
 4. Pick your graphics options or mods, then click **Launch Silver Palace**.
 

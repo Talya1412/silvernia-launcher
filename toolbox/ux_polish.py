@@ -35,7 +35,7 @@ const _uxDetectLang=s=>{const t=String(s||"");return/[\u4e00-\u9fff]/.test(t)?"z
 const _uxTranslateOne=async(txt,sl,tl="vi")=>{const src=String(txt||"").trim();if(!src)return"";const srcL=sl==="auto"?_uxDetectLang(src):(sl||"en");if(srcL===tl)return src;const ck=`v5|${srcL}->${tl}|${src}`;if(_uxTrCache.has(ck))return _uxTrCache.get(ck);const gKey=await _uxReadGeminiKey();if(gKey){const gm=await _uxGeminiTranslate(src,gKey,tl);if(gm){_uxTrCache.set(ck,gm);return gm}}const useVi=tl==="vi";const pre=useVi&&srcL==="en"?_uxPreNorm(src):src;const{out,toks}=useVi?_uxProtect(pre):{out:pre,toks:[]};const gl=l=>l==="zh"?"zh-CN":l;const url=`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${gl(srcL)}&tl=${gl(tl)}&dt=t&q=${encodeURIComponent(out)}`;const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),6500);try{const res=await fetch(url,{signal:ctl.signal,headers:{"User-Agent":"Mozilla/5.0"}});if(!res.ok)return src;const j=await res.json();const joined=Array.isArray(j?.[0])?j[0].map(p=>Array.isArray(p)?String(p[0]||""):"").join(""):"";const cleaned=useVi?_uxPostVi(_uxRestore(joined||out,toks)):String(joined||out).trim();if(cleaned)_uxTrCache.set(ck,cleaned);return cleaned||src}catch{return src}finally{clearTimeout(tm)}};
 n("silver:gemini-key-get",async()=>({ok:!0,hasKey:!!(await _uxReadGeminiKey())}));
 n("silver:gemini-key-set",async raw=>{const k=String(raw??"").trim();const fp=_uxGeminiKeyPath();if(!k){await w.rm(fp,{force:!0}).catch(()=>{});_uxTrCache.clear();return{ok:!0,hasKey:!1}}if(/\s/.test(k)||k.length<16||k.length>200)throw new Error("API key Gemini không hợp lệ.");await w.mkdir(B.dirname(fp),{recursive:!0});await w.writeFile(fp,k,"utf8");_uxTrCache.clear();return{ok:!0,hasKey:!0}});
-n("silver:translate-text",async o=>{const req=g.z.object({text:g.z.string().max(12000),sourceLang:g.z.enum(["en","zh","vi","auto"]).optional(),targetLang:g.z.enum(["vi","en","zh"]).optional()}).parse(o);const sl=req.sourceLang||"en";const tl=req.targetLang||"vi";const lines=req.text.split(/\r?\n/);const out=[];for(let i=0;i<lines.length;){let chunk="",j=i;while(j<lines.length&&chunk.length+lines[j].length+1<=1400){chunk+=(chunk?"\n":"")+lines[j];j++}if(!chunk.trim()){out.push(chunk)}else{const tr=await _uxTranslateOne(chunk,sl,tl);out.push(tr)}i=j}return{ok:!0,text:out.join("\n")}});
+n("silver:translate-text",async o=>{const req=g.z.object({text:g.z.string().max(12000),sourceLang:g.z.enum(["en","zh","vi","auto"]).optional(),targetLang:g.z.enum(["vi","en","zh"]).optional()}).parse(o);const sl=req.sourceLang||"en";const tl=req.targetLang||"vi";const lines=req.text.split(/\r?\n/);const out=[];const letters=v=>/[a-zA-Z\u4e00-\u9fff]{4}/.test(v);const oneLine=async ln=>{const tr=await _uxTranslateOne(ln,sl,tl);if(tr&&tr!==ln)return tr;if(!letters(ln))return ln;const r2=await _uxTranslateOne(ln,sl,tl);return r2&&r2!==ln?r2:ln};for(let i=0;i<lines.length;){let chunk="",j=i;while(j<lines.length&&chunk.length+lines[j].length+1<=1400){chunk+=(chunk?"\n":"")+lines[j];j++}if(!chunk.trim()){out.push(chunk);i=j;continue}const cl=chunk.split("\n");const tr=await _uxTranslateOne(chunk,sl,tl);const tlLines=tr.split("\n");if(tr!==chunk&&tlLines.length===cl.length){for(let k=0;k<cl.length;k++)if(tlLines[k]===cl[k]&&letters(cl[k]))tlLines[k]=await oneLine(cl[k]);out.push(tlLines.join("\n"))}else{const res=[];for(const ln of cl)res.push(ln.trim()?await oneLine(ln):ln);out.push(res.join("\n"))}i=j}return{ok:!0,text:out.join("\n")}});
 '''
 
 
@@ -106,7 +106,7 @@ RELEASE_NOTES_NEW = r'''function ReleaseNotes({ notes }) {
       });
       return;
     }
-    const cacheKey = "sp_rn_vi3_" + sig.length + "_" + Array.from(sig.slice(0, 120)).reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 0).toString(16);
+    const cacheKey = "sp_rn_vi4_" + sig.length + "_" + Array.from(sig.slice(0, 120)).reduce((h, c) => ((h * 31) + c.charCodeAt(0)) | 0, 0).toString(16);
     try {
       const hit = JSON.parse(localStorage.getItem(cacheKey) || "null");
       if (hit && hit.body) { setAutoVi({ key: sig, busy: false, title: hit.title || enLoc.title, body: hit.body }); return; }
@@ -123,8 +123,13 @@ RELEASE_NOTES_NEW = r'''function ReleaseNotes({ notes }) {
       (enLoc.body || zhLoc.body) ? window.silver.translateText({ text: enLoc.body || zhLoc.body, sourceLang: srcLang }).catch(() => null) : Promise.resolve(null)
     ]).then(([trT, trB]) => {
       if (!alive) return;
-      const nextT = (trT?.ok && trT.value?.text) ? trT.value.text : (enLoc.title || zhLoc.title);
-      const nextB = (trB?.ok && trB.value?.text) ? trB.value.text : (enLoc.body || zhLoc.body);
+      const srcT = enLoc.title || zhLoc.title, srcB = enLoc.body || zhLoc.body;
+      const nextT = (trT?.ok && trT.value?.text && trT.value.text.trim() !== srcT.trim()) ? trT.value.text : "";
+      const nextB = (trB?.ok && trB.value?.text && trB.value.text.trim() !== srcB.trim()) ? trB.value.text : "";
+      if (!nextB) {
+        setAutoVi({ key: sig, busy: false, title: "", body: "" });
+        return;
+      }
       setAutoVi({ key: sig, busy: false, title: nextT, body: nextB });
       try { localStorage.setItem(cacheKey, JSON.stringify({ title: nextT, body: nextB })); } catch {}
     });
@@ -177,7 +182,7 @@ function HotkeyAvoidGuide() {
 
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
     # 1. Replace ReleaseNotes with Tiếng Việt default + auto-translate
-    if 'sp_rn_vi3_' not in js:
+    if 'sp_rn_vi4_' not in js:
         start = js.find('function ReleaseNotes({ notes }) {')
         end_marker = '\n_enum(["zh", "en"]);'
         end = js.find(end_marker, start)

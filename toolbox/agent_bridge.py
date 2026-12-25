@@ -203,7 +203,9 @@ const _abStart = async () => {
 };
 n("silver:agent-bridge-status", async () => {
   const prefs = await _abReadPrefs();
-  return { enabled: prefs.enabled, running: _abInfo.running, host: _abInfo.host, port: _abInfo.port, startedAt: _abInfo.startedAt, stateFile: _abStateFile() };
+  const cliExe = B.join(B.dirname(m.app.getPath("exe")), "silvernia-cli.exe");
+  const cliPath = require("node:fs").existsSync(cliExe) ? cliExe : "";
+  return { enabled: prefs.enabled, running: _abInfo.running, host: _abInfo.host, port: _abInfo.port, startedAt: _abInfo.startedAt, stateFile: _abStateFile(), cliPath };
 });
 n("silver:agent-bridge-set-enabled", async (flag) => {
   const on = !!flag;
@@ -219,6 +221,7 @@ setTimeout(() => { _abReadPrefs().then((p) => { if (p.enabled) return _abStart()
 
 PANEL_COMPONENT = r'''
 function AgentBridgePanel() {
+  const t2 = useT();
   const lang = useStore((s) => s.lang);
   const [st, setSt] = reactExports.useState({ enabled: false, running: false, host: "127.0.0.1", port: 0, stateFile: "" });
   const [busy, setBusy] = reactExports.useState(false);
@@ -237,11 +240,14 @@ function AgentBridgePanel() {
     } finally { setBusy(false); }
   };
 
-  const copyCmd = async (txt, msg) => {
-    try {
-      await navigator.clipboard.writeText(txt);
-      useStore.getState().showToast("ok", msg, 2400);
-    } catch {}
+  const cli = st.cliPath ? (/\s/.test(st.cliPath) ? `"${st.cliPath}"` : st.cliPath) : "silvernia-cli.exe";
+  const cmdRow = (args, label, done) => {
+    const full = `${cli} ${args}`;
+    const copy = () => void spCopy(full, done);
+    return [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sp-md-code sp-ab-code", "data-ugc": true, title: full, onClick: copy, children: `silvernia-cli.exe ${args}` }, args),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", title: full, onClick: copy, children: label }, label)
+    ];
   };
 
   reactExports.useEffect(() => {
@@ -264,10 +270,8 @@ function AgentBridgePanel() {
           ? "Chỉ mở nội bộ 127.0.0.1 (cổng ngẫu nhiên + token 256-bit đổi mỗi lần mở, không CORS, không bao giờ lộ API key). Dùng kèm silvernia-cli.exe để kết nối AI agent qua CLI hoặc MCP stdio."
           : "Loopback-only 127.0.0.1 endpoint with a fresh 256-bit Bearer token per session (no CORS, never exposes API keys). Connects AI agents via silvernia-cli.exe (CLI or MCP stdio)." }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sp-ab-cmds", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { className: "sp-md-code", children: "silvernia-cli.exe status --json" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", onClick: () => void copyCmd("silvernia-cli.exe status --json", lang === "zh" ? "已复制 CLI 命令" : lang === "vi" ? "Đã sao chép lệnh CLI" : "Copied CLI command"), children: lang === "zh" ? "复制 CLI" : lang === "vi" ? "Copy CLI" : "Copy CLI" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { className: "sp-md-code", children: "silvernia-cli.exe mcp" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "obsidian", onClick: () => void copyCmd("silvernia-cli.exe mcp", lang === "zh" ? "已复制 MCP 命令" : lang === "vi" ? "Đã sao chép lệnh MCP" : "Copied MCP command"), children: lang === "zh" ? "复制 MCP" : lang === "vi" ? "Copy MCP" : "Copy MCP" })
+        cmdRow("status --json", t2("复制 CLI", "Sao chép CLI"), t2("已复制 CLI 命令", "Đã sao chép lệnh CLI")),
+        cmdRow("mcp", t2("复制 MCP", "Sao chép MCP"), t2("已复制 MCP 命令", "Đã sao chép lệnh MCP"))
       ] })
     ]
   });

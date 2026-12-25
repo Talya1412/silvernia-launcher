@@ -1,0 +1,59 @@
+[
+ {
+  "re": "蓝色星原|Azur|3DMigoto|XXMI|APMI|d3dx|azpack",
+  "flags": "i",
+  "reason": "Azur Promilia edition is not reachable in Silvernia Launcher"
+ },
+ {
+  "re": "^(涂山小玉|桃兔绮乐|春归觅处·月宿流虹|源千代|绯夜潜行|洛卿|阿比|羽梦颂歌|夏儿|星夜巡礼|末音|米砂|翠绿秘苑·胧月夜之纱|璐璐卡|红宝石|兰香子|姬瑟贝露|法兰塔|佩佩|星临者|绮夜誓仪|艾妮丝|忒拉拉|西芙莉雅|寒悠悠|枫糖|卡塔露|莉莉|米蒂|诺诺|芃芃)$",
+  "reason": "game data: character and outfit names (lookup table)"
+ },
+ {
+  "re": "^(未分类|排队中|下载中|已暂停|暂停中|取消中|已取消|待安装|安装中|已安装|失败)$",
+  "reason": "alias table used to match stored values"
+ },
+ {
+  "re": "^(马|功能|风景|人物|功能 Mod|B服启动脚本 - LuaAppOld|功能-反虚化v1\\.1|虚化自由视角 反虚化 脚本与插件 .*|pak 直接安装 direct install)$",
+  "reason": "match key or on-disk folder name, not display text"
+ },
+ {
+  "re": "^(中文|简体中文)$",
+  "reason": "language endonym in the language switcher"
+ },
+ {
+  "re": "^工具箱现在也支持《|^从这个版本起，一个工具箱同时管理|^一键开启 OptiScaler|^经官方启动器进入游戏。$|^所有改动都有备份，$|^随时还原。$",
+  "reason": "Azur Promilia fusion news and hero text, not shown in Silvernia Launcher"
+ },
+ {
+  "re": "^\\{0\\}万$",
+  "reason": "number suffix used only by the Chinese formatting branch"
+ },
+ {
+  "re": "^[12]层DLSS5白银之城均衡\\.ini$|^UI-隐藏UI$",
+  "reason": "on-disk file or match name, not display text"
+ },
+ {
+  "re": "^\\s+if \\(\\(\\$e -is ",
+  "reason": "PowerShell script source"
+ },
+ {
+  "re": "^这个文件夹是「白银之城画面工具箱」安装的|^要卸载，请在工具箱的 Mod 页关闭加载器",
+  "reason": "text of a marker file written into the game folder, not launcher UI"
+ },
+ {
+  "re": "^将以下 Markdown 更新日志",
+  "reason": "translation prompt sent to the model for Chinese output"
+ },
+ {
+  "re": "^中$",
+  "reason": "language switcher glyph"
+ },
+ {
+  "re": "^Tiếng Việt$",
+  "reason": "language endonym in the language switcher and release-note tabs"
+ },
+ {
+  "re": "^（失败：\\{0\\}）$|^\\; lỗi: \\{0\\}$",
+  "reason": "sentence fragment embedded inside the zh/vi sp_pak_mount diag sentence, never displayed standalone"
+ }
+]

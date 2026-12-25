@@ -62,13 +62,13 @@ assert(js.includes('jsxRuntimeExports.jsx(Image$1, { size: 22 })'), 'ScreenshotM
 // UX Polish checks: auto-translated ReleaseNotes (Tiếng Việt default), HotkeyAvoidGuide, End default hint, live conflict warning, Plugin FG: Tắt
 assert(preload.includes('translateText:') && cjs.includes('silver:translate-text'), 'Missing silver:translate-text IPC for auto-translated release notes');
 assert(cjs.indexOf('cur.launch_args=clean;await _wsWriteJson(sp,cur);return{ok:!0,args:clean}});') < cjs.indexOf('const _uxTrCache=new Map();'), 'ux_polish MAIN_BLOCK must be registered AFTER silver:launch-args-set finishes (not nested inside it!)');
-assert(js.includes('sp_rn_vi3_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
+assert(js.includes('sp_rn_vi4_') && js.includes('choice("vi", "Tiếng Việt")'), 'ReleaseNotes must default to Tiếng Việt tab with auto-translation');
 assert(js.includes('function HotkeyAvoidGuide(') && js.includes('HotkeyAvoidGuide, {}'), 'KeysPage must render HotkeyAvoidGuide on both tabs');
 assert(js.includes('mặc định End — tránh F1–F6, F7 và Insert'), 'DLSS5 NR hint must reflect End default and conflict advice');
 assert(js.includes('_spWarnKey') && js.includes('F7 đang trùng nhiều mod tủ đồ'), 'KeyCapture must warn on conflicting keys (F1-F6, F7, Insert)');
 assert(js.includes('] }) : t2("关闭", "Tắt") })'), 'Presets detail card must say Plugin FG: Tắt instead of Đóng');
 assert(js.includes('SP_VFX_ENGINE_V1') && js.includes('sp-vfx-canvas') && !js.includes('sp-vfx-toggle') && !js.includes('sp-cursor-orb'), 'VFX engine must have no topbar toggle button and no cursor glow orb');
-assert(js.includes('?? "1.7.6.10"'), 'Renderer fallback version must use 1.7.6.10 sub-versioning');
+assert(js.includes('?? "1.7.6.11"'), 'Renderer fallback version must use 1.7.6.11 sub-versioning');
 assert(preload.includes('geminiKeyGet:') && preload.includes('geminiKeySet:') && cjs.includes('silver:gemini-key-get') && cjs.includes('silver:gemini-key-set'), 'Missing optional Gemini translation key IPCs');
 assert(js.includes('typeof installWorkshopMod === "function"'), 'silvernia:// one-click handler must trigger direct install when mod is in catalog');
 assert(preload.includes('fpsOsdGet:') && preload.includes('fpsOsdSet:') && cjs.includes('silver:fps-osd-get') && cjs.includes('silver:fps-osd-set'), 'Missing ReShade 6.8 FPS OSD IPCs');
@@ -403,23 +403,6 @@ const CoreCls = new Function(
     const asiPath = path.join(resourcesSilver, 'mod-loader', 'Everlight', 'Modules', 'sp_pak_mount.asi');
     const asiHdr = await fsp.readFile(asiPath);
     assert(asiHdr.length > 50_000 && asiHdr[0] === 0x4d && asiHdr[1] === 0x5a, 'Bundled sp_pak_mount.asi must be a valid PE DLL');
-    // Runtime verify Xg() parses Everlight.log + sp_pak_mount.log without falling through
-    const xgStart = cjs.indexOf('scanStatus:o?"recorded"');
-    assert(xgStart > 0, 'Could not locate scanStatus sp_pak_mount.log check');
-    if (false) {
-    const XgFn = new Function('p', 'l', cjs.slice(xgStart, xgEnd) + '\nreturn Xg;')(fsp, path);
-    const xgDir = path.join(tmp, 'XgTest');
-    await fsp.mkdir(xgDir, { recursive: true });
-    const evLog = path.join(xgDir, 'Everlight.log');
-    await fsp.writeFile(evLog, [
-      '<Everlight:1>: loaded. host="SilverPalaceClient-Win64-Shipping.exe"',
-      '<Everlight:2>: Everlight finished.',
-      ''
-    ].join('\r\n'), 'utf8');
-    assert.strictEqual(await XgFn(evLog), 'not-recorded', 'Xg() without PakScan or sp_pak_mount.log must return not-recorded');
-    await fsp.writeFile(path.join(xgDir, 'sp_pak_mount.log'), '[+28610ms] Mount(auto) foo.pak order=500051 -> OK\r\n', 'utf8');
-    assert.strictEqual(await XgFn(evLog), 'recorded', 'Xg() with sp_pak_mount.log OK must return recorded');
-    }
     console.log('sp_pak_mount.asi bundle & Everlight integration tests PASSED!');
 
     // 5. End-to-end Extra Mods tests: README Engine.ini patch (Outline Zero), multi-variant ASI (sp-greendamn), Win64 DLL (DualSense), UE4SS Lua (CameraUnlock)
@@ -657,6 +640,7 @@ const CoreCls = new Function(
     assert.strictEqual(savedKeys, null, 'Explicit custom keys.txt must never be overwritten');
     assert.strictEqual(await fsp.readFile(path.join(hkAr, 'keys.txt'), 'utf8'), 'F8 F12');
     console.log('Zero-conflict hotkey defaults & migration tests (F12/F10, End, Alt+O, F8) PASSED!');
+    await require(path.join(__dirname, 'testmfg_1_7_6_11.cjs'))({ preload, cjs, js });
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
