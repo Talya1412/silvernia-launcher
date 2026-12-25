@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/Talya1412/silvernia-launcher?label=Download&color=D8B36A&style=for-the-badge)](https://github.com/Talya1412/silvernia-launcher/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#quick-start)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20VI%20%7C%20%E4%B8%AD%E6%96%87-5A4628?style=for-the-badge)](#features)
-[![License](https://img.shields.io/badge/License-MIT--NC-D8B36A?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/License-MPL--2.0-D8B36A?style=for-the-badge)](LICENSE)
 
 **A clean, all-in-one launcher for *Silver Palace* on Windows.**
 
@@ -35,7 +35,7 @@
 ## Quick Start
 
 1. Close *Silver Palace*.
-2. Download **`SilverniaLauncher-1.7.6.11.exe`** from [**Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest).
+2. Download **`SilverniaLauncher-1.7.6.11.exe`** from [Silvernia v1.7.6.11 Preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview).
 3. Run the launcher — it automatically locates your *Silver Palace* installation.
 4. Pick your graphics options or mods, then click **Launch Silver Palace**.
 
@@ -59,10 +59,22 @@ All shortcuts are chosen to avoid *Silver Palace* controls (`F1`–`F6`, `Alt + 
 
 ---
 
-## Credits & License
+## Credits
 
 - Built on [modulus-dot/silverpalace-toolbox](https://github.com/modulus-dot/silverpalace-toolbox) and [mavismmg/MFGAdaUnlock-RenoDx](https://github.com/mavismmg/MFGAdaUnlock-RenoDx).
 - Community tools: [SilverPalaceTools](https://silverpalacetools.com/vi) and [Silver Palace Wiki VN](https://silverpalacewikivietnam.com/).
-- Licensed under **[MIT-NC](LICENSE)** (free for personal and non-commercial community use).
+
+## License
+
+Copyright (c) 2026 Talya1412
+
+Silvernia's original source code is licensed under the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). The following notice applies to the source files in this repository unless a separate license applies.
+
+> This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Third-party code, binaries and assets retain their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details.
+
+This source package corresponds to [v1.7.6.11-preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview), commit [b02d9d6](https://github.com/Talya1412/silvernia-launcher/commit/b02d9d659b6eff43e2bca129101612cd16c3de66). Only the licensing metadata and documentation differ from the original tag.
+
 
 > Unofficial community launcher for *Silver Palace*, not affiliated with the game's developers.
