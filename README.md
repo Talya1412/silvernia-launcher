@@ -11,7 +11,7 @@
 
 **A clean, all-in-one launcher for *Silver Palace* on Windows.**
 
-[Download Latest](https://github.com/Talya1412/silvernia-launcher/releases/latest) · [Features](#features) · [Quick Start](#quick-start) · [In-Game Hotkeys](#in-game-hotkeys)
+[Download Latest](https://github.com/Talya1412/silvernia-launcher/releases/latest) · [Download Preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview) · [Features](#features) · [Quick Start](#quick-start) · [In-Game Hotkeys](#in-game-hotkeys)
 
 </div>
 
