@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webtab-ensure"
+description = "Enables the webtab_ensure command without any pre-configured scope."
+commands.allow = ["webtab_ensure"]
+
+[[permission]]
+identifier = "deny-webtab-ensure"
+description = "Denies the webtab_ensure command without any pre-configured scope."
+commands.deny = ["webtab_ensure"]

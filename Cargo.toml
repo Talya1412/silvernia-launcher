@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/silvernia-core", "app"]
+resolver = "2"
+
 [package]
 name = "silvernia-launcher"
 version = "1.7.6"

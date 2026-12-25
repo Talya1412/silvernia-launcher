@@ -1,0 +1,407 @@
+use super::inspect::Package;
+use super::units::{base_name, Unit, UnitKind};
+use super::{nfc_lower, sanitize_rel, ModsResult, TriState};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct PlanFile {
+    pub source: String,
+    pub dest: PathBuf,
+    pub size: u64,
+    pub sha256: String,
+    pub action: String,
+    // for ini-merge entries: target ini basename (engine.ini etc.) instead of a file copy
+    pub ini_merge: Option<IniMerge>,
+}
+
+#[derive(Clone, Debug)]
+pub struct IniMerge {
+    pub target_ini: PathBuf,
+    pub merge_text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct InstallPlan {
+    pub files: Vec<PlanFile>,
+    pub conflicts: Value,
+    pub warnings: Vec<Value>,
+    pub blocking: Vec<String>,
+    pub requires_restart: bool,
+    pub needs: Vec<String>,
+    pub roots: BTreeMap<String, PathBuf>,
+    pub mod_key: String,
+    pub mod_name: String,
+}
+
+impl InstallPlan {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "files": self.files.iter().map(|f| json!({
+                "source": f.source,
+                "dest": f.dest.to_string_lossy(),
+                "size": f.size,
+                "sha256": f.sha256,
+                "action": f.action,
+                "iniMerge": f.ini_merge.as_ref().map(|m| json!({"targetIni": m.target_ini.to_string_lossy()})),
+            })).collect::<Vec<_>>(),
+            "conflicts": self.conflicts,
+            "warnings": self.warnings,
+            "blocking": self.blocking,
+            "requiresRestart": self.requires_restart,
+            "needs": self.needs,
+            "modKey": self.mod_key,
+            "modName": self.mod_name,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GameLayout2 {
+    pub root: PathBuf,
+    pub bin_dir: PathBuf,
+}
+
+impl GameLayout2 {
+    pub fn paks_dir(&self) -> PathBuf {
+        self.root.join("SilverPalace").join("Content").join("Paks")
+    }
+    pub fn aurora_mods(&self) -> PathBuf {
+        self.paks_dir().join("AuroraMods")
+    }
+    pub fn library(&self) -> PathBuf {
+        PathBuf::from(format!("{}.ToolboxMods", self.root.to_string_lossy()))
+    }
+    pub fn spf_dir(&self) -> PathBuf {
+        self.aurora_mods().join("_SPF")
+    }
+    pub fn ue5_config(&self) -> PathBuf {
+        self.root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient")
+    }
+}
+
+pub fn dest_for(unit: &Unit, game: &GameLayout2, lib_mod_dir: &Path) -> PathBuf {
+    match unit.kind {
+        UnitKind::Pak | UnitKind::SpfMod => lib_mod_dir.to_path_buf(),
+        UnitKind::Asi | UnitKind::SpfPlugin => game.bin_dir.clone(),
+        UnitKind::Ue4ssLua => game.bin_dir.join("ue4ss").join("Mods"),
+        UnitKind::Ue4ssRuntime => game.bin_dir.clone(),
+        UnitKind::ProxyDll => game.bin_dir.clone(),
+        UnitKind::EngineIni => game.ue5_config(),
+        _ => lib_mod_dir.to_path_buf(),
+    }
+}
+
+pub fn mod_key_for(name: &str) -> String {
+    crate::status::sha256_bytes(name.to_lowercase().as_bytes())[..16].to_string()
+}
+
+// receipt ownership lookup: returns the sha256 the owning receipt recorded for dest
+pub fn receipt_owner(user_data: &Path, dest: &Path) -> Option<String> {
+    let dir = super::apply::receipts_dir(user_data);
+    let rd = std::fs::read_dir(&dir).ok()?;
+    let want = dest.to_string_lossy().replace('/', "\\").to_lowercase();
+    for e in rd.flatten() {
+        if !e.path().extension().map(|x| x == "json").unwrap_or(false) {
+            continue;
+        }
+        if let Some(v) = crate::readers::read_json_file(&e.path()) {
+            if let Some(files) = v["files"].as_array() {
+                for f in files {
+                    let d = f["dest"].as_str().unwrap_or("").replace('/', "\\").to_lowercase();
+                    if d == want {
+                        return f["sha256"].as_str().map(String::from);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub struct PlanCtx<'a> {
+    pub user_data: &'a Path,
+    pub allow_replace: &'a [PathBuf],
+    // identify proxy dll ownership: slot -> owner tag ("everlight", "other-loader", ...)
+    pub proxy_owner: &'a dyn Fn(&Path) -> Option<String>,
+}
+
+pub fn plan(
+    package: &Package,
+    choices: &BTreeMap<String, Vec<String>>,
+    game: &GameLayout2,
+    mod_name: &str,
+    ctx: &PlanCtx,
+) -> ModsResult<InstallPlan> {
+    let lib = game.library();
+    let lib_mod_dir = lib.join(mod_name);
+    let mut files: Vec<PlanFile> = vec![];
+    let warnings = package.warnings.clone();
+    let mut blocking: Vec<String> = vec![];
+    let mut needs = vec![];
+    let mut requires_restart = false;
+
+    let mut excluded_dirs: Vec<String> = vec![];
+    for c in &package.choices {
+        let chosen = choices.get(&c.id).cloned().unwrap_or_else(|| c.default.clone());
+        if c.kind == "choose-one" {
+            for opt in &c.options {
+                if !chosen.contains(opt) {
+                    excluded_dirs.push(opt.to_lowercase());
+                }
+            }
+        } else if chosen.is_empty() {
+            excluded_dirs.extend(c.options.iter().map(|o| o.to_lowercase()));
+        }
+    }
+    let excluded = |rel: &str| {
+        let low = rel.to_lowercase().replace('/', "\\");
+        excluded_dirs.iter().any(|d| !d.is_empty() && (low == *d || low.starts_with(&format!("{}\\", d))))
+    };
+
+    // item 9: duplicate destination = blocking error, tracked case-folded
+    let mut dest_seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+
+    for unit in &package.units {
+        if unit.kind == UnitKind::Xxmi || unit.kind == UnitKind::Exe {
+            continue;
+        }
+        if excluded(&unit.dir) {
+            continue;
+        }
+        if unit.kind == UnitKind::SpfPlugin || unit.kind == UnitKind::SpfMod {
+            let spf_present = game.bin_dir.join("spf.asi").exists() || game.bin_dir.join("SPF.asi").exists();
+            if !spf_present && !needs.contains(&"spf".to_string()) {
+                needs.push("spf".into());
+            }
+        }
+        let dest_root = dest_for(unit, game, &lib_mod_dir);
+        roots.insert(format!("{:?}", unit.kind), dest_root.clone());
+
+        // proxy dll slots owned by another loader block
+        if unit.kind == UnitKind::ProxyDll {
+            for f in &unit.files {
+                let base = base_name(f);
+                let slot = game.bin_dir.join(base);
+                if slot.exists() {
+                    if let Some(owner) = (ctx.proxy_owner)(&slot) {
+                        if owner != "everlight" && owner != "silvernia" {
+                            blocking.push(format!("proxy slot {} owned by another loader ({})", base, owner));
+                        }
+                    }
+                }
+            }
+        }
+
+        // engine ini units become section merges, never whole-file replacement
+        if unit.kind == UnitKind::EngineIni {
+            for f in &unit.files {
+                if excluded(f) {
+                    continue;
+                }
+                let low = base_name(f).to_lowercase();
+                let target = game.ue5_config().join(match low.as_str() {
+                    "engine.ini" => "Engine.ini",
+                    "input.ini" => "Input.ini",
+                    "gameusersettings.ini" => "GameUserSettings.ini",
+                    "scalability.ini" => "Scalability.ini",
+                    "game.ini" => "Game.ini",
+                    _ => base_name(f),
+                });
+                files.push(PlanFile {
+                    source: f.clone(),
+                    dest: target.clone(),
+                    size: package.listing.entries.iter().find(|e| e.rel == *f).map(|e| e.size).unwrap_or(0),
+                    sha256: String::new(),
+                    action: "ini-merge".into(),
+                    ini_merge: Some(IniMerge { target_ini: target, merge_text: String::new() }),
+                });
+            }
+            continue;
+        }
+
+        for f in &unit.files {
+            if excluded(f) {
+                continue;
+            }
+            let rel = sanitize_rel(f)?;
+            let base = base_name(f);
+            let dest = if unit.kind == UnitKind::Pak || unit.kind == UnitKind::SpfMod {
+                let within = rel.strip_prefix(unit.dir.replace('/', "\\")).unwrap_or(rel.as_path());
+                lib_mod_dir.join(within)
+            } else if unit.kind == UnitKind::Ue4ssLua {
+                // item 10: keep the real relative tree under Mods/<name>: everything
+                // after the mods/<name>/ component of the source path is preserved
+                let modname = unit.meta["name"].as_str().unwrap_or(&unit.stem);
+                let rstr = rel.to_string_lossy().replace('\\', "/");
+                let low = rstr.to_lowercase();
+                let anchor = format!("mods/{}/", modname.to_lowercase());
+                let within = if let Some(idx) = low.find(&anchor) {
+                    rstr[idx + anchor.len()..].to_string()
+                } else {
+                    rel.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
+                };
+                dest_root.join(modname).join(within)
+            } else if unit.kind == UnitKind::Asi {
+                // item 10: plugins tree preserved when the source carries one
+                let low = rel.to_string_lossy().to_lowercase().replace('/', "\\");
+                if let Some(idx) = low.find("plugins\\") {
+                    let sub = rel.to_string_lossy().replace('/', "\\")[idx + 8..].to_string();
+                    game.bin_dir.join("plugins").join(sub)
+                } else {
+                    dest_root.join(base)
+                }
+            } else {
+                dest_root.join(base)
+            };
+            let key = nfc_lower(&dest.to_string_lossy());
+            if let Some(first) = dest_seen.get(&key) {
+                blocking.push(format!("two units map to the same destination: {} and {} -> {}", first, f, dest.display()));
+                continue;
+            }
+            dest_seen.insert(key, f.clone());
+
+            let size = package.listing.entries.iter().find(|e| e.rel == *f).map(|e| e.size).unwrap_or(0);
+            // item 4: replace only when receipt-owned or explicitly allowed; identical = skip
+            let action = if dest.exists() {
+                let existing_hash = super::apply::sha256_file(&dest)?;
+                let owned = receipt_owner(ctx.user_data, &dest).map(|h| h == existing_hash).unwrap_or(false);
+                let allowed = ctx.allow_replace.iter().any(|p| p == &dest);
+                if owned || allowed {
+                    requires_restart = true;
+                    "replace"
+                } else {
+                    blocking.push(format!("conflict-existing-file: {}", dest.display()));
+                    "conflict-existing-file"
+                }
+            } else {
+                "create"
+            };
+            files.push(PlanFile {
+                source: f.clone(),
+                dest,
+                size,
+                sha256: String::new(),
+                action: action.into(),
+                ini_merge: None,
+            });
+        }
+    }
+
+    // item 10: the 1.7.6.11 extra-mods registry (_wsInstallExtraFromPath) is not ported;
+    // asi installs must refuse rather than half-register
+    if package.units.iter().any(|u| u.kind == UnitKind::Asi) {
+        blocking.push("extra-registry-not-ported: asi install requires the 1.7.6.11 extra-mods registry, not yet ported".to_string());
+    }
+    if files.iter().any(|f| f.action == "replace") {
+        requires_restart = true;
+    }
+    // item 13: `no` only when every enabled container index was read. there is no utoc
+    // index parser in the engine yet, so any deployed container is unreadable -> unknown.
+    let mut unreadable: Vec<String> = vec![];
+    let am = game.aurora_mods();
+    if am.is_dir() {
+        let mut stack = vec![am.clone()];
+        while let Some(d) = stack.pop() {
+            if let Ok(rd) = std::fs::read_dir(&d) {
+                for e in rd.flatten() {
+                    let ep = e.path();
+                    if ep.is_dir() {
+                        stack.push(ep);
+                    } else if ep.extension().map(|x| x == "utoc").unwrap_or(false) {
+                        unreadable.push(ep.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+    }
+    let status = if unreadable.is_empty() { TriState::No } else { TriState::Unknown };
+    let conflicts = json!({"status": status.to_json(), "groups": [], "unreadable": unreadable});
+    Ok(InstallPlan {
+        files,
+        conflicts,
+        warnings,
+        blocking,
+        requires_restart,
+        needs,
+        roots,
+        mod_key: mod_key_for(mod_name),
+        mod_name: mod_name.to_string(),
+    })
+}
+
+// item 13: conflicts are computed after extraction to staging, sha256 filled in.
+// identical-content destinations downgrade to skip-identical here, where hashes exist.
+pub fn finalize_plan_conflicts(
+    plan: &mut InstallPlan,
+    extract: &dyn Fn(&str, &Path) -> ModsResult<()>,
+    game: &GameLayout2,
+    user_data: &Path,
+) -> ModsResult<()> {
+    let staging = std::env::temp_dir().join(format!("sln-planhash-{}", std::process::id()));
+    std::fs::create_dir_all(&staging)?;
+    struct G(PathBuf);
+    impl Drop for G {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _g = G(staging.clone());
+    let mut staged_hashes: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    for (i, pf) in plan.files.iter().enumerate() {
+        if pf.action == "ini-merge" {
+            continue;
+        }
+        let stage = staging.join(format!("{:06}", i));
+        extract(&pf.source, &stage)?;
+        let hash = super::apply::sha256_file(&stage)?;
+        let len = std::fs::metadata(&stage).map(|m| m.len())?;
+        staged_hashes.insert(pf.source.clone(), (hash, len));
+    }
+    let mut identical = 0usize;
+    for pf in plan.files.iter_mut() {
+        if let Some((h, len)) = staged_hashes.get(&pf.source) {
+            pf.sha256 = h.clone();
+            if (pf.action.starts_with("conflict") || pf.action == "replace" || pf.action == "create") && pf.dest.exists() {
+                let dh = super::apply::sha256_file(&pf.dest)?;
+                if dh == *h && pf.size == *len {
+                    // identical content is never a blocking conflict
+                    pf.action = "skip-identical".into();
+                    identical += 1;
+                }
+            }
+        }
+    }
+    if identical > 0 {
+        plan.blocking.retain(|b| {
+            // drop blocking entries whose file turned out identical
+            !plan.files.iter().any(|f| f.action == "skip-identical" && b.contains(&*f.dest.to_string_lossy().to_string()))
+        });
+    }
+    // conflict scan: read utoc indexes of the staged pak sets of this mod and the
+    // enabled mods, using the shared conflict base
+    let conflicts = super::conflicts::compute_conflicts(&game.root, user_data, true);
+    plan.conflicts = conflicts;
+    Ok(())
+}
+
+pub fn stem_priority(stem: &str) -> i64 {
+    let re = regex::Regex::new(r"_(\d+)_P$").unwrap();
+    re.captures(stem)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+pub fn priority_stem(stem: &str, prio: i64) -> String {
+    let re = regex::Regex::new(r"_(\d+)_P$").unwrap();
+    let base = re.replace(stem, "").to_string();
+    format!("{}_{}_P", base, prio)
+}
+
+pub fn strip_priority(stem: &str) -> String {
+    let re = regex::Regex::new(r"_(\d+)_P$").unwrap();
+    re.replace(stem, "").to_string()
+}

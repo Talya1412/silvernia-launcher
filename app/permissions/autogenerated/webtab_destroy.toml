@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webtab-destroy"
+description = "Enables the webtab_destroy command without any pre-configured scope."
+commands.allow = ["webtab_destroy"]
+
+[[permission]]
+identifier = "deny-webtab-destroy"
+description = "Denies the webtab_destroy command without any pre-configured scope."
+commands.deny = ["webtab_destroy"]

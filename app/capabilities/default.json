@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-webview",
+  "description": "capabilities for the local main webview",
+  "webviews": ["main"],
+  "local": true,
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-scale-factor",
+    "allow-ipc",
+    "allow-webtab-ensure",
+    "allow-webtab-bounds",
+    "allow-webtab-navigate",
+    "allow-webtab-destroy",
+    "allow-webtab-go",
+    "allow-webtab-eval",
+    "allow-webtab-can-go-back"
+  ]
+}

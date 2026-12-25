@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-webtab-navigate"
+description = "Enables the webtab_navigate command without any pre-configured scope."
+commands.allow = ["webtab_navigate"]
+
+[[permission]]
+identifier = "deny-webtab-navigate"
+description = "Denies the webtab_navigate command without any pre-configured scope."
+commands.deny = ["webtab_navigate"]

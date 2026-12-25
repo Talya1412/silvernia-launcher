@@ -1,0 +1,19 @@
+[package]
+name = "silvernia"
+version = "2.0.0"
+edition = "2021"
+description = "Silvernia Launcher 2.0 (Tauri)"
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+tauri = { version = "=2.13.1", features = ["unstable"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+silvernia-core = { path = "../crates/silvernia-core" }
+tauri-plugin-single-instance = "=2.5.5"
+
+[features]
+testing = []

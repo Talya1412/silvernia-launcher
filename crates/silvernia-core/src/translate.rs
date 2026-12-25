@@ -1,0 +1,332 @@
+use regex::Regex;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+static CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+fn cache_get(k: &str) -> Option<String> {
+    CACHE.lock().ok()?.as_ref()?.get(k).cloned()
+}
+fn cache_put(k: String, v: String) {
+    if let Ok(mut g) = CACHE.lock() {
+        g.get_or_insert_with(std::collections::HashMap::new).insert(k, v);
+    }
+}
+
+fn pre_norm(s: &str) -> String {
+    let rules: &[(&str, &str)] = &[
+        (r"____+", " - "),
+        (r"(?i)(?-u:\b)stock[- ]bust(?-u:\b)", "default bust size"),
+        (r"(?i)(?-u:\b)thicc[- ]body(?-u:\b)", "curvier body"),
+        (r"(?i)(?-u:\b)Bedroom Eyes(?-u:\b)", "alluring sleepy eyes"),
+        (r"(?i)(?-u:\b)Keybind Unlocker(?-u:\b)", "hotkey unlocker"),
+        (r"(?i)(?-u:\b)Treasure Highlight(?-u:\b)", "treasure radar"),
+        (r"(?i)(?-u:\b)pure PAK(?-u:\b)", "standalone PAK file"),
+        (r"(?i)(?-u:\b)body mesh(?-u:\b)", "character 3D mesh"),
+        (r"(?i)(?-u:\b)triangles(?-u:\b)", "polygons"),
+        (r"(?i)(?-u:\b)retexture(?-u:\b)", "recolor textures"),
+        (r"(?i)(?-u:\b)minimap(?-u:\b)", "mini-map"),
+        (r"(?i)(?-u:\b)Hot Spring(?-u:\b)", "onsen bath"),
+        (r"(?i)(?-u:\b)Battle Damage(?-u:\b)", "battle-worn outfit"),
+        (r"(?i)(?-u:\b)Braless(?-u:\b)", "no bra"),
+        (r"(?i)(?-u:\b)Skirtless(?-u:\b)", "no skirt"),
+    ];
+    let mut out = s.to_string();
+    for (pat, rep) in rules {
+        if let Ok(re) = Regex::new(pat) {
+            out = re.replace_all(&out, *rep).to_string();
+        }
+    }
+    out
+}
+
+fn post_vi(s: &str) -> String {
+    let rules: &[(&str, &str)] = &[
+        (r"(?i)Danh mục:\s*Da(?-u:\b)", "Danh mục: Trang phục"),
+        (r"(?i)Thể loại:\s*Trò chơi(?-u:\b)", "Danh mục: Lối chơi"),
+        (r"(?i)Khác/Khác", "Khác"),
+        (r"(?i)(?-u:\b)Mắt phòng ngủ(?-u:\b)", "Mắt quyến rũ"),
+        (r"(?i)(?-u:\b)trình mở khóa liên kết phím(?-u:\b)", "Mở khóa gán phím"),
+        (r"(?i)(?-u:\b)hình tam giác(?-u:\b)", "đa giác"),
+        (r"(?i)(?-u:\b)lưới cơ thể(?-u:\b)", "mô hình cơ thể"),
+        (r"(?i)(?-u:\b)bản đồ nhỏ(?-u:\b)", "minimap"),
+        (r"(?i)(?-u:\b)định dạng PAK thuần túy(?-u:\b)", "tệp PAK thuần"),
+        (r"(?i)(?-u:\b)không có áo ngực(?-u:\b)", "không áo lót"),
+        (r"(?i)(?-u:\b)Cởi váy(?-u:\b)", "Bỏ váy"),
+        (r"(?-u:\b)Muning(?-u:\b)", "Munin"),
+        (r"(?i)(?-u:\b)Máy Nước Nóng(?-u:\b)", "Suối nước nóng"),
+        (r"(?i)(?-u:\b)tập tin(?-u:\b)", "tệp"),
+        (r"(?i)(?-u:\b)bộ công cụ(?-u:\b)", "launcher"),
+        (r"(?i)(?-u:\b)chìa khóa(?-u:\b)", "phím tắt"),
+        (r"\s+([,.;:!?])", "$1"),
+        (r"[ \t]{2,}", " "),
+    ];
+    let mut out = s.to_string();
+    for (pat, rep) in rules {
+        if let Ok(re) = Regex::new(pat) {
+            out = re.replace_all(&out, *rep).to_string();
+        }
+    }
+    out.trim().to_string()
+}
+
+fn protect(s: &str) -> (String, Vec<String>) {
+    let mut toks: Vec<String> = Vec::new();
+    let mut out = s.to_string();
+    if let Ok(re) = Regex::new(r"(?i)(?-u:\b)(Author|Tác giả)\s*[:：]\s*([^|\r\n]{1,64})") {
+        let caps: Vec<(String, String)> = re.captures_iter(&out.clone()).map(|c| (c[0].to_string(), c[2].trim().to_string())).collect();
+        for (whole, name) in caps {
+            toks.push(name);
+            let replacement = format!("Tác giả: __SPTK{}__", toks.len() - 1);
+            out = out.replacen(&whole, &replacement, 1);
+        }
+    }
+    if let Ok(re) = Regex::new(r"(?i)(?-u:\b)Category\s*[:：]\s*(Skins?|Gameplay|Misc/Other|Other/Misc|Misc|Other|UI|GUI|HUD|Tools?|Utilities|Characters?|Textures?|Presets?|ReShade|Shaders?|Audio|Sound|Patches|Fixes)(?-u:\b)") {
+        let caps: Vec<String> = re.captures_iter(&out.clone()).map(|c| c[0].to_string()).collect();
+        for whole in caps {
+            if let Some(c) = re.captures(&whole) {
+                let cat = c[1].to_lowercase();
+                let vi = if cat.starts_with("skin") {
+                    "Trang phục"
+                } else if cat == "gameplay" {
+                    "Lối chơi"
+                } else if cat == "ui" || cat == "gui" || cat == "hud" {
+                    "Giao diện"
+                } else if cat.starts_with("tool") || cat == "utilities" {
+                    "Công cụ"
+                } else if cat.starts_with("char") {
+                    "Nhân vật"
+                } else if cat.starts_with("tex") {
+                    "Texture"
+                } else if cat == "audio" || cat == "sound" {
+                    "Âm thanh"
+                } else if cat == "patches" || cat == "fixes" {
+                    "Bản vá"
+                } else if cat == "presets" || cat == "reshade" || cat == "shaders" {
+                    "Cấu hình đồ họa"
+                } else {
+                    "Khác"
+                };
+                out = out.replacen(&whole, &format!("Danh mục: {}", vi), 1);
+            }
+        }
+    }
+    if let Ok(re) = Regex::new(r"(?i)(?-u:\b)Source\s*[:：]") {
+        out = re.replace_all(&out, "Nguồn:").to_string();
+    }
+    let tok_patterns = [
+        r"https?://\S+",
+        r"(?-u:\b)(?:Ctrl|Shift|Alt)\+(?:Ctrl|Shift|Alt\+)*[A-Za-z0-9\[\]\\]+",
+        r"(?-u:\b)(?:F(?:1[0-2]|[1-9])|Home|End|Insert|Backspace|Delete|Escape|Anti-Dither|FreeCam|Hot\s?Reload|AutoReload|ReShade|DLSS5|DLSS|MFG|PAK|Mod|Overlay|MuninMenu|BenthamMenu|Bilibili|LuaAppOld|SpLocalContent|GameBanana|Nexus Mods)(?-u:\b)",
+    ];
+    for pat in tok_patterns {
+        if let Ok(re) = Regex::new(pat) {
+            let matches: Vec<String> = re.find_iter(&out.clone()).map(|m| m.as_str().to_string()).collect();
+            for m2 in matches {
+                toks.push(m2.clone());
+                out = out.replacen(&m2, &format!("__SPTK{}__", toks.len() - 1), 1);
+            }
+        }
+    }
+    (out, toks)
+}
+
+fn restore(s: &str, toks: &[String]) -> String {
+    if let Ok(re) = Regex::new(r"(?i)__\s*SPTK\s*(\d+)\s*__") {
+        re.replace_all(s, |caps: &regex::Captures| {
+            let idx: usize = caps[1].parse().unwrap_or(usize::MAX);
+            toks.get(idx).cloned().unwrap_or_else(|| caps[0].to_string())
+        })
+        .to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn detect_lang(s: &str) -> &'static str {
+    if Regex::new(r"[\u{4e00}-\u{9fff}]").unwrap().is_match(s) {
+        "zh"
+    } else if Regex::new(r"(?i)[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]").unwrap().is_match(s) {
+        "vi"
+    } else {
+        "en"
+    }
+}
+
+fn read_gemini_key(ctx: &crate::readers::Ctx) -> String {
+    if let Ok(k) = std::env::var("GEMINI_API_KEY") {
+        if !k.is_empty() {
+            return k.trim().to_string();
+        }
+    }
+    let fp = ctx.user_data.join("gemini-api-key.txt");
+    if let Ok(raw) = std::fs::read_to_string(&fp) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return String::new();
+        }
+        if let Some(enc) = raw.strip_prefix("enc:") {
+            if let Some(dec) = crate::dpapi::decrypt_base64(enc) {
+                let dec = dec.trim().to_string();
+                return if dec.len() >= 16 { dec } else { String::new() };
+            }
+            return String::new();
+        }
+        return if raw.len() >= 16 { raw.to_string() } else { String::new() };
+    }
+    String::new()
+}
+
+fn gemini_translate(txt: &str, key: &str, tl: &str) -> String {
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key={}",
+        urlenc(key)
+    );
+    let inst = match tl {
+        "en" => "Translate the following Markdown release notes or mod text into natural, concise English for gamers. Keep Markdown structure (##, -, **, backticks), proper nouns, usernames, URLs, hotkeys (F1-F12, Alt+O, End...), filenames, and technical terms intact. Return ONLY the translation:\n\n",
+        "zh" => "将以下 Markdown 更新日志或 Mod 文本翻译为自然简洁的简体中文。保留 Markdown 结构（##、-、**、反引号）、专有名词、用户名、URL、快捷键、文件名及技术术语。仅返回译文：\n\n",
+        _ => "Dịch đoạn sau sang tiếng Việt tự nhiên, súc tích chuẩn cộng đồng mod game. Giữ nguyên tên riêng, username, URL, phím tắt (F1-F12, Alt+O, End...), tên tệp và thuật ngữ như Bikini, Gothic, PAK, ReShade, DLSS5, FreeCam, Anti-Dither, UI, HUD, FPS, UID. Chỉ trả về bản dịch:\n\n",
+    };
+    let body = json!({
+        "contents": [{"parts": [{"text": format!("{}{}", inst, txt)}]}],
+        "generationConfig": {"temperature": 0.15}
+    });
+    let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(9000))).build().new_agent();
+    let Ok(mut resp) = agent.post(&url).header("Content-Type", "application/json").send_json(&body) else { return String::new() };
+    let Ok(j) = resp.body_mut().read_json::<Value>() else { return String::new() };
+    let out = j.pointer("/candidates/0/content/parts/0/text").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    if tl == "vi" { post_vi(&out) } else { out }
+}
+
+fn urlenc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn gtx_translate(text: &str, sl: &str, tl: &str) -> Option<String> {
+    fn gl(l: &str) -> &str { if l == "zh" { "zh-CN" } else { l } }
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
+        gl(sl),
+        gl(tl),
+        urlenc(text)
+    );
+    let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(6500))).build().new_agent();
+    let mut resp = agent.get(&url).header("User-Agent", "Mozilla/5.0").call().ok()?;
+    if resp.status() != 200 {
+        return None;
+    }
+    let j = resp.body_mut().read_json::<Value>().ok()?;
+    let arr = j.get(0)?.as_array()?;
+    let mut joined = String::new();
+    for part in arr {
+        if let Some(p) = part.as_array() {
+            if let Some(t) = p.first().and_then(|x| x.as_str()) {
+                joined.push_str(t);
+            }
+        }
+    }
+    Some(joined)
+}
+
+fn translate_one(txt: &str, sl: &str, tl: &str, ctx: &crate::readers::Ctx) -> String {
+    let src = txt.trim();
+    if src.is_empty() {
+        return String::new();
+    }
+    let src_l = if sl == "auto" { detect_lang(src) } else { sl };
+    if src_l == tl {
+        return src.to_string();
+    }
+    let ck = format!("v5|{}->{}|{}", src_l, tl, src);
+    if let Some(hit) = cache_get(&ck) {
+        return hit;
+    }
+    let gkey = read_gemini_key(ctx);
+    if !gkey.is_empty() {
+        let gm = gemini_translate(src, &gkey, tl);
+        if !gm.is_empty() {
+            cache_put(ck, gm.clone());
+            return gm;
+        }
+    }
+    let use_vi = tl == "vi";
+    let pre = if use_vi && src_l == "en" { pre_norm(src) } else { src.to_string() };
+    let (out, toks) = if use_vi { protect(&pre) } else { (pre.clone(), vec![]) };
+    let result = match gtx_translate(&out, src_l, tl) {
+        Some(joined) => {
+            let cleaned = if use_vi { post_vi(&restore(&(if joined.is_empty() { out.clone() } else { joined }), &toks)) } else { joined.trim().to_string() };
+            if cleaned.is_empty() { src.to_string() } else { cleaned }
+        }
+        None => src.to_string(),
+    };
+    if !result.is_empty() && result != src {
+        cache_put(ck, result.clone());
+    }
+    if result.is_empty() { src.to_string() } else { result }
+}
+
+fn has_letters(v: &str) -> bool {
+    Regex::new(r"[a-zA-Z\u{4e00}-\u{9fff}]{4}").unwrap().is_match(v)
+}
+
+pub fn translate_text(ctx: &crate::readers::Ctx, argv: &[Value]) -> Value {
+    let args = argv.first().cloned().unwrap_or_else(|| json!({}));
+    let args = &args;
+    let text = args.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(12000).collect::<String>();
+    let sl = args.get("sourceLang").and_then(|x| x.as_str()).unwrap_or("en").to_string();
+    let tl = args.get("targetLang").and_then(|x| x.as_str()).unwrap_or("vi").to_string();
+    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let mut out: Vec<String> = vec![];
+    let one_line = |ln: &str| -> String {
+        let tr = translate_one(ln, &sl, &tl, ctx);
+        if !tr.is_empty() && tr != ln {
+            return tr;
+        }
+        if !has_letters(ln) {
+            return ln.to_string();
+        }
+        let r2 = translate_one(ln, &sl, &tl, ctx);
+        if !r2.is_empty() && r2 != ln { r2 } else { ln.to_string() }
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        let mut chunk = String::new();
+        let mut j = i;
+        while j < lines.len() && chunk.len() + lines[j].len() < 1400 {
+            if !chunk.is_empty() {
+                chunk.push('\n');
+            }
+            chunk.push_str(lines[j]);
+            j += 1;
+        }
+        if chunk.trim().is_empty() {
+            out.push(chunk);
+            i = j;
+            continue;
+        }
+        let cl: Vec<&str> = chunk.split('\n').collect();
+        let tr = translate_one(&chunk, &sl, &tl, ctx);
+        let tl_lines: Vec<&str> = tr.split('\n').collect();
+        if tr != chunk && tl_lines.len() == cl.len() {
+            let mut fixed: Vec<String> = tl_lines.iter().map(|s| s.to_string()).collect();
+            for k in 0..cl.len() {
+                if fixed[k] == cl[k] && has_letters(cl[k]) {
+                    fixed[k] = one_line(cl[k]);
+                }
+            }
+            out.push(fixed.join("\n"));
+        } else {
+            let res: Vec<String> = cl.iter().map(|ln| if ln.trim().is_empty() { ln.to_string() } else { one_line(ln) }).collect();
+            out.push(res.join("\n"));
+        }
+        i = j;
+    }
+    json!({"ok": true, "text": out.join("\n")})
+}
