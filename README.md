@@ -72,7 +72,7 @@ Silvernia's original source code is licensed under the [Mozilla Public License 2
 
 > This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Third-party code, binaries and assets retain their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details.
+Third-party code, binaries and assets retain their own terms.
 
 This source package corresponds to [v1.7.6.11-preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview), commit [b02d9d6](https://github.com/Talya1412/silvernia-launcher/commit/b02d9d659b6eff43e2bca129101612cd16c3de66). Only the licensing metadata and documentation differ from the original tag.
 
