@@ -35,7 +35,7 @@
 ## Quick Start
 
 1. Close *Silver Palace*.
-2. Download **`SilverniaLauncher-1.7.6.11.exe`** from [**Releases**](https://github.com/Talya1412/silvernia-launcher/releases/latest).
+2. Download **`SilverniaLauncher-1.7.6.11.exe`** from [**Silvernia v1.7.6.11 Preview**](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview).
 3. Run the launcher — it automatically locates your *Silver Palace* installation.
 4. Pick your graphics options or mods, then click **Launch Silver Palace**.
 
