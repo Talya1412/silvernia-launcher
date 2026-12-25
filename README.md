@@ -71,6 +71,8 @@ Silvernia's original source code is licensed under the [Mozilla Public License 2
 
 > This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-Third-party code, binaries and assets retain their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details. For earlier releases, consult the license and notices at the corresponding Git tag.
+Third-party code, binaries and assets retain their own terms. See [Third-party notices](THIRD_PARTY_NOTICES.md) for details.
+
+The original Silvernia code in [v1.7.6.10](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.10) and [v1.7.6.11 Preview](https://github.com/Talya1412/silvernia-launcher/releases/tag/v1.7.6.11-preview) is also available under MPL-2.0. Each release includes a source ZIP labeled `MPL-2.0`. GitHub's automatic archives still show the original MIT-NC notice. For older versions, see the license at the corresponding Git tag.
 
 > Unofficial community launcher for *Silver Palace*, not affiliated with the game's developers.
