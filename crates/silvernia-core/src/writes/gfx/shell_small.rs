@@ -43,6 +43,18 @@ fn ws_read_json(fp: &Path, def: Value) -> Value {
     }
 }
 
+/// Shared-app settings file: exists-but-unreadable/corrupt must refuse rather
+/// than clobber the other app's keys with defaults (safer-than-Electron deviation).
+fn ws_read_json_strict(fp: &Path, def: Value) -> Result<Value, ()> {
+    if !fp.exists() {
+        return Ok(def);
+    }
+    match std::fs::read_to_string(fp) {
+        Ok(s) => serde_json::from_str(&s).map_err(|_| ()),
+        Err(_) => Err(()),
+    }
+}
+
 fn ws_write_json(fp: &Path, val: &Value) -> std::io::Result<()> {
     if let Some(p) = fp.parent() {
         std::fs::create_dir_all(p)?;
@@ -86,7 +98,10 @@ pub fn launch_args_set(_env: &WriteEnv, raw: &str) -> Value {
     }
     let clean = sanitize_args(raw);
     let sp = mgr_settings_path();
-    let mut cur = ws_read_json(&sp, json!({"game_dir": "", "launcher_exe": "", "fast_launch": true, "lang": "en"}));
+    let mut cur = match ws_read_json_strict(&sp, json!({"game_dir": "", "launcher_exe": "", "fast_launch": true, "lang": "en"})) {
+        Ok(v) => v,
+        Err(_) => return invoke_err("Không đọc được settings.json (tệp bị hỏng hoặc đang bị khóa)."),
+    };
     cur["launch_args"] = json!(clean);
     if ws_write_json(&sp, &cur).is_err() {
         return invoke_err("Không ghi được settings.json");
@@ -264,7 +279,7 @@ pub fn fps_osd_set(env: &WriteEnv, patch: &Value) -> Value {
         text = regex::Regex::new(r"\r?\n").unwrap().replace_all(&text, "\r\n").to_string();
     }
     let bytes = et.encode(&text);
-    if std::fs::write(&ini_path, bytes).is_err() {
+    if crate::writes::engine::atomic_write(&ini_path, &bytes).is_err() {
         return invoke_err("Không ghi được ReShade.ini.");
     }
     let mut out = json!({

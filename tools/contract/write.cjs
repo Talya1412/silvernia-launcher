@@ -425,7 +425,8 @@ async function main() {
   delete env1.ELECTRON_RUN_AS_NODE;
   env1.AZUR_USERDATA = path.join(c1, 'profile');
   env1.LOCALAPPDATA = path.join(c1, 'localappdata');
-  fs.mkdirSync(env1.LOCALAPPDATA, { recursive: true });
+  env1.TEMP = env1.TMP = path.join(work, 'tmp-side1');
+  for (const d of [env1.LOCALAPPDATA, env1.TEMP]) fs.mkdirSync(d, { recursive: true });
   env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
   Object.assign(env1, fixtureServerEnv);
   const p1 = spawn(electronExe, [`--remote-debugging-port=${port1}`], { env: env1, detached: false, stdio: 'ignore' });
@@ -433,7 +434,8 @@ async function main() {
   const env2 = { ...process.env };
   env2.AZUR_USERDATA = path.join(c2, 'profile');
   env2.LOCALAPPDATA = path.join(c2, 'localappdata');
-  fs.mkdirSync(env2.LOCALAPPDATA, { recursive: true });
+  env2.TEMP = env2.TMP = path.join(work, 'tmp-side2');
+  for (const d of [env2.LOCALAPPDATA, env2.TEMP]) fs.mkdirSync(d, { recursive: true });
   env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
   env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
   env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port2}`;

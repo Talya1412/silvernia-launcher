@@ -1489,7 +1489,7 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
             let _ = std::fs::create_dir_all(par);
         }
         let cfg_bytes = match cfg_et.as_ref() { Some(e) => e.encode(&txt), None => txt.clone().into_bytes() };
-        std::fs::write(&cfg, &cfg_bytes).map_err(|e| ModsError::Io(format!("everlight cfg: {}", e)))?;
+        atomic_write(&cfg, &cfg_bytes).map_err(|e| ModsError::Io(format!("everlight cfg: {}", e)))?;
     }
     Ok(json!({
         "installed": installed,

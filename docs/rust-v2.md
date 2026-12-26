@@ -265,3 +265,22 @@ Still open (precise state):
   direct deletes audited but not all routed.
 - Harness: differential scenarios for the new write paths + local fixture server mocking
   on both sides (item 7) not started; harness flakiness root cause (item 8) not diagnosed.
+
+## DLSS5 install engine (writes/gfx/dlss5.rs) — journal/run_tx interplay
+
+The `wh` engine is ported 1:1 from Electron and deliberately does NOT use run_tx.
+Rationale: Electron's own journal (`Binaries/Win64/.sp-dlss5/journal.json` phases
+preparing→pending→installed, plus the committed record `sp-dlss5-install.json`)
+is itself the crash-recovery authority — a user may install with 1.7.6.11 and
+restore with v2 or vice versa, so the on-disk format must be byte-identical and
+single-sourced. Nesting a second (run_tx) journal underneath would create two
+conflicting recovery records for the same mutations. Instead every wh file
+mutation is atomic on its own exactly as in Electron: `Be` copies to a
+`.sp-<uuid>.tmp` sibling, sha256-verifies, then renames over the target; `MA`/
+`ZA` write text/JSON the same way (ZA: 4-space indent + trailing CRLF).
+The phase transitions (journal write → stage/backup → verify je() → deploy →
+commit record → cleanup) order the atomic steps so a crash at any point is
+either fully rolled back by `recover`/`eo` or resumed by `uninstall`, exactly
+as in 1.7.6.11. Verified by tests in crates/silvernia-core/tests/dlss5_engine.rs
+(install/uninstall roundtrip byte-exact, foreign-runtime conflict, interrupted
+recover, idempotency, not-installed, missing-payload).
