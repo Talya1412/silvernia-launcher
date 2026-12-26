@@ -1,4 +1,5 @@
 pub mod config;
+pub mod edittext;
 pub mod game;
 pub mod ini;
 pub mod process;

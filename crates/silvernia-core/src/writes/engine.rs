@@ -210,6 +210,12 @@ pub mod queuex {
 use crate::mods::tiops::TiEnv as TiEnvX;
 use crate::mods_scan as scan;
 
+/// read-modify-write safe text read mapped into ModsError::Io — a locked or
+/// undecodable ini is a hard error here rather than a silent near-empty rewrite.
+fn read_edittext_io(path: &std::path::Path) -> Result<Option<crate::edittext::EditText>, ModsError> {
+    crate::edittext::read_text_for_edit(path).map_err(|e| ModsError::Io(format!("read {}: {}", path.display(), e)))
+}
+
 fn ti_env<'a>(env: &'a WriteEnv, layout: &'a GameLayout2) -> ModsResult<TiEnvX<'a>> {
     ti_env_pub(env, layout)
 }
@@ -1271,7 +1277,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             } else if let Some(patch) = dp.get("iniPatch").and_then(|v| v.as_array()) {
                 if let Some(p) = &path {
                     if p.exists() {
-                        let mut cur = std::fs::read_to_string(p).unwrap_or_default();
+                        let et = read_edittext_io(p)?.ok_or_else(|| ModsError::Io(format!("read {}: vanished", p.display())))?;
+                        let mut cur = et.text.clone();
                         for pe in patch {
                             let sec = pe.get("section").and_then(|v| v.as_str()).unwrap_or("");
                             let key = pe.get("key").and_then(|v| v.as_str()).unwrap_or("");
@@ -1285,7 +1292,7 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                                 }
                             }
                         }
-                        ops.push(FsOp::WriteFile { path: p.clone(), data: reshade_se(cur).into_bytes() });
+                        ops.push(FsOp::WriteFile { path: p.clone(), data: et.encode(&reshade_se(cur)) });
                     }
                 }
             } else if let Some(bak) = dp.get("win64Bak").and_then(|v| v.as_str()) {
@@ -1367,7 +1374,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 let sha = sha256_file(&dst).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                 ops.push(FsOp::CopyVerified { from: dst.clone(), to: bak, sha256: sha });
             }
-            let mut cur = if dst.exists() { std::fs::read_to_string(&dst).unwrap_or_default() } else { String::new() };
+            let dst_et = read_edittext_io(&dst)?;
+            let mut cur = dst_et.as_ref().map(|e| e.text.clone()).unwrap_or_default();
             let mut patch_prev: Vec<Value> = Vec::new();
             for en in &entries {
                 let sec = en.get("section").and_then(|v| v.as_str()).unwrap_or("");
@@ -1377,7 +1385,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 patch_prev.push(json!({"section": sec, "key": key, "prev": prev}));
                 cur = ini_set(cur, sec, &[(key, val)]);
             }
-            ops.push(FsOp::WriteFile { path: dst.clone(), data: reshade_se(cur).into_bytes() });
+            let enc = match dst_et.as_ref() { Some(e) => e.encode(&reshade_se(cur)), None => reshade_se(cur).into_bytes() };
+            ops.push(FsOp::WriteFile { path: dst.clone(), data: enc });
             deployed.push(json!({"path": dst.to_string_lossy(), "iniPatch": patch_prev}));
             continue;
         }
@@ -1466,7 +1475,8 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
             .map_err(|e| ModsError::Invalid(e))?;
     }
     let _ = layout;
-    let orig = std::fs::read_to_string(&cfg).ok();
+    let cfg_et = read_edittext_io(&cfg)?;
+    let orig = cfg_et.as_ref().map(|e| e.text.clone());
     let mut txt = orig.unwrap_or_else(|| "[security]\r\nroot_loading = true\r\nlua_scripting = false\r\nthird_party_modules = true\r\n".to_string());
     if let Some(p) = patch {
         if let Some(v) = p.get("luaScripting").and_then(|x| x.as_bool()) {
@@ -1478,7 +1488,8 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
         if let Some(par) = cfg.parent() {
             let _ = std::fs::create_dir_all(par);
         }
-        std::fs::write(&cfg, &txt).map_err(|e| ModsError::Io(format!("everlight cfg: {}", e)))?;
+        let cfg_bytes = match cfg_et.as_ref() { Some(e) => e.encode(&txt), None => txt.clone().into_bytes() };
+        std::fs::write(&cfg, &cfg_bytes).map_err(|e| ModsError::Io(format!("everlight cfg: {}", e)))?;
     }
     Ok(json!({
         "installed": installed,

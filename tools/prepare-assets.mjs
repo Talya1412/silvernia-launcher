@@ -81,7 +81,7 @@ const manifest = loadManifest();
 const silverOut = path.join(repoRoot, 'app', 'resources', 'silver');
 fs.rmSync(silverOut, { recursive: true, force: true });
 
-const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x', 'bin'];
+const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x'];
 const written = new Map();
 for (const tree of trees) {
   const srcDir = path.join(appDir, 'resources', 'silver', tree);
@@ -167,6 +167,24 @@ for (const [rel, expect] of manifest) {
 }
 for (const rel of written.keys()) {
   if (!manifest.has(rel)) { console.error('produced file missing from manifest:', rel); bad++; }
+
+// ---------- our own sp-helper build (not part of the sha manifest) ----------
+{
+  const triple = 'x86_64-pc-windows-gnu';
+  const cands = [
+    path.join(repoRoot, 'target', triple, 'release', 'sp-helper.exe'),
+    path.join(repoRoot, 'target', triple, 'debug', 'sp-helper.exe'),
+  ];
+  const src = cands.find((c) => fs.existsSync(c));
+  const destDir = path.join(silverOut, 'bin');
+  fs.mkdirSync(destDir, { recursive: true });
+  if (src) {
+    fs.copyFileSync(src, path.join(destDir, 'sp-helper.exe'));
+    console.log('sp-helper copied from', path.relative(repoRoot, src));
+  } else {
+    console.error('WARNING: no sp-helper.exe build found (target/' + triple + '/{release,debug}); run cargo build --target ' + triple + ' --bin sp-helper — bin/sp-helper.exe NOT refreshed');
+  }
+}
 }
 if (bad) {
   fs.rmSync(silverOut, { recursive: true, force: true });

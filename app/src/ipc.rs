@@ -46,10 +46,10 @@ registry!(
     "sp:toolbox:set-frame-source", Write, Pending;
     "sp:toolbox:set-reshade-proxy", Write, Pending;
     "sp:toolbox:set-freecam-dither", Write, Pending;
-    "sp:toolbox:set-ray-tracing", Write, Pending;
-    "sp:toolbox:set-low-latency", Write, Pending;
-    "sp:toolbox:set-fast-boot", Write, Pending;
-    "sp:toolbox:consolidate-ingame", Write, Pending;
+    "sp:toolbox:set-ray-tracing", Write, Ported;
+    "sp:toolbox:set-low-latency", Write, Ported;
+    "sp:toolbox:set-fast-boot", Write, Ported;
+    "sp:toolbox:consolidate-ingame", Write, Ported;
     "sp:toolbox:save-freecam-config", Write, Pending;
     "sp:toolbox:install", Write, Pending;
     "sp:toolbox:recover", Write, Pending;
@@ -126,6 +126,9 @@ registry!(
     "toolbox:open-path", System, Ported;
     "sp:toolbox:open-web-url", System, Ported;
     "silver:open-external", System, Ported;
+    "silver:launch-args-set", Write, Ported;
+    "silver:fps-osd-set", Write, Ported;
+    "silver:proxy-dll-set", Write, Ported;
 );
 
 fn unsupported() -> Value {
@@ -176,10 +179,18 @@ impl IpcState {
             return Err(format!("invalid lang: {}", lang));
         }
         let cfg = self.user_data.join("config.json");
-        let mut v = std::fs::read_to_string(&cfg)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .unwrap_or_else(|| json!({"schemaVersion": 1, "gameExe": "", "lang": "", "games": {}}));
+        let mut v = match std::fs::read_to_string(&cfg) {
+            Ok(s) => match serde_json::from_str::<Value>(&s) {
+                Ok(v) => v,
+                // corrupt json: recover from the rolling backup instead of
+                // writing a stripped config over it (Electron's recovery).
+                Err(_) => std::fs::read_to_string(cfg.with_file_name("config.lastgood.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .unwrap_or_else(|| json!({"schemaVersion": 1, "gameExe": "", "lang": "", "games": {}})),
+            },
+            Err(_) => json!({"schemaVersion": 1, "gameExe": "", "lang": "", "games": {}}),
+        };
         v["lang"] = json!(lang);
         atomic_write_json(&cfg, &v).map_err(|e| e.to_string())?;
         if v.get("gameExe").and_then(|g| g.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false) {

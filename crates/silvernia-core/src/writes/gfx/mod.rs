@@ -2,4 +2,5 @@
 //! main-process core (extract611b asar). One file per group.
 pub mod game_sel;
 pub mod settings;
+pub mod shell_small;
 pub mod toggles;

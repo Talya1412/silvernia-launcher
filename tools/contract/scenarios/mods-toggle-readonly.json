@@ -1,12 +1,13 @@
 {
- "channel": "sp:toolbox:mods",
- "args": {
-  "action": "toggle",
-  "name": "ConflictBeta",
-  "enabled": false
- },
- "readOnlyDirs": [
-  "game/Silver Palace/SilverPalace/Content/Paks"
- ],
- "name": "mods-toggle-readonly"
+  "channel": "sp:toolbox:mods",
+  "args": {
+    "action": "toggle",
+    "name": "ConflictBeta",
+    "enabled": false
+  },
+  "readOnlyDirs": [
+    "game/Silver Palace/SilverPalace/Content/Paks"
+  ],
+  "name": "mods-toggle-readonly",
+  "allow": "needs-admin error text embeds the probing path: Electron qS catches EPERM on the deployed pak file itself while the Rust pre-probe reports the containing folder; same refusal code, same bilingual template, tree identical"
 }
