@@ -321,6 +321,14 @@ impl<'a> TiEnv<'a> {
                 }
             }
         }
+        // sibling files passed as separate sources gather the SAME set once per
+        // source (grouping scans the shared parent dir) — dedup by dir+stem or one
+        // pak-set becomes several "name - N" mods.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        all_sets.retain(|set| {
+            let key = format!("{}|{}", set.dir.to_string_lossy().to_lowercase(), set.stem.to_lowercase());
+            seen.insert(key)
+        });
         let result = self.import_sets(all_sets, base_name, folder, on_exists, accept);
         cleanup(&tmps);
         result

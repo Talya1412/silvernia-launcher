@@ -1,0 +1,16 @@
+{
+ "channel": "silver:workshop-auto-download",
+ "args": {
+  "mode": "new"
+ },
+ "fixtureServer": {
+  "port": 8471
+ },
+ "seedProfile": [
+  {
+   "rel": "silver-workshop-extra-cache.json",
+   "text": "{\"ok\": true, \"syncedAt\": \"2026-01-01T00:00:00Z\", \"gamebanana\": [{\"id\": 100555001, \"kind\": \"pak\", \"gameId\": \"silver-palace\", \"catalogSource\": \"gamebanana\", \"gbModId\": 555001, \"gbModUrl\": \"https://gamebanana.com/mods/555001\", \"name\": \"GB Fixture Mod\", \"nameEn\": \"GB Fixture Mod\", \"characterName\": \"\", \"characterAliases\": [], \"author\": \"fixture\", \"description\": \"\", \"descriptionEn\": \"\", \"version\": \"1\", \"gameVersion\": \"v1.0\", \"imageUrl\": \"\", \"images\": [], \"tags\": [{\"name\": \"fixture\", \"nameEn\": \"fixture\"}], \"downloadCount\": 0, \"updatedAt\": \"\", \"fileSize\": 397, \"hasDirectInstall\": true, \"pageUrl\": \"https://gamebanana.com/mods/555001\", \"sources\": [{\"id\": \"gamebanana\", \"label\": \"GameBanana\", \"url\": \"https://gamebanana.com/mods/555001\"}]}], \"nexus\": []}"
+  }
+ ],
+ "name": "workshop-auto-download"
+}

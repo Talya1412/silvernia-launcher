@@ -1,0 +1,8 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "delete",
+  "name": "UnmanagedTestMod"
+ },
+ "name": "mods-delete-unmanaged-refuse"
+}

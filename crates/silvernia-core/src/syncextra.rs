@@ -59,12 +59,13 @@ fn unix_ts_to_iso(ts: i64) -> String {
 }
 
 fn fetch_gamebanana_catalog() -> Result<Vec<serde_json::Value>, String> {
+    let gb_api = std::env::var("SILVERNIA_GB_API_BASE").unwrap_or_else(|_| "https://gamebanana.com/apiv11".to_string());
     let agent = build_agent(20);
     let mut out: Vec<serde_json::Value> = Vec::new();
     for page in 1..=4 {
         let url = format!(
-            "https://gamebanana.com/apiv11/Mod/Index?_nPerpage=50&_aFilters[Generic_Game]=24145&_sSort=Generic_Newest&_nPage={}",
-            page
+            "{}/Mod/Index?_nPerpage=50&_aFilters[Generic_Game]=24145&_sSort=Generic_Newest&_nPage={}",
+            gb_api, page
         );
         let mut resp = agent
             .get(&url)
@@ -197,7 +198,7 @@ fn fetch_nexus_catalog() -> Result<Vec<serde_json::Value>, String> {
         "query": "query { mods(filter: { gameDomainName: { value: \"silverpalace\", op: EQUALS } }, count: 80, sort: { updatedAt: { direction: DESC } }) { totalCount nodes { modId name summary description version author pictureUrl thumbnailUrl downloads updatedAt createdAt fileSize modCategory { name } } } }"
     });
     let mut resp = agent
-        .post("https://api.nexusmods.com/v2/graphql")
+        .post(&std::env::var("SILVERNIA_NEXUS_GRAPHQL").unwrap_or_else(|_| "https://api.nexusmods.com/v2/graphql".to_string()))
         .header("Content-Type", "application/json")
         .send_json(&body)
         .map_err(|e| format!("Nexus GraphQL failed: {}", e))?;

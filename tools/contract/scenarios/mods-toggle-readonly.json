@@ -1,0 +1,12 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "toggle",
+  "name": "ConflictBeta",
+  "enabled": false
+ },
+ "readOnlyDirs": [
+  "game/Silver Palace/SilverPalace/Content/Paks"
+ ],
+ "name": "mods-toggle-readonly"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "set-priority",
+  "channel": "silver:mod-set-priority",
+  "args": {
+    "name": "ConflictAlpha",
+    "priority": 42
+  }
+}

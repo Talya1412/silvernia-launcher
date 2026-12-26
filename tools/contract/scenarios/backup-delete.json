@@ -1,0 +1,15 @@
+{
+  "name": "backup-delete",
+  "channel": "silver:backup-delete",
+  "args": {
+    "id": "__firstBackupId__"
+  },
+  "pre": [
+    {
+      "channel": "silver:backup-create",
+      "args": {
+        "label": "seed"
+      }
+    }
+  ]
+}

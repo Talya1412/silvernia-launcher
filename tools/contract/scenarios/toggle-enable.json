@@ -1,0 +1,8 @@
+{
+  "name": "toggle-enable",
+  "channel": "silver:workshop-toggle",
+  "args": {
+    "modId": 5004,
+    "enabled": true
+  }
+}

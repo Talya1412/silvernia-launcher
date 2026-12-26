@@ -240,3 +240,84 @@ pub fn spf_remove(env: &WriteEnv) -> Value {
 pub fn path_exists(p: &Path) -> bool {
     crate::mods::ti::lexists(p)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::readers::Ctx;
+
+    fn mk_env(base: &Path) -> (WriteEnv<'static>, crate::host::RecordingHost) {
+        let root = base.join("fakegame");
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("SilverPalaceClient-Win64-Shipping.exe"), b"exe").unwrap();
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let game = crate::game::GameLayout { root: root.clone(), exe: bin.join("SilverPalaceClient-Win64-Shipping.exe"), bin_dir: bin, launcher: None };
+        let host = crate::host::RecordingHost::new();
+        // leak the host box — tests are short-lived; gives WriteEnv its 'static host
+        let host_ref: &'static crate::host::RecordingHost = Box::leak(Box::new(crate::host::RecordingHost::new()));
+        let ctx = Ctx { user_data: ud, game: Some(game) };
+        (WriteEnv::new(&ctx, host_ref), host)
+    }
+
+    fn tmpbase(tag: &str) -> std::path::PathBuf {
+        crate::testutil::unique_dir(tag)
+    }
+
+    fn spf_zip(path: &Path) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        use std::io::Write;
+        w.start_file("deep/nested/SPF.asi", opts).unwrap();
+        w.write_all(b"spf-asi-bytes").unwrap();
+        w.start_file("deep/nested/_SPF/payload.txt", opts).unwrap();
+        w.write_all(b"payload").unwrap();
+        w.start_file("deep/nested/_SPF/spf.ini", opts).unwrap();
+        w.write_all(b"zip-ini-should-not-win").unwrap();
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn channel_install_status_toggle_remove() {
+        let base = tmpbase("spfchan");
+        let (env, _host) = mk_env(&base);
+        let zip_path = base.join("spf.zip");
+        spf_zip(&zip_path);
+        // pre-seed a user spf.ini — must survive install AND removal
+        let game = env.game.as_ref().unwrap();
+        let userdir = game.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods").join("_SPF");
+        std::fs::create_dir_all(&userdir).unwrap();
+        std::fs::write(userdir.join("spf.ini"), b"user-config").unwrap();
+
+        let r = spf_install(&env, &json!({"path": zip_path.to_string_lossy()}));
+        assert!(r.get("error").is_none(), "install ok: {}", r);
+        let st = spf_status(&env);
+        assert_eq!(st.get("installed").and_then(|v| v.as_bool()), Some(true), "installed: {}", st);
+        assert_eq!(st.get("registered").and_then(|v| v.as_bool()), Some(true), "registered: {}", st);
+        // user spf.ini preserved over the zip copy
+        assert_eq!(std::fs::read(userdir.join("spf.ini")).unwrap(), b"user-config");
+        // payload merged
+        assert!(userdir.join("payload.txt").is_file());
+        // asi deployed enabled
+        assert!(game.bin_dir.join("Everlight").join("Plugins").join("SPF.asi").is_file());
+
+        // toggle off -> asi disabled through the extra registry
+        let eid = st.get("extraId").and_then(|v| v.as_str()).unwrap().to_string();
+        let r = spf_toggle(&env, &json!({"id": eid, "enabled": false}));
+        assert!(r.get("error").is_none(), "toggle off: {}", r);
+        let st = spf_status(&env);
+        assert_eq!(st.get("enabled").and_then(|v| v.as_bool()), Some(false), "disabled: {}", st);
+
+        // remove: registry entry gone, payload non-user files removed, user ini preserved
+        let r = spf_remove(&env);
+        assert!(r.get("error").is_none(), "remove: {}", r);
+        assert_eq!(std::fs::read(userdir.join("spf.ini")).unwrap(), b"user-config", "user ini survives removal");
+        assert!(!userdir.join("payload.txt").exists(), "payload removed");
+        let st = spf_status(&env);
+        assert_eq!(st.get("registered").and_then(|v| v.as_bool()), Some(false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

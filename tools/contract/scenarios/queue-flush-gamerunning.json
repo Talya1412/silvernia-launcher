@@ -1,0 +1,12 @@
+{
+ "channel": "silver:mod-queue-flush",
+ "args": {},
+ "gameRunning": true,
+ "seedProfile": [
+  {
+   "rel": "silver-mod-queue.json",
+   "text": "[{\"id\": \"mq-seedtest0002-ab12\", \"kind\": \"toggle\", \"modName\": \"ConflictBeta\", \"enabled\": false, \"addedAt\": 1798127303426}]"
+  }
+ ],
+ "name": "queue-flush-gamerunning"
+}

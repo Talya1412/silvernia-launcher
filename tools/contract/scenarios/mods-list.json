@@ -1,0 +1,7 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "list"
+ },
+ "name": "mods-list"
+}

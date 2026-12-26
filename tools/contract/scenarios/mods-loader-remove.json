@@ -1,0 +1,17 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "loader",
+  "enabled": false
+ },
+ "pre": [
+  {
+   "channel": "sp:toolbox:mods",
+   "args": {
+    "action": "loader",
+    "enabled": true
+   }
+  }
+ ],
+ "name": "mods-loader-remove"
+}

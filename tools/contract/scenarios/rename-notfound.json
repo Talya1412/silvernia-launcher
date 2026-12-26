@@ -1,0 +1,8 @@
+{
+  "name": "rename-notfound",
+  "channel": "silver:mod-rename",
+  "args": {
+    "oldName": "NoSuchMod",
+    "newName": "X"
+  }
+}

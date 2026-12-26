@@ -175,7 +175,14 @@ fn paths_overlap(a: &Path, b: &Path) -> bool {
     a2 == b2 || a2.starts_with(&format!("{}\\", b2)) || b2.starts_with(&format!("{}\\", a2))
 }
 
+/// Electron keeps a single module-level pending relocation (`o`): pickModLibrary
+/// resets then sets it; the relocate action consumes it once.
+pub static PENDING_RELOCATE: std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>> = std::sync::Mutex::new(None);
+
 pub fn pick_mod_library(env: &WriteEnv) -> Value {
+    if let Ok(mut slot) = PENDING_RELOCATE.lock() {
+        *slot = None;
+    }
     let Some(game) = env.game.clone() else {
         return err_envelope("no-game", "Hãy chọn đường dẫn game trước.", "Hãy chọn đường dẫn game trước.");
     };
@@ -211,6 +218,9 @@ pub fn pick_mod_library(env: &WriteEnv) -> Value {
                 "Hãy chọn một thư mục riêng nằm ngoài thư mục game và kho mod hiện tại.",
             );
         }
+    }
+    if let Ok(mut slot) = PENDING_RELOCATE.lock() {
+        *slot = Some((game.root.clone(), picked.clone()));
     }
     json!(picked.to_string_lossy().to_string())
 }

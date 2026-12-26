@@ -1,0 +1,10 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "toggle",
+  "name": "ConflictBeta",
+  "enabled": false
+ },
+ "gameRunning": true,
+ "name": "mods-toggle-gamerunning"
+}

@@ -19,7 +19,19 @@
 
   const electronShim = {
     ipcRenderer: {
-      invoke: (channel, ...args) => TAURI.core.invoke("ipc", { channel, args }),
+      invoke: async (channel, ...args) => {
+        const v = await TAURI.core.invoke("ipc", { channel, args });
+        // backend zod-validation sentinel -> the same rejection ipcRenderer raises
+        // in Electron when the main-process handler throws (zod parse errors).
+        const sentinel = (v && typeof v === "object")
+          ? (typeof v.__spInvokeError === "string" ? v.__spInvokeError
+            : (v.value && typeof v.value === "object" && typeof v.value.__spInvokeError === "string" ? v.value.__spInvokeError : null))
+          : null;
+        if (sentinel) {
+          throw new Error("Error invoking remote method '" + channel + "': " + sentinel);
+        }
+        return v;
+      },
       on: (channel, fn) => {
         if (!chanListeners.has(channel)) chanListeners.set(channel, new Set());
         chanListeners.get(channel).add(fn);

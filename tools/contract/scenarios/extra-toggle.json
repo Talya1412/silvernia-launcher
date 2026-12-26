@@ -1,0 +1,8 @@
+{
+  "name": "extra-toggle",
+  "channel": "silver:extra-mods-toggle",
+  "args": {
+    "id": "ex-test1",
+    "enabled": false
+  }
+}

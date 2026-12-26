@@ -1,0 +1,11 @@
+{
+ "channel": "silver:mod-queue-flush",
+ "args": {},
+ "seedProfile": [
+  {
+   "rel": "silver-mod-queue.json",
+   "text": "[{\"id\": \"mq-seedtest0001-ab12\", \"kind\": \"toggle\", \"modName\": \"ConflictBeta\", \"enabled\": false, \"addedAt\": 1798127303426}]"
+  }
+ ],
+ "name": "queue-flush-applies"
+}

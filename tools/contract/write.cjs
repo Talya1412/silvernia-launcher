@@ -24,7 +24,17 @@ if (!scenarioPath) {
   console.error('usage: node write.cjs <scenario.json> [--keep]');
   process.exit(2);
 }
-const SC = JSON.parse(fs.readFileSync(scenarioPath, 'utf8'));
+// scenario data files carry only per-scenario fields; machine-local fixture
+// paths live in harness.local.json next to this script and are merged in.
+const LOCAL_CFG = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(__dirname, 'harness.local.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+})();
+const SC = { ...LOCAL_CFG, ...JSON.parse(fs.readFileSync(scenarioPath, 'utf8')) };
+if (!SC.workDir && SC.workRoot && SC.name) SC.workDir = path.join(SC.workRoot, SC.name);
 
 const playwrightPath = path.join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');
 const { chromium } = require(playwrightPath);
@@ -128,6 +138,11 @@ function libDigests(copyRoot) {
 
 // normalize a json value for comparison: scrub copy roots, timestamps, ids
 function normalize(v, copyRoot) {
+  if (typeof v === 'number') {
+    // epoch-ms timestamps arrive as json numbers, not strings — scrub the same range
+    if (v >= 1.6e12 && v < 3e12) return '<MS>';
+    return v;
+  }
   if (typeof v === 'string') {
     let s = v;
     for (const root of [copyRoot, copyRoot.toLowerCase(), copyRoot.replace(/\\/g, '/'), copyRoot.replace(/\\/g, '\\\\'), copyRoot.toLowerCase().replace(/\\/g, '\\\\')]) {
@@ -181,7 +196,7 @@ function ignoreListForPre() {
 
 function cdpConnect(port) {
   return new Promise((resolve, reject) => {
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + 30000;
     const attempt = () => {
       http
         .get(`http://127.0.0.1:${port}/json/list`, (res) => {
@@ -224,6 +239,16 @@ async function main() {
   const work = SC.workDir;
   const c1 = path.join(work, 'copy1');
   const c2 = path.join(work, 'copy2');
+  // a previous read-only run may have left deny-ACLs in the tree: lift them
+  // best-effort before removing (inherited denies block rm otherwise).
+  if (fs.existsSync(work)) {
+    try {
+      execSync(`icacls "${work}" /remove:d "${require('os').userInfo().username}" /T /C`, { stdio: 'ignore' });
+    } catch {}
+    try {
+      execSync(`icacls "${work}" /reset /T /C`, { stdio: 'ignore' });
+    } catch {}
+  }
   rimraf(work);
   fs.mkdirSync(work, { recursive: true });
 
@@ -303,12 +328,34 @@ async function main() {
 
   const report = { name: SC.name, channel: SC.channel, args: SC.args, sides: {} };
 
+  // process isolation: unique CDP ports per scenario run so parallel or
+  // back-to-back runs never collide; children tracked and awaited instead of
+  // blind timer kills. port base derived from the harness pid.
+  const PORT_BASE = 19300 + (process.pid % 180) * 2;
+  const port1 = SC.port1 || PORT_BASE;
+  const port2 = SC.port2 || PORT_BASE + 1;
+
   // launch both apps
   const electronExe = SC.electronExe;
   const tauriExe = SC.tauriExe;
-  killByPort('SilverniaLauncher', 9333);
-  killByPort('silvernia', 9444);
-  await new Promise((r) => setTimeout(r, 800));
+  killByPort('SilverniaLauncher', port1);
+  killByPort('silvernia', port2);
+  // orphans from crashed earlier runs carry a DIFFERENT port in their cmdline
+  // (port base derives from the harness pid), so the per-port kill misses them;
+  // a leftover tauri instance makes the new one exit immediately (single instance
+  // / webview lock) -> "cdp connect failed". kill by exe path instead; the user's
+  // own install lives outside the harness target/test-copy paths.
+  const killByPath = (exePath) => {
+    try {
+      execSync(
+        'powershell -NoProfile -Command "$p = $env:SLN_KILL_PATH; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $p } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"',
+        { stdio: 'ignore', shell: true, env: { ...process.env, SLN_KILL_PATH: exePath } }
+      );
+    } catch {}
+  };
+  killByPath(electronExe);
+  killByPath(tauriExe);
+  await new Promise((r) => setTimeout(r, 1500));
 
   const fakeproc = SC.fakeprocExe;
   let fake1 = null;
@@ -317,24 +364,110 @@ async function main() {
     fake1.unref();
   }
 
+  // read-only variant: SC.readOnlyDirs = [rel paths inside each copy] get an
+  // ACL write-deny for the current user on BOTH copies (identical conditions);
+  // lifted again after the run so cleanup can proceed.
+  const readOnlyTargets = [];
+  for (const copy of [c1, c2]) {
+    for (const rel of (SC.readOnlyDirs || [])) {
+      readOnlyTargets.push(path.join(copy, rel));
+    }
+  }
+  const user = require('os').userInfo().username;
+  for (const t of readOnlyTargets) {
+    try {
+      fs.mkdirSync(t, { recursive: true });
+      execSync(`icacls "${t}" /deny "${user}:(OI)(CI)(WD,AD,WEA,WA,DE,DC)"`, { stdio: 'ignore' });
+    } catch (e) {
+      log('read-only acl failed for', t, String(e).slice(0, 120));
+    }
+  }
+  const liftReadOnly = () => {
+    for (const t of readOnlyTargets) {
+      try {
+        execSync(`icacls "${t}" /remove:d "${user}" /T`, { stdio: 'ignore' });
+      } catch {}
+    }
+  };
+
+  let fixtureChild = null;
+  const fixtureServerEnv = {};
+  if (SC.fixtureServer) {
+    const fsPort = SC.fixtureServer.port || 8471;
+    fixtureChild = spawn(process.execPath, [require('path').join(__dirname, 'fixtureserver.cjs'), String(fsPort)], { stdio: 'ignore' });
+    // wait for the listener before launching either side
+    await new Promise((res) => {
+      const deadline = Date.now() + 5000;
+      const probe = () => {
+        http.get(`http://127.0.0.1:${fsPort}/dl/gbfixt.zip`, (r) => {
+          r.resume();
+          res();
+        }).on('error', () => {
+          if (Date.now() < deadline) setTimeout(probe, 200);
+          else res();
+        });
+      };
+      probe();
+    });
+    fixtureServerEnv.SILVERNIA_GB_API_BASE = `http://127.0.0.1:${fsPort}/gb`;
+    fixtureServerEnv.SILVERNIA_NEXUS_API_BASE = `http://127.0.0.1:${fsPort}/nexus`;
+    fixtureServerEnv.SILVERNIA_TRANSLATE_BASE = `http://127.0.0.1:${fsPort}/translate`;
+    fixtureServerEnv.SILVERNIA_DL_EXTRA_HOSTS = '127.0.0.1';
+  }
+
   const env1 = { ...process.env };
   delete env1.ELECTRON_RUN_AS_NODE;
   env1.AZUR_USERDATA = path.join(c1, 'profile');
   env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
-  const p1 = spawn(electronExe, ['--remote-debugging-port=9333'], { env: env1, detached: true, stdio: 'ignore' });
-  p1.unref();
+  Object.assign(env1, fixtureServerEnv);
+  const p1 = spawn(electronExe, [`--remote-debugging-port=${port1}`], { env: env1, detached: false, stdio: 'ignore' });
 
   const env2 = { ...process.env };
   env2.AZUR_USERDATA = path.join(c2, 'profile');
   env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
   env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
-  env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9444';
+  env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port2}`;
+  // per-copy WebView2 user-data folder: the default location is shared across
+  // instances, so rapid back-to-back scenario runs collide on the folder lock
+  // (second instance's webview never starts -> cdp connect failed flake).
+  env2.WEBVIEW2_USER_DATA_FOLDER = path.join(c2, 'webview2');
   env2.SP_TEST_OFFLINE = SC.offlineFlag || '';
-  const p2 = spawn(tauriExe, ['--remote-debugging-port=9444'], { env: env2, detached: true, stdio: 'ignore' });
-  p2.unref();
+  Object.assign(env2, fixtureServerEnv);
+  const p2 = spawn(tauriExe, [`--remote-debugging-port=${port2}`], { env: env2, detached: false, stdio: 'ignore' });
 
-  log('both launched, connecting CDP');
-  const [side1, side2] = await Promise.all([cdpConnect(9333), cdpConnect(9444)]);
+  const waitExit = (cp) => new Promise((res) => {
+    if (!cp || cp.exitCode !== null || cp.killed) return res();
+    const to = setTimeout(res, 4000);
+    cp.once('exit', () => { clearTimeout(to); res(); });
+  });
+
+  log('both launched, connecting CDP', port1, port2);
+  const hookEvents = (page) => page.evaluate(() => {
+    window.__spEvents = window.__spEvents || [];
+    if (window.__spEventsHooked) return;
+    window.__spEventsHooked = true;
+    try {
+      const api = window.silver || window.spApi || window.azur;
+      if (api && typeof api.onModQueueApplied === "function") {
+        api.onModQueueApplied((payload) => window.__spEvents.push({ channel: "silver:mod-queue-applied", payload }));
+      }
+      if (api && typeof api.onModsChanged === "function") {
+        api.onModsChanged((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-mods-changed", payload }));
+      }
+    } catch (e) {}
+    if (window.__TAURI__ && window.__TAURI__.event) {
+      for (const ch of ['silver:mod-queue-applied', 'sp:toolbox:on-mods-changed']) {
+        window.__TAURI__.event.listen(ch, (ev) => window.__spEvents.push({ channel: ch, payload: ev.payload }));
+      }
+    }
+  }).catch(() => {});
+
+
+  const [side1, side2] = await Promise.all([cdpConnect(port1), cdpConnect(port2)]);
+  // install event hooks immediately so watcher/startup events are captured too
+  const hookEventsEarly = hookEvents;
+  await hookEventsEarly(side1.page);
+  await hookEventsEarly(side2.page);
 
   const resolveArgs = (args, copyRoot) => {
     // resolve harness placeholders against the side's own copy so both sides
@@ -343,7 +476,18 @@ async function main() {
       try { return JSON.parse(fs.readFileSync(path.join(copyRoot, 'profile', rel), 'utf8')); } catch { return null; }
     };
     const resolveOne = (v) => {
+      if (Array.isArray(v)) return v.map(resolveOne);
+      if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) o[k] = resolveOne(x); return o; }
       if (typeof v !== 'string') return v;
+      // copy://<rel> resolves into the side's own copy root — needed for any
+      // arg that is an absolute file path (import sources, preview images).
+      if (v.startsWith('copy://game/')) {
+        const gp = path.join(copyRoot, 'game');
+        const sub = fs.readdirSync(gp).find((d) => fs.existsSync(path.join(gp, d, 'SilverPalace'))) || '';
+        return path.join(gp, sub, v.slice('copy://game/'.length));
+      }
+      if (v === 'copy://library') return path.join(copyRoot, 'game', 'Silver Palace.ToolboxMods');
+      if (v.startsWith('copy://')) return path.join(copyRoot, v.slice('copy://'.length));
       if (v === '__firstQueueId__') { const q = rj('silver-mod-queue.json') || []; return q[0] && q[0].id || ''; }
       if (v === '__firstExtraId__') { const l = rj('silver-extra-mods.json') || []; return l[0] && l[0].id || ''; }
       if (v === '__firstBackupId__') {
@@ -360,26 +504,25 @@ async function main() {
 
   const invoke = async (page, port, copyRoot) => {
     const effArgs = resolveArgs(SC.args, copyRoot);
-    // capture events: hook the preload event surface before invoking
-    await page.evaluate(() => {
-      window.__spEvents = [];
-      try {
-        const api = window.silver || window.spApi || window.azur;
-        if (api && typeof api.onModQueueApplied === "function") {
-          api.onModQueueApplied((payload) => window.__spEvents.push({ channel: "silver:mod-queue-applied", payload }));
-        }
-        if (api && typeof api.onModsChanged === "function") {
-          api.onModsChanged((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-mods-changed", payload }));
-        }
-      } catch (e) {}
-      if (window.__TAURI__ && window.__TAURI__.event) {
-        for (const ch of ['silver:mod-queue-applied', 'sp:toolbox:on-mods-changed']) {
-          window.__TAURI__.event.listen(ch, (ev) => window.__spEvents.push({ channel: ch, payload: ev.payload }));
-        }
-      }
-    });
+    // capture events: the hook was installed right after connect; re-assert in
+    // case the page navigated in between.
+    await hookEvents(page);
     const result = await page.evaluate(
       async ({ channel, args, repeat }) => {
+        // transport helpers: "u8:<base64>" becomes a real Uint8Array in-page so
+        // zod instanceof(Uint8Array) checks pass exactly as in production drag-drop.
+        const u8ify = (v) => {
+          if (typeof v === 'string' && v.startsWith('u8:')) {
+            const bin = atob(v.slice(3));
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return arr;
+          }
+          if (Array.isArray(v)) return v.map(u8ify);
+          if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) o[k] = u8ify(x); return o; }
+          return v;
+        };
+        args = u8ify(args);
         const invokeOne = async () => {
           // channel -> preload method on window.silver / window.toolbox.
           // both apps expose the same preload surface (the v2 shim is 1:1),
@@ -452,7 +595,8 @@ async function main() {
           "silver:extra-mods-toggle": ["silver", "extraModsToggle"],
           "silver:extra-mods-delete": ["silver", "extraModsDelete"],
           "silver:mod-queue-remove": ["silver", "modQueueRemove"],
-          "silver:mod-queue-flush": ["silver", "modQueueFlush"]
+          "silver:mod-queue-flush": ["silver", "modQueueFlush"],
+          "sp:toolbox:mods": ["silver", "mods"]
         };
         const e2 = MAP[channel];
         if (!e2) throw new Error('pre: no mapping ' + channel);
@@ -472,20 +616,32 @@ async function main() {
   report.sides.electron = { treeBefore: treeMap(c1, preIgnore) };
   report.sides.tauri = { treeBefore: treeMap(c2, preIgnore) };
   log('invoking in electron (copy1)');
-  const r1 = await invoke(side1.page, 9333, c1);
+  const r1 = await invoke(side1.page, port1, c1);
   report.sides.electron = { ...r1, treeBefore: report.sides.electron.treeBefore };
   log('invoking in tauri (copy2)');
-  const r2 = await invoke(side2.page, 9444, c2);
+  const r2 = await invoke(side2.page, port2, c2);
   report.sides.tauri = { ...r2, treeBefore: report.sides.tauri.treeBefore };
 
-  // shut both down before tree diff (flush writes)
-  killByPort('SilverniaLauncher', 9333);
-  killByPort('silvernia', 9444);
+  // shut both down before tree diff (flush writes): kill the tracked children
+  // scoped by their unique ports, then wait for process exit instead of a timer.
   try {
     await side1.browser.close();
   } catch {}
   try {
     await side2.browser.close();
+  } catch {}
+  killByPort('SilverniaLauncher', port1);
+  killByPort('silvernia', port2);
+  try { p1.kill(); } catch {}
+  try { p2.kill(); } catch {}
+  await Promise.all([waitExit(p1), waitExit(p2)]);
+  if (fixtureChild) {
+    try { fixtureChild.kill(); } catch {}
+  }
+  liftReadOnly();
+  // second pass right before any rm: inherited denies can linger on children
+  try {
+    execSync(`icacls "${work}" /remove:d "${user}" /T /C`, { stdio: 'ignore' });
   } catch {}
   if (fake1) {
     try {

@@ -1,0 +1,9 @@
+{
+  "name": "shortcut-notrunning",
+  "channel": "sp:toolbox:mod-shortcut",
+  "args": {
+    "name": "ConflictBeta",
+    "folder": "",
+    "key": "F5"
+  }
+}

@@ -3328,6 +3328,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "silvernia-core",
  "tar",
  "ureq",
  "windows 0.58.0",

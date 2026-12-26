@@ -1,0 +1,8 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "openGroup",
+  "folder": ""
+ },
+ "name": "mods-open-group"
+}

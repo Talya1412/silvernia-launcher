@@ -48,7 +48,7 @@ fn mp_file(env: &WriteEnv) -> Option<PathBuf> {
 pub fn remember_auto_reload(env: &WriteEnv, enabled: bool) {
     if let Some(f) = mp_file(env) {
         let path = PathBuf::from(format!("{}.auto-reload", f.to_string_lossy()));
-        let _ = std::fs::write(path, if enabled { "true" } else { "false" });
+        crate::mods::modpaths::write_json_atomic(&path, &json!(enabled));
     }
 }
 
@@ -65,9 +65,21 @@ pub fn auto_reload_pref(env: &WriteEnv) -> bool {
 pub fn remember_live_keys(env: &WriteEnv, keys: &Value) {
     if let Some(f) = mp_file(env) {
         let path = PathBuf::from(format!("{}.live-keys", f.to_string_lossy()));
-        if let Ok(s) = serde_json::to_string(keys) {
-            let _ = std::fs::write(path, s);
+        // Electron stores ji.parse(keys): ashleyReturn is absent unless provided.
+        let mut obj = serde_json::Map::new();
+        if let Some(t) = keys.get("toggle") {
+            obj.insert("toggle".into(), t.clone());
         }
+        if let Some(r) = keys.get("reload") {
+            obj.insert("reload".into(), r.clone());
+        }
+        match keys.get("ashleyReturn") {
+            Some(Value::Null) | None => {}
+            Some(a) => {
+                obj.insert("ashleyReturn".into(), a.clone());
+            }
+        }
+        crate::mods::modpaths::write_json_atomic(&path, &Value::Object(obj));
     }
 }
 
@@ -154,11 +166,14 @@ fn dispatch(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) ->
                     Some(Value::String(s)) if s == "local" => Some("local"),
                     _ => None,
                 };
+                // Electron: `if state==="enabled" await OM(keys); else if (!I ||
+                // state==="damaged" || state==="update") throw` — a missing/not-deployed
+                // autoreload does NOT throw; the keys are only remembered.
                 let state = ev::autoreload_state(&bin, &res);
                 if state == "enabled" {
                     let run = env.tx_run(layout);
                     ev::live_keys_write(&run, &bin, &res, toggle, reload, ashley)?;
-                } else {
+                } else if state == "damaged" || state == "update" {
                     return Err(ModsError::Coded {
                         code: "state".into(),
                         zh: "请退出游戏后检查或更新自动重载组件。".into(),
@@ -265,7 +280,17 @@ fn dispatch(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) ->
         }
     })();
     match result {
-        Ok(()) => scan_list_payload(env),
+        Ok(()) => {
+            // Electron persists the per-game enabled/order settings after every
+            // successful mods action (I.remember inside the scan flow) — the
+            // loader/autoReload paths create `.enabled` too.
+            // liveKeys does not touch the enabled/order settings in Electron
+            // (only loader/autoreload/hotreload flows persist them).
+            if action != "liveKeys" {
+                crate::writes::engine::remember_after(env, layout, action, "", false, &[], &[]);
+            }
+            scan_list_payload(env)
+        }
         Err(e) => coded_err(&e),
     }
 }

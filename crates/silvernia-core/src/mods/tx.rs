@@ -203,9 +203,27 @@ fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
                     std::fs::remove_file(to)?;
                 }
             }
-            std::fs::rename(from, to).or_else(|_| {
-                std::fs::copy(from, to)?;
-                std::fs::remove_file(from)
+            std::fs::rename(from, to).or_else(|_| -> std::io::Result<()> {
+                // cross-volume fallback: copy first, verify completeness, delete the
+                // source ONLY after the target is verified — a crash in between leaves
+                // both copies, never neither.
+                if from.is_dir() {
+                    copy_dir_into(from, to).map_err(std::io::Error::other)?;
+                    std::fs::remove_dir_all(from)
+                } else {
+                    std::fs::copy(from, to)?;
+                    let sa = std::fs::metadata(from)?.len();
+                    let sb = std::fs::metadata(to)?.len();
+                    if sa != sb {
+                        return Err(std::io::Error::other(format!("partial copy: {} != {} bytes", sb, sa)));
+                    }
+                    if super::apply::sha256_file(from).map_err(std::io::Error::other)?
+                        != super::apply::sha256_file(to).map_err(std::io::Error::other)?
+                    {
+                        return Err(std::io::Error::other("copy verification hash mismatch"));
+                    }
+                    std::fs::remove_file(from)
+                }
             })?;
         }
         FsOp::CopyVerified { from, to, sha256 } => {
@@ -501,7 +519,12 @@ pub fn rollback_journal(journal_path: &Path) -> ModsResult<()> {
             .as_array()
             .map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect())
             .unwrap_or_default();
-        if let Err(e) = rollback_one(seq, &kind, &target, &pre, backup.as_deref(), done) {
+        let move_from = if kind == "move" {
+            op["from"].as_str().map(PathBuf::from)
+        } else {
+            None
+        };
+        if let Err(e) = rollback_one(seq, &kind, &target, &pre, backup.as_deref(), done, move_from.as_deref()) {
             errors.push(format!("op {}: {}", seq, e));
         } else {
             for d in mkdirs.iter().rev() {
@@ -521,7 +544,7 @@ pub fn rollback_journal(journal_path: &Path) -> ModsResult<()> {
     }
 }
 
-fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Option<&Path>, _done: bool) -> Result<(), String> {
+fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Option<&Path>, done: bool, move_from: Option<&Path>) -> Result<(), String> {
     // rollback is driven by the ACTUAL state, idempotently:
     // - backup present on disk -> the original content is safe there; whatever sits at
     //   the target is tx-placed or partial: remove it and move the backup back.
@@ -539,9 +562,69 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
     };
     match kind {
         "move" | "copy-verified" | "write-file" | "remove-file" => {
+            if kind == "move" && target_exists {
+                if let Some(fr) = move_from {
+                    // done=true: the move completed. reverse it unless the source is
+                    // occupied again — only that case is unrecoverable.
+                    // done=false: the move did not complete. source gone means the
+                    // atomic rename happened (crash before op-done) -> reverse. source
+                    // present means the target is either untouched pre-state or a
+                    // PARTIAL cross-volume copy: remove the partial, never move-back.
+                    // did the move actually happen? target still holding the exact
+                    // pre-state bytes means it never started (crash before the fs op):
+                    // reversing then would destroy the untouched original.
+                    let pre_absent_flag = pre.as_str().map(|x| x == "absent").unwrap_or(false);
+                    let target_is_pre_state = if pre_absent_flag {
+                        false
+                    } else if let Some(ph) = pre["file"].as_str() {
+                        target_hash.as_deref() == Some(ph)
+                    } else {
+                        target.is_dir() // dir pre-state cannot be hashed; conservative
+                    };
+                    if done {
+                        if !fr.exists() {
+                            if let Some(parent) = fr.parent() {
+                                if !parent.exists() {
+                                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                                }
+                            }
+                            std::fs::rename(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
+                        } else {
+                            return Err(format!(
+                                "cannot reverse move: original location {} is occupied (unrecoverable; journal and backups kept)",
+                                fr.display()
+                            ));
+                        }
+                    } else if !fr.exists() {
+                        // source gone: either the rename completed (target holds the new
+                        // content) or the move never started (target is pre-state).
+                        if target_exists && !target_is_pre_state {
+                            if let Some(parent) = fr.parent() {
+                                if !parent.exists() {
+                                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                                }
+                            }
+                            std::fs::rename(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
+                        }
+                    } else {
+                        // source present, move incomplete: is the target pre-state or partial?
+                        let pre_absent = pre.as_str().map(|x| x == "absent").unwrap_or(false);
+                        let is_pre_state = if pre_absent {
+                            false
+                        } else if let Some(ph) = pre["file"].as_str() {
+                            target_hash.as_deref() == Some(ph)
+                        } else {
+                            true // dir pre-state cannot be hashed; conservative no-touch
+                        };
+                        if !is_pre_state {
+                            remove_path(target).map_err(|e| format!("remove partial move target {}: {}", target.display(), e))?;
+                        }
+                    }
+                }
+            }
             if backup_on_disk {
                 let bp = backup.unwrap();
-                if target_exists {
+                if target.exists() {
                     remove_path(target)?;
                 }
                 if let Some(parent) = target.parent() {
@@ -563,7 +646,7 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
                 return Ok(());
             }
             if absent {
-                if target_exists {
+                if target_exists && !(kind == "move" && move_from.is_some()) {
                     remove_path(target)?;
                 }
                 return Ok(());
@@ -700,4 +783,86 @@ fn user_data_of(journal_path: &Path) -> Option<PathBuf> {
     let silver = mods_v2.parent()?;
     let user_data = silver.parent()?;
     Some(user_data.to_path_buf())
+}
+
+
+#[cfg(test)]
+mod tx_move_rollback_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn dir2(p: &Path) {
+        std::fs::create_dir_all(p).unwrap();
+    }
+
+    // done=false, source present, target is a PARTIAL copy (differs from pre-state):
+    // partial must be removed, source kept. pre-state here = absent (target did not
+    // exist pre-tx), so any content at target is partial residue.
+    #[test]
+    fn move_rollback_partial_copy_removed_source_kept() {
+        let base = crate::testutil::unique_dir("mvpart");
+        dir2(&base);
+        let from = base.join("src.bin");
+        let target = base.join("dst.bin");
+        std::fs::write(&from, b"full-content-here").unwrap();
+        std::fs::write(&target, b"ful").unwrap(); // partial copy residue
+        let pre = json!("absent");
+        let r = rollback_one(0, "move", &target, &pre, None, false, Some(&from));
+        assert!(r.is_ok(), "{:?}", r);
+        assert!(!target.exists(), "partial target must be removed");
+        assert_eq!(std::fs::read(&from).unwrap(), b"full-content-here", "source kept");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // done=true, source absent: the move-back must restore the content to `from`.
+    #[test]
+    fn move_rollback_done_moves_back() {
+        let base = crate::testutil::unique_dir("mvdone");
+        dir2(&base);
+        let from = base.join("src.bin");
+        let target = base.join("dst.bin");
+        std::fs::write(&target, b"moved-bytes").unwrap();
+        let pre = json!("absent");
+        let r = rollback_one(0, "move", &target, &pre, None, true, Some(&from));
+        assert!(r.is_ok(), "{:?}", r);
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&from).unwrap(), b"moved-bytes");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // done=true with occupied source: unrecoverable error, both copies kept.
+    #[test]
+    fn move_rollback_done_occupied_source_errors_and_keeps() {
+        let base = crate::testutil::unique_dir("mvocc");
+        dir2(&base);
+        let from = base.join("src.bin");
+        let target = base.join("dst.bin");
+        std::fs::write(&from, b"new-content").unwrap();
+        std::fs::write(&target, b"moved-bytes").unwrap();
+        let pre = json!("absent");
+        let r = rollback_one(0, "move", &target, &pre, None, true, Some(&from));
+        assert!(r.is_err(), "occupied source must error");
+        assert!(r.unwrap_err().contains("occupied"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"moved-bytes", "target content kept");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new-content", "source untouched");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // done=false, source present, target matches the recorded pre-state: untouched.
+    #[test]
+    fn move_rollback_untouched_pre_state_kept() {
+        let base = crate::testutil::unique_dir("mvpre");
+        dir2(&base);
+        let from = base.join("src.bin");
+        let target = base.join("dst.bin");
+        std::fs::write(&from, b"staging").unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        let h = super::super::apply::sha256_file(&target).unwrap();
+        let pre = json!({"file": h});
+        let r = rollback_one(0, "move", &target, &pre, None, false, Some(&from));
+        assert!(r.is_ok(), "{:?}", r);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original", "pre-state untouched");
+        assert!(from.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

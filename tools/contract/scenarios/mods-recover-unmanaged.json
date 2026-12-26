@@ -1,0 +1,9 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "recover",
+  "name": "UnmanagedTestMod",
+  "folder": ""
+ },
+ "name": "mods-recover-unmanaged"
+}

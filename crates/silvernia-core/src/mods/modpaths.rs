@@ -36,7 +36,7 @@ fn order_file(user_data: &Path, game_root: &Path, library: &Path) -> PathBuf {
     user_data.join("silver-mod-paths").join(format!("{}.order", de_hash(&pair.to_lowercase())))
 }
 
-fn write_json_atomic(path: &Path, v: &Value) {
+pub(crate) fn write_json_atomic(path: &Path, v: &Value) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -120,7 +120,7 @@ pub fn remember(
     }
 
     // --- .order file ----------------------------------------------------
-    if matches!(act.action, "toggle" | "preset" | "archive" | "folder" | "files" | "delete" | "recover" | "relocate") {
+    if matches!(act.action, "toggle" | "preset" | "archive" | "folder" | "files" | "delete" | "recover" | "relocate" | "install") {
         let mut obj = serde_json::Map::new();
         for (name, stem, _, added, updated) in items {
             obj.insert(item_key(name, stem), json!({"addedAt": added, "updatedAt": updated}));
