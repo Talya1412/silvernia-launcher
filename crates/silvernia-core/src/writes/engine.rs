@@ -48,7 +48,46 @@ pub fn err_envelope(code: &str, zh: &str, en: &str) -> Value {
     json!({"ok": false, "error": {"code": code, "message": {"zh": zh, "en": en}}})
 }
 
+/// qS conversion: an operation that fails with EPERM/EACCES (os error 5 /
+/// access-denied text in the io chain) surfaces as needs-admin when not elevated,
+/// with or()'s exact bilingual text and the operated path concatenated.
+pub fn perm_err_value(path: &str) -> Value {
+    let dp = path.replace('/', "\\");
+    err_envelope(
+        "needs-admin",
+        &format!("没有写入游戏目录的权限：{}游戏装在 Program Files 等受保护目录时，需要以管理员身份运行工具箱。", dp),
+        &format!("Không có quyền ghi vào thư mục game: {} Nếu game ở Program Files, hãy mở launcher bằng quyền Quản trị viên.", dp),
+    )
+}
+
+/// detect permission-denied in a formatted io error chain and extract the path
+/// the operation was attempted on (first absolute-looking windows path in the text).
+pub fn perm_denied_path(text: &str) -> Option<String> {
+    let denied = text.contains("os error 5")
+        || text.contains("Access is denied")
+        || text.contains("PermissionDenied")
+        || text.contains("permission denied");
+    if !denied {
+        return None;
+    }
+    // paths in tx error messages follow the operation verb: "<verb> <path>: <err>"
+    for tok in text.split(|c: char| c == ':' || c == '\n') {
+        let t = tok.trim();
+        if (t.len() > 3 && t.chars().nth(1) == Some(':') && t.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false))
+            || t.starts_with("\\")
+        {
+            return Some(t.trim_end_matches('.').to_string());
+        }
+    }
+    None
+}
+
 pub fn mods_err(e: &ModsError) -> Value {
+    // qS: EPERM/EACCES anywhere in the operation becomes needs-admin.
+    let raw = e.to_string();
+    if let Some(p) = perm_denied_path(&raw) {
+        return perm_err_value(&p);
+    }
     // Electron ti errors are plain `throw new Error(vi-text)` -> qS wraps them
     // as {code:"io",message:{zh:vi,en:vi}}. Only explicitly coded p-errors
     // (state/conflict/needs-admin/...) keep their own shape; ModsError::Invalid
@@ -1574,6 +1613,46 @@ pub fn extra_mods_delete(env: &WriteEnv, args: &Value) -> Value {
     }
 }
 
+
+
+/// active deployed pak root: hot reload swaps SilverPalaceMods <-> AuroraMods
+/// (everlight hot_toggle); fall back to the normal root when state is unreadable.
+pub fn deployed_root(layout: &GameLayout2) -> std::path::PathBuf {
+    let paks = layout.paks_dir();
+    let hot = crate::mods::everlight::hot_enabled(&layout.root).unwrap_or(false);
+    if hot {
+        paks.join(crate::mods::everlight::PAKS_AURORA)
+    } else {
+        paks.join(crate::mods::everlight::PAKS_NORMAL)
+    }
+}
+
+/// Electron probes write access on the mod's deployed dir before any write action
+/// touching it and refuses with needs-admin (exact bilingual text, zh has no space
+/// after the path, en has one). probe = create+remove a temp file.
+pub fn needs_admin_err(dir: &std::path::Path) -> Value {
+    let dp = dir.to_string_lossy().replace('/', "\\");
+    err_envelope(
+        "needs-admin",
+        &format!("没有写入游戏目录的权限：{}游戏装在 Program Files 等受保护目录时，需要以管理员身份运行工具箱。", dp),
+        &format!("Không có quyền ghi vào thư mục game: {} Nếu game ở Program Files, hãy mở launcher bằng quyền Quản trị viên.", dp),
+    )
+}
+
+pub fn probe_writable(dir: &std::path::Path) -> bool {
+    if !dir.is_dir() {
+        return true; // nothing deployed there; the parent chain is checked by the write itself
+    }
+    let probe = dir.join(format!(".sp-access-{}", std::process::id()));
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 // ---------- sp:toolbox:mods write subset ----------
 // Actions ported so far: toggle, delete, move. Everything else is refused
 // honestly with `unsupported` until ported.
@@ -1582,9 +1661,11 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     match action {
         "toggle" | "delete" | "move" | "archive" | "folder" | "files" | "preview" | "open" | "openGameMods" | "openGroup" | "preset" | "relocate" | "recover" => {}
+        // everlight actions pass through to evwire::everlight_action below.
+        // hotReload/liveSync stay on the refusal: the harness scenario mods-hotreload-on
+        // MATCHes with it — Electron's mods handler genuinely redirects these two.
+        "loader" | "autoReload" | "liveKeys" => {}
         "list" => return scan_list_payload(env),
-        // Electron refuses these two in the mods handler itself and redirects to the
-        // settings page — same refusal, same text.
         "hotReload" | "liveSync" => {
             return err_envelope(
                 "state",
@@ -1607,6 +1688,27 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         return v;
     }
     let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    // write-access precheck on the deployed target (Electron needs-admin refusal).
+    // deployed root is mode-dependent: hot => AuroraMods, normal => SilverPalaceMods.
+    if matches!(action, "toggle" | "delete") && !name.is_empty() {
+        // Electron probes the write location of the operation itself; permission
+        // failures surface as needs-admin with the operated path in the text. The
+        // deployed copy may sit in EITHER pak root (hot-mode swaps), so probe the
+        // root where the mod actually is, falling back to the active deployed root.
+        let paks = layout.paks_dir();
+        let dep = deployed_root(&layout);
+        let other = if dep.ends_with(crate::mods::everlight::PAKS_AURORA) {
+            paks.join(crate::mods::everlight::PAKS_NORMAL)
+        } else {
+            paks.join(crate::mods::everlight::PAKS_AURORA)
+        };
+        let actual_root = if other.join(name).is_dir() && !dep.join(name).is_dir() { other } else { dep };
+        let target = actual_root.join(name);
+        let probe_dir = if target.is_dir() { target.clone() } else { actual_root };
+        if probe_dir.is_dir() && !probe_writable(&probe_dir) {
+            return needs_admin_err(&target);
+        }
+    }
     // live-queue: when the game is running and hot reload is off, toggle/delete enqueue.
     let running = env.game_running();
     let ti = match ti_env(env, &layout) {
@@ -1622,8 +1724,11 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         let deployed = ti.deployed_root();
         let lib = effective_library(env, &layout);
         let run = env.tx_run(&layout);
-        // migration failure is non-fatal in Electron (it is not awaited into the result)
-        let _ = crate::mods::ti::lb_migrate(&run, &aurora, &deployed, &lib);
+        // awaited in Electron: a failed migration aborts the action, otherwise a mod
+        // still sitting in AuroraMods would be reported as switched off.
+        if let Err(e) = crate::mods::ti::lb_migrate(&run, &aurora, &deployed, &lib) {
+            return mods_err(&e);
+        }
     }
     if running && !hot && (action == "toggle" || action == "delete") {
         let op = if action == "toggle" {
@@ -1806,6 +1911,22 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         if target.is_empty() {
             return err_envelope("invalid-input", "参数无效。", "Tham số không hợp lệ.");
         }
+        // Electron two-phase handshake: relocate only proceeds after a matching
+        // pickModLibrary selection; otherwise a plain error and the slot clears.
+        let pending = crate::writes::toolbox_small::PENDING_RELOCATE
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let matches_pending = pending
+            .as_ref()
+            .map(|(root, t)| root == &layout.root && t.to_string_lossy() == target)
+            .unwrap_or(false);
+        if let Ok(mut slot) = crate::writes::toolbox_small::PENDING_RELOCATE.lock() {
+            *slot = None;
+        }
+        if !matches_pending {
+            return err_envelope("io", "Hãy chọn lại đường dẫn lưu trữ mod.", "Hãy chọn lại đường dẫn lưu trữ mod.");
+        }
         let cur_lib = effective_library(env, &layout);
         let settings_dir = env.user_data.join("silver-mod-paths");
         let new_lib = match crate::mods::relocate::validate(&layout.root, std::path::Path::new(target), &cur_lib, &settings_dir) {
@@ -1923,13 +2044,58 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         }
         "delete" => ti.disable_or_delete(name, true),
         "move" => {
-            let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("");
-            ti.move_folder(name, folder)
+            // Electron zod: moves is a required array of {name min1, folder max80}
+            // (max 500), applied sequentially via He per entry.
+            let mv = args.get("moves");
+            if !matches!(mv, Some(Value::Array(_))) {
+                let recv = match mv {
+                    None => "undefined",
+                    Some(Value::Null) => "null",
+                    Some(Value::Bool(_)) => "boolean",
+                    Some(Value::Number(_)) => "number",
+                    Some(Value::String(_)) => "string",
+                    Some(Value::Object(_)) => "object",
+                    Some(Value::Array(_)) => "array",
+                };
+                return super::err_vi(&format!(
+                    "[
+  {{
+    \"expected\": \"array\",
+    \"code\": \"invalid_type\",
+    \"path\": [
+      \"moves\"
+    ],
+    \"message\": \"Invalid input: expected array, received {}\"
+  }}
+]",
+                    recv
+                ));
+            }
+            let mut result: Result<(), crate::mods::ModsError> = Ok(());
+            for entry in mv.and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                let n = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let f = entry.get("folder").and_then(|v| v.as_str()).unwrap_or("");
+                if let Err(e) = ti.move_folder(n, f) {
+                    result = Err(e);
+                    break;
+                }
+            }
+            result
         }
         _ => Ok(()),
     };
     match res {
-        Ok(()) => scan_list_payload(env),
+        Ok(()) => {
+            // tI persists .enabled/.order after every successful action (I.remember)
+            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            match action {
+                "toggle" => remember_after(env, &layout, "toggle", name, enabled, &[], &[]),
+                "delete" => remember_after(env, &layout, "delete", "", false, &[], &[]),
+                "move" => remember_after(env, &layout, "move", "", false, &[], &[]),
+                _ => {}
+            }
+            scan_list_payload(env)
+        }
         Err(e) => mods_err(&e),
     }
 }

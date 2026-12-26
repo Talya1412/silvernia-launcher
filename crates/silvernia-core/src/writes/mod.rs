@@ -87,6 +87,29 @@ pub fn zod_too_small_positive(field: &str) -> Value {
     err_vi(&issues)
 }
 
+/// Electron zod validation errors reject the invoke promise; the shim turns the
+/// sentinel back into a rejection with the exact `Error invoking remote method`
+/// framing ipcRenderer produces. bare = the arg itself is the number (path []).
+pub fn zod_invoke_error(issues_pretty: &str) -> Value {
+    json!({"__spInvokeError": issues_pretty})
+}
+
+pub fn zod_bare_int_issue(code: &str, limit_key: &str, limit: i64, inclusive: bool, message: &str) -> String {
+    format!(
+        "[
+  {{
+    \"origin\": \"number\",
+    \"code\": \"{}\",
+    \"{}\": {},
+    \"inclusive\": {},
+    \"path\": [],
+    \"message\": \"{}\"
+  }}
+]",
+        code, limit_key, limit, inclusive, message
+    )
+}
+
 /// serde_json preserve_order `Map::remove` is swap-remove (reorders keys);
 /// Electron object deletion keeps insertion order — use shift_remove semantics.
 pub fn shift_remove_key(obj: &mut serde_json::Map<String, Value>, key: &str) -> Option<Value> {

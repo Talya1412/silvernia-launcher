@@ -1,0 +1,7 @@
+{
+  "name": "queue-remove-one",
+  "channel": "silver:mod-queue-remove",
+  "args": {
+    "id": "mq-test1"
+  }
+}

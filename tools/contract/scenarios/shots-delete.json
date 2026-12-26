@@ -1,0 +1,11 @@
+{
+  "name": "shots-delete",
+  "channel": "silver:screenshots-delete",
+  "args": "shot-harness.png",
+  "seedGame": [
+    {
+      "rel": "SilverPalace/Binaries/Win64/shot-harness.png",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    }
+  ]
+}

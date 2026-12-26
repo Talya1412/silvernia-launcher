@@ -1,0 +1,14 @@
+{
+ "channel": "silver:screenshot-set-cover",
+ "args": {
+  "name": "shot_seed1.png",
+  "modName": "ConflictBeta"
+ },
+ "seedGame": [
+  {
+   "rel": "SilverPalace/Binaries/Win64/shot_seed1.png",
+   "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8//8/AwAF/gL+py2ZTQAAAABJRU5ErkJggg=="
+  }
+ ],
+ "name": "shots-set-cover"
+}

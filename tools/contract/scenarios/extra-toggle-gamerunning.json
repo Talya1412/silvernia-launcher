@@ -1,0 +1,9 @@
+{
+ "channel": "silver:extra-mods-toggle",
+ "args": {
+  "id": "__firstExtraId__",
+  "enabled": false
+ },
+ "gameRunning": true,
+ "name": "extra-toggle-gamerunning"
+}

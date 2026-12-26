@@ -1,0 +1,16 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "relocate",
+  "target": "copy://newlib",
+  "move": false
+ },
+ "seedProfile": [],
+ "name": "mods-relocate-pathonly",
+ "seedGame": [
+  {
+   "rel": "../../newlib/.keep",
+   "text": ""
+  }
+ ]
+}

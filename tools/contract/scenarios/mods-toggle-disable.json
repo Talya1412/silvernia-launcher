@@ -1,0 +1,9 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "toggle",
+  "name": "ConflictBeta",
+  "enabled": false
+ },
+ "name": "mods-toggle-disable"
+}

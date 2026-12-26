@@ -1,0 +1,7 @@
+{
+  "name": "pick-sources-cancel",
+  "channel": "sp:toolbox:pick-mod-sources",
+  "args": [
+    "archive"
+  ]
+}

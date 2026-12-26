@@ -1,0 +1,8 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "autoReload",
+  "enabled": true
+ },
+ "name": "mods-autoreload-on"
+}

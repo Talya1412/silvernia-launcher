@@ -419,7 +419,13 @@ pub fn mods_action_list(ctx: &Ctx) -> Value {
         }
     }
     if let Some(bin) = ctx.bin_dir() {
-        let everlight = bin.join("Everlight").exists() || bin.join("ModLoader").exists();
+        // Electron gates the hotReload/liveSync/liveKeys keys on E = the hot-mode
+        // record (Ye), not on the loader dirs lingering after removal.
+        let everlight = ctx
+            .game
+            .as_ref()
+            .map(|g| crate::mods::everlight::hot_enabled(&g.root).unwrap_or(false))
+            .unwrap_or(false);
         if everlight {
             let issues = crate::deploy::hot_issues(&bin);
             let ready = installed && issues.is_empty();

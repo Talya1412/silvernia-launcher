@@ -1,0 +1,9 @@
+{
+  "fixtureProfile": "%USERPROFILE%/.silvernia-test/profile-fixture",
+  "fixtureGame": "C:/path/to/fixture/game (contains SilverPalace/)",
+  "electronExe": "C:/path/to/repacked/Electron/test/output/SilverniaLauncher.exe",
+  "tauriExe": "C:/path/to/repo/target/release/silvernia.exe",
+  "resourcesDir": "C:/path/to/repo/app/resources",
+  "fakeprocExe": "C:/path/to/fakeproc.exe",
+  "workRoot": "%TEMP%/sln-harness-work"
+}

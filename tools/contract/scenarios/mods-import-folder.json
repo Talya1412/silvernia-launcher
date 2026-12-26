@@ -1,0 +1,23 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "folder",
+  "source": "copy://game/FolderImpMod",
+  "accept": true
+ },
+ "seedGame": [
+  {
+   "rel": "FolderImpMod/FoldImp_2_P.pak",
+   "base64": "Zm9sZHBhaw=="
+  },
+  {
+   "rel": "FolderImpMod/FoldImp_2_P.ucas",
+   "base64": "Zm9sZHVjYXM="
+  },
+  {
+   "rel": "FolderImpMod/FoldImp_2_P.utoc",
+   "base64": "Zm9sZHV0b2M="
+  }
+ ],
+ "name": "mods-import-folder"
+}

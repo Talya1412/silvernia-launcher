@@ -1,0 +1,9 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "preview",
+  "name": "ConflictBeta",
+  "data": "u8:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8//8/AwAF/gL+py2ZTQAAAABJRU5ErkJggg=="
+ },
+ "name": "mods-preview-write"
+}

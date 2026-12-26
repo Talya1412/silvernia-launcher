@@ -1,0 +1,13 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "move",
+  "moves": [
+   {
+    "name": "ConflictBeta",
+    "folder": "功能 Mod"
+   }
+  ]
+ },
+ "name": "mods-move-folder"
+}

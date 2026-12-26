@@ -1,0 +1,8 @@
+{
+  "name": "rename-basic",
+  "channel": "silver:mod-rename",
+  "args": {
+    "oldName": "ConflictAlpha",
+    "newName": "ConflictAlphaRenamed"
+  }
+}

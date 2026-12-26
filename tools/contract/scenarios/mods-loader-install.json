@@ -1,0 +1,8 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "loader",
+  "enabled": true
+ },
+ "name": "mods-loader-install"
+}

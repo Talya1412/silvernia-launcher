@@ -1,0 +1,11 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "liveKeys",
+  "keys": {
+   "toggle": "F9",
+   "reload": "F8"
+  }
+ },
+ "name": "mods-livekeys-save"
+}

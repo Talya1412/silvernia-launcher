@@ -1,0 +1,11 @@
+{
+  "name": "bulk-disable",
+  "channel": "silver:mod-bulk-action",
+  "args": {
+    "action": "disable",
+    "names": [
+      "ConflictBeta",
+      "DisabledTestMod"
+    ]
+  }
+}

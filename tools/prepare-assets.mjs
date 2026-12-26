@@ -70,6 +70,7 @@ fs.writeFileSync(indexPath, html);
 
 const template = fs.readFileSync(path.join(repoRoot, 'app', 'bridge.js'), 'utf8');
 const preloadSource = files.get(preloadKey).toString('utf8');
+if (preloadSource.includes('__rec')) { console.error('instrumented test build, use a clean packed app dir'); process.exit(1); }
 if (!template.includes('/*__PRELOAD_SOURCE__*/')) { console.error('bridge.js template missing marker'); process.exit(1); }
 const bridge = template.replace('/*__PRELOAD_SOURCE__*/', () => preloadSource);
 fs.writeFileSync(path.join(outDir, 'bridge.js'), bridge);

@@ -1,0 +1,21 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "preset",
+  "pak": [
+   "ConflictBeta"
+  ],
+  "expected": [
+   "Alf Meo meo!",
+   "Bentham-không áo lót Trang phục nâng cao",
+   "ConflictBeta",
+   "DisabledTestMod",
+   "Tính năng - Trợ giúp lựa chọn Poker",
+   "Xe - Hoàng Gia Damask",
+   "mở khóa phím nóng",
+   "功能-反虚化v1.1"
+  ],
+  "library": "copy://library"
+ },
+ "name": "mods-preset-basic"
+}

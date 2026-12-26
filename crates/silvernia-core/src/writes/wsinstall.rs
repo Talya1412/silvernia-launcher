@@ -424,6 +424,9 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     // order-preserving remove+insert like the shift_remove fix elsewhere: serde_json
     // assignment on existing key keeps order in IndexMap for inserts at the same key.
     let _ = write_json(&inst_file(&env.user_data), &inst);
+    if !live_extracted {
+        super::engine::remember_after(env, &layout2, "install", "", false, &[], &after_added);
+    }
     cleanup(&archive_path, &dl);
 
     json!({
@@ -447,11 +450,22 @@ fn mods_err_value(e: &crate::mods::ModsError) -> Value {
     super::engine::mods_err(e)
 }
 
-/// silver:workshop-install channel entry.
+/// silver:workshop-install channel entry — Electron validates `{modId: int>0,
+/// autoEnable?}` with zod and resolves the record from the merged workshop cache
+/// (`_wsMergedItems`); the record is never taken from the payload.
 pub fn workshop_install(env: &WriteEnv, args: &Value) -> Value {
-    let mod_rec = args.get("mod").cloned().unwrap_or_else(|| args.clone());
+    let mod_id = args.get("modId").and_then(|v| v.as_i64()).filter(|x| *x > 0);
+    let Some(mod_id) = mod_id else {
+        return super::err_vi("modId: Invalid input: expected number, received undefined");
+    };
     let auto_enable = args.get("autoEnable").and_then(|v| v.as_bool()).unwrap_or(false);
-    ws_install_one(env, &mod_rec, auto_enable)
+    let snap = crate::readers::read_json_file(&env.user_data.join("silver-workshop-cache.json"));
+    let extra = crate::readers::read_json_file(&env.user_data.join("silver-workshop-extra-cache.json"));
+    let items = crate::workshop::merge_and_overlay(snap, extra);
+    let Some(mod_rec) = items.iter().find(|x| x.get("id").and_then(|v| v.as_i64()) == Some(mod_id)) else {
+        return super::err_vi("Không tìm thấy mod trong kho. Hãy làm mới danh sách.");
+    };
+    ws_install_one(env, mod_rec, auto_enable)
 }
 
 // re-export for the scan payload helper used in flush
@@ -604,4 +618,15 @@ pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
         }
     }
     base(downloaded, skipped, failed, json!(errors), total, last_inst, false)
+}
+
+#[cfg(test)]
+mod wsinstall_lookup_tests {
+    #[test]
+    fn merged_lookup_finds_gb_item() {
+        let extra: serde_json::Value = serde_json::from_str(r####"{"ok": true, "syncedAt": "2026-01-01T00:00:00Z", "gamebanana": [{"id": 100555001, "kind": "pak", "gameId": "silver-palace", "catalogSource": "gamebanana", "gbModId": 555001, "gbModUrl": "https://gamebanana.com/mods/555001", "name": "GB Fixture Mod", "nameEn": "GB Fixture Mod", "characterName": "", "characterAliases": [], "author": "fixture", "description": "", "descriptionEn": "", "version": "1", "gameVersion": "v1.0", "imageUrl": "", "images": [], "tags": [{"name": "fixture", "nameEn": "fixture"}], "downloadCount": 0, "updatedAt": "", "fileSize": 397, "hasDirectInstall": true, "pageUrl": "https://gamebanana.com/mods/555001", "sources": [{"id": "gamebanana", "label": "GameBanana", "url": "https://gamebanana.com/mods/555001"}]}], "nexus": []}"####).unwrap();
+        let items = crate::workshop::merge_and_overlay(None, Some(extra));
+        let hit = items.iter().find(|x| x.get("id").and_then(|v| v.as_i64()) == Some(100555001));
+        assert!(hit.is_some(), "item must be found; items: {}", items.len());
+    }
 }

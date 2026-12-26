@@ -177,7 +177,21 @@ fn url_encode(s: &str) -> String {
 
 /// mods:workshop-toggle-like channel entry
 pub fn workshop_toggle_like(ctx: &Ctx, fetch: &dyn LikeFetch, args: &Value) -> Value {
-    let id = args.as_i64().filter(|x| *x > 0 && *x <= 2_i64.pow(31));
+    // Electron zod: int positive max 2147483648; failures reject the invoke with
+    // the pretty issues array (verified against 1.7.6.11 captures).
+    if let Some(n) = args.as_i64() {
+        if n <= 0 {
+            return super::zod_invoke_error(&super::zod_bare_int_issue(
+                "too_small", "minimum", 0, false, "Too small: expected number to be >0",
+            ));
+        }
+        if n > 2147483648 {
+            return super::zod_invoke_error(&super::zod_bare_int_issue(
+                "too_big", "maximum", 2147483648, true, "Too big: expected number to be <=2147483648",
+            ));
+        }
+    }
+    let id = args.as_i64().filter(|x| *x > 0 && *x <= 2147483648);
     let id = match id {
         Some(i) => i,
         None => return super::err_vi("invalid mod id"),

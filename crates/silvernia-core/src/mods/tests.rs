@@ -411,6 +411,7 @@ fn install_with_fault(ud: &Path, game: &GameLayout2, zip_path: &Path, name: &str
 
 #[test]
 fn crash_injection_tree_atomicity() {
+    let _ser = CRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // simulate process death at every record boundary and between fs call and done-record:
     // stop WITHOUT in-process rollback, then a fresh recover_pending cleans up.
     let fault_points: Vec<String> = {
@@ -477,6 +478,7 @@ fn crash_injection_tree_atomicity() {
 // crash during recovery itself, recovered again
 #[test]
 fn crash_during_recovery_is_idempotent() {
+    let _ser = CRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = tmpdir("crashrec");
     let game = make_game(&base);
     let ud = base.join("ud");
@@ -953,6 +955,8 @@ fn junction_reparse_point_detected() {
 }
 
 // ---------- checkpoint: crash injection for enable/disable/remove/rename/loadout ----------
+static CRASH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn lib_crash_points() -> Vec<String> {
     let mut v = vec![];
     for i in 0..4usize {
@@ -984,6 +988,7 @@ fn setup_enabled_mod(base: &Path) -> (GameLayout2, PathBuf) {
 
 #[test]
 fn crash_injection_library_ops() {
+    let _ser = CRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let points = lib_crash_points();
     let mut report: Vec<String> = vec![];
     for opname in ["enable", "disable", "remove", "rename", "loadout"] {
@@ -1092,4 +1097,390 @@ fn a6_extras_join_install_tx() {
     let list = crate::writes::engine::read_extra_list(&ud);
     assert!(list.iter().any(|x| x.get("name").and_then(|v| v.as_str()) == Some("mypark")), "registry entry, got {:?}", list);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+// ---------- strict before/after crash injection ----------
+// stronger than consistency: after crash+recovery the tree must be EXACTLY the
+// pre-op state (rolled back) or the post-op state (rolled forward) — no third state.
+
+fn strict_state_hash(game: &GameLayout2, ud: &Path) -> String {
+    let mp = ud.join("silver-mod-paths");
+    format!("{}|{}", game_state_hash(game), tree_hash(&mp))
+}
+
+fn run_op(
+    opname: &str,
+    e: &super::library::LibraryEntry,
+    game: &GameLayout2,
+    ud: &Path,
+    run: &TxRun,
+    _clean_run: &TxRun,
+) {
+    match opname {
+        "enable" => {
+            let _ = super::library::enable_tx(e, game, run);
+        }
+        "disable" => {
+            let _ = super::library::disable_tx(e, game, run, false);
+        }
+        "remove" => {
+            let _ = super::library::remove_mod_tx(e, game, run, false);
+        }
+        "rename" => {
+            let _ = super::library::rename_mod_tx(e, game, run, "Renamed");
+        }
+        "loadout" => {
+            let _ = super::loadouts::apply_loadout(ud, game, "L1", run, false);
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn mkrun<'a>(
+    ud: &'a Path,
+    vol: &'a Path,
+    running: &'a FakeRunning,
+    clock: &'a FakeClock,
+    trash: &'a FakeTrash,
+    fault: &'a dyn super::tx::TxFault,
+) -> TxRun<'a> {
+    TxRun { user_data: ud, backup_volume_root: vol, game_running: running, clock, trash, fault }
+}
+
+#[test]
+fn crash_injection_strict_before_after() {
+    let _ser = CRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let points = lib_crash_points();
+    let mut lines: Vec<String> = vec![];
+    for opname in ["enable", "disable", "remove", "rename", "loadout"] {
+        // reference runs on a clean fixture: before-hash and after-hash
+        let refbase = tmpdir(&format!("strictref-{}", opname));
+        let (rgame, rud) = setup_enabled_mod(&refbase);
+        let rvol = rgame.root.parent().unwrap().to_path_buf();
+        let rrunning = FakeRunning(false);
+        let rclock = FakeClock(1000);
+        let rtrash = FakeTrash(std::sync::Mutex::new(vec![]));
+        let rentries = super::library::library_scan(&rgame);
+        let re = rentries.iter().find(|x| x.name == "MyMod").unwrap().clone();
+        let cleanrun = mkrun(&rud, &rvol, &rrunning, &rclock, &rtrash, &super::tx::NoTxFault);
+        // prep first: enable/loadout measure from the disabled state
+        if opname == "loadout" {
+            super::loadouts::capture(&rud, &rgame, "L1").unwrap();
+        }
+        if opname == "enable" || opname == "loadout" {
+            super::library::disable_tx(&re, &rgame, &cleanrun, false).unwrap();
+        }
+        let before_hash = strict_state_hash(&rgame, &rud);
+        // multi-tx operations have legitimate intermediate states: remove =
+        // disable-tx then trash-tx, so "disabled but present" is a valid end state
+        // after a crash between the two. collect the full legitimate chain.
+        let mut legit: Vec<String> = vec![before_hash.clone()];
+        if opname == "remove" {
+            // capture the intermediate state on a copy of the reference fixture:
+            // re-run setup fresh (deterministic content) and stop after the disable
+            let midbase = tmpdir(&format!("strictmid-{}", opname));
+            let (mgame, mud) = setup_enabled_mod(&midbase);
+            let mvol = mgame.root.parent().unwrap().to_path_buf();
+            let mrunning = FakeRunning(false);
+            let mclock = FakeClock(1000);
+            let mtrash = FakeTrash(std::sync::Mutex::new(vec![]));
+            let mrun = mkrun(&mud, &mvol, &mrunning, &mclock, &mtrash, &super::tx::NoTxFault);
+            let mentries = super::library::library_scan(&mgame);
+            let me = mentries.iter().find(|x| x.name == "MyMod").unwrap().clone();
+            super::library::disable_tx(&me, &mgame, &mrun, false).unwrap();
+            legit.push(strict_state_hash(&mgame, &mud));
+            let _ = std::fs::remove_dir_all(&midbase);
+        }
+        run_op(opname, &re, &rgame, &rud, &cleanrun, &cleanrun);
+        let after_hash = strict_state_hash(&rgame, &rud);
+        legit.push(after_hash.clone());
+        assert_ne!(before_hash, after_hash, "{} reference op changed nothing", opname);
+        let _ = std::fs::remove_dir_all(&refbase);
+
+        let mut bad: Vec<String> = vec![];
+        let mut rolled_back = 0usize;
+        let mut rolled_fwd = 0usize;
+        for fp in &points {
+            let base = tmpdir(&format!("scx-{}-{}", opname, fp.replace(':', "_")));
+            let (game, ud) = setup_enabled_mod(&base);
+            let vol = game.root.parent().unwrap().to_path_buf();
+            let running = FakeRunning(false);
+            let clock = FakeClock(1000);
+            let trash = FakeTrash(std::sync::Mutex::new(vec![]));
+            let entries = super::library::library_scan(&game);
+            let e = entries.iter().find(|x| x.name == "MyMod").unwrap().clone();
+            let cleanrun = mkrun(&ud, &vol, &running, &clock, &trash, &super::tx::NoTxFault);
+            if opname == "loadout" {
+                super::loadouts::capture(&ud, &game, "L1").unwrap();
+            }
+            if opname == "enable" || opname == "loadout" {
+                super::library::disable_tx(&e, &game, &cleanrun, false).unwrap();
+            }
+            let pfault = PointFault { point: fp.clone() };
+            let run = mkrun(&ud, &vol, &running, &clock, &trash, &pfault);
+            run_op(opname, &e, &game, &ud, &run, &cleanrun);
+            let _ = super::tx::recover_pending(&ud, &vol, &trash);
+            let h = strict_state_hash(&game, &ud);
+            if h == before_hash {
+                rolled_back += 1;
+            } else if legit.iter().any(|x| x == &h) {
+                rolled_fwd += 1;
+            } else {
+                bad.push(fp.clone());
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        lines.push(format!("{}: {} pts, {} fwd, {} back, {} third-state", opname, points.len(), rolled_fwd, rolled_back, bad.len()));
+        assert!(bad.is_empty(), "{} strict crash: third-state at {:?}", opname, &bad[..bad.len().min(4)]);
+    }
+    println!("strict crash: {}", lines.join(" | "));
+}
+
+fn base_norm_root(p: &Path) -> String {
+    // walk up to the sln-temp fixture root (xcr-* / strictref-*) so absolute paths scrub equal
+    let mut cur = p;
+    loop {
+        let name = cur.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.contains("xcr-") || name.contains("strictref") {
+            return cur.to_string_lossy().replace('\\', "/");
+        }
+        match cur.parent() {
+            Some(par) => cur = par,
+            None => return String::new(),
+        }
+    }
+}
+
+struct LegacyPt(String);
+
+impl FaultInjection for LegacyPt {
+    fn should_fail(&self, step: &str, index: usize) -> bool {
+        if let Some(rest) = self.0.strip_prefix("pre-fs:") {
+            return step == "install" && rest.parse::<usize>().map(|n| n == index).unwrap_or(false);
+        }
+        if self.0 == "pre-commit" {
+            return step == "commit" && index == 0;
+        }
+        if self.0 == "post-commit" {
+            return step == "post-commit" && index == 0;
+        }
+        false
+    }
+}
+
+#[test]
+fn crash_injection_extras_install_strict() {
+    let _ser = CRASH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // strict before/after for the journaled extras install path (apply_with_registry)
+    let points = lib_crash_points();
+    let mk = |base: &Path| -> (GameLayout2, PathBuf, PathBuf) {
+        let game = make_game(base);
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let zip_path = base.join("mod.zip");
+        make_zip(&zip_path, &[
+            ("cool_P.pak", b"pakdata"),
+            ("cool_P.ucas", b"ucas"),
+            ("cool_P.utoc", b"utoc"),
+            ("Plugins/mypark.asi", b"asi-bytes"),
+        ]);
+        let lib = game.library();
+        std::fs::create_dir_all(&lib).unwrap();
+        (game, ud, zip_path)
+    };
+    // normalized hash: scrub volatile ids/timestamps/paths inside json files so
+    // equal-meaning states compare equal across fixtures
+    let norm_tree_hash = |root: &Path| -> String {
+        let mut entries: Vec<(String, String)> = vec![];
+        if root.exists() {
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(d) = stack.pop() {
+                if let Ok(rd) = std::fs::read_dir(&d) {
+                    for e in rd.flatten() {
+                        let pth = e.path();
+                        if pth.is_dir() {
+                            stack.push(pth);
+                        } else {
+                            let rel0 = pth.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                            let rel = regex::Regex::new("ex-[0-9a-z]+-[0-9a-z]{4}").unwrap().replace_all(&rel0, "<EXID>").to_string();
+                            let raw = std::fs::read(&pth).unwrap_or_default();
+                            let mut txt = String::from_utf8_lossy(&raw).to_string();
+                            // scrub copy-absolute paths, ex- ids, ms timestamps
+                            let base_str = base_norm_root(&pth);
+                            txt = txt.replace(&base_str, "<B>");
+                            txt = regex::Regex::new("ex-[0-9a-z]+-[0-9a-z]{4}").unwrap().replace_all(&txt, "<EXID>").to_string();
+                            txt = regex::Regex::new(r"\b1[6-9]\d{11}\b").unwrap().replace_all(&txt, "<MS>").to_string();
+                            txt = txt.replace('\\', "/");
+                            entries.push((rel, crate::status::sha256_bytes(txt.as_bytes())));
+                        }
+                    }
+                }
+            }
+        }
+        entries.sort();
+        let joined: String = entries.iter().map(|(r, h)| format!("{}:{}
+", r, h)).collect();
+        crate::status::sha256_bytes(joined.as_bytes())
+    };
+    let hashfull = |game: &GameLayout2, ud: &Path| -> String {
+        let store = ud.join("silver-extra-mods");
+        // strict_state_hash mixes raw tree hashes — fine for game/library (no volatile
+        // content there in this scenario) but the registry json must be normalized.
+        format!("{}|{}|{}", game_state_hash(game), tree_hash(&ud.join("silver-mod-paths")), norm_tree_hash(&store))
+    };
+    // reference: before/after — hashes are content/rel-path only so fixtures compare equal
+    let refbase = tmpdir("strictref-extras");
+    let (rg, rud, rzip) = mk(&refbase);
+    let before = hashfull(&rg, &rud);
+    {
+        let reg = crate::writes::extra_install::WritesExtraRegistry { user_data: &rud, bin_dir: &rg.bin_dir };
+        let pkg = inspect_path(&rzip).unwrap();
+        let choices = BTreeMap::new();
+        let allow: Vec<PathBuf> = vec![];
+        let proxy_owner = |_p: &Path| -> Option<String> { None };
+        let pctx = PlanCtx { user_data: &rud, allow_replace: &allow, proxy_owner: &proxy_owner, extra_registry: Some(&reg) };
+        let pl = plan(&pkg, &choices, &rg, "xm", &pctx).unwrap();
+        let running = FakeRunning(false);
+        let clock = FakeClock(1000);
+        let free = FakeFree(1 << 40);
+        let tx = ctx_for(&rud, &running, &clock, &free, None);
+        let extractor = extractor_for(&rzip);
+        let lib = rg.library();
+        super::apply::apply_with_registry(&pl, &lib, &extractor, &tx, serde_json::json!({}), Some(&reg)).unwrap();
+    }
+    let after = hashfull(&rg, &rud);
+    assert_ne!(before, after, "reference extras install changed nothing");
+    let _ = std::fs::remove_dir_all(&refbase);
+
+    let mut bad: Vec<String> = vec![];
+    let mut fwd = 0usize;
+    let mut back = 0usize;
+    for fp in &points {
+        let base = tmpdir(&format!("xcr-{}", fp.replace(':', "_")));
+        let (game, ud, zip_path) = mk(&base);
+        {
+            let reg = crate::writes::extra_install::WritesExtraRegistry { user_data: &ud, bin_dir: &game.bin_dir };
+            let pkg = inspect_path(&zip_path).unwrap();
+            let choices = BTreeMap::new();
+            let allow: Vec<PathBuf> = vec![];
+            let proxy_owner = |_p: &Path| -> Option<String> { None };
+            let pctx = PlanCtx { user_data: &ud, allow_replace: &allow, proxy_owner: &proxy_owner, extra_registry: Some(&reg) };
+            let pl = plan(&pkg, &choices, &game, "xm", &pctx).unwrap();
+            let running = FakeRunning(false);
+            let clock = FakeClock(1000);
+            let free = FakeFree(1 << 40);
+            let pf = LegacyPt(fp.clone());
+            let tx = ctx_for(&ud, &running, &clock, &free, Some(&pf as &dyn FaultInjection));
+            let extractor = extractor_for(&zip_path);
+            let lib = game.library();
+            let _ = super::apply::apply_with_registry(&pl, &lib, &extractor, &tx, serde_json::json!({}), Some(&reg));
+        }
+        let vol = game.root.parent().unwrap().to_path_buf();
+        let trash = FakeTrash(std::sync::Mutex::new(vec![]));
+        let _ = super::tx::recover_pending(&ud, &vol, &trash);
+        let h = hashfull(&game, &ud);
+        if h == before {
+            back += 1;
+        } else if h == after {
+            fwd += 1;
+        } else {
+            if bad.is_empty() {
+                eprintln!("DBG point={} before={} after={} got={}", fp, before, after, h);
+                eprintln!("DBG components: game={} mp={} store={}", game_state_hash(&game), tree_hash(&ud.join("silver-mod-paths")), {
+                    let store = ud.join("silver-extra-mods");
+                    let mut out = String::new();
+                    if store.exists() {
+                        for e in std::fs::read_dir(&store).unwrap().flatten() {
+                            out.push_str(&format!("{:?} ", e.file_name()));
+                        }
+                    }
+                    out
+                });
+                // dump registry json if present
+                let regf = ud.join("silver-extra-mods.json");
+                if regf.exists() {
+                    eprintln!("DBG registry: {}", std::fs::read_to_string(&regf).unwrap_or_default().chars().take(600).collect::<String>());
+                }
+            }
+            bad.push(fp.clone());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    println!("strict extras crash: {} pts, {} fwd, {} back, {} third-state", points.len(), fwd, back, bad.len());
+    assert!(bad.is_empty(), "extras strict crash third-state at {:?}", &bad[..bad.len().min(4)]);
+}
+
+#[test]
+fn lb_migration_moves_matching_copies() {
+    let base = tmpdir("lbmig");
+    let game = make_game(&base);
+    let ud = base.join("ud");
+    std::fs::create_dir_all(&ud).unwrap();
+    let paks = game.root.join("SilverPalace").join("Content").join("Paks");
+    let aurora = paks.join(crate::mods::ti::PAKS_AURORA);
+    let deployed = paks.join(crate::mods::ti::PAKS_NORMAL);
+    let library = game.library();
+    // library item with a valid pak set
+    let lib_item = library.join("MigMod");
+    std::fs::create_dir_all(&lib_item).unwrap();
+    std::fs::write(lib_item.join("Mig_10_P.pak"), b"pak").unwrap();
+    std::fs::write(lib_item.join("Mig_10_P.ucas"), b"ucas").unwrap();
+    std::fs::write(lib_item.join("Mig_10_P.utoc"), b"utoc").unwrap();
+    // aurora legacy copy with identical content
+    let legacy = aurora.join("MigMod");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("Mig_10_P.pak"), b"pak").unwrap();
+    std::fs::write(legacy.join("Mig_10_P.ucas"), b"ucas").unwrap();
+    std::fs::write(legacy.join("Mig_10_P.utoc"), b"utoc").unwrap();
+    // a non-matching copy must stay
+    let other = aurora.join("OtherMod");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("X_1_P.pak"), b"different").unwrap();
+    let running = FakeRunning(false);
+    let clock = FakeClock(1000);
+    let trash = FakeTrash(std::sync::Mutex::new(vec![]));
+    let vol = game.root.parent().unwrap().to_path_buf();
+    let run = mkrun(&ud, &vol, &running, &clock, &trash, &super::tx::NoTxFault);
+    let moved = crate::mods::ti::lb_migrate(&run, &aurora, &deployed, &library).unwrap();
+    assert_eq!(moved, 1, "one matching copy migrated");
+    assert!(deployed.join("MigMod").join("Mig_10_P.pak").is_file(), "now in normal deployed root");
+    assert!(!legacy.exists(), "legacy copy consumed");
+    assert!(other.join("X_1_P.pak").is_file(), "non-matching copy untouched");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn bili_marker_written_and_removed() {
+    let base = tmpdir("bilimark");
+    let game = make_game(&base);
+    // make it look like a bilibili install
+    let blp = game.bin_dir.join("BLPlatform64");
+    std::fs::create_dir_all(&blp).unwrap();
+    std::fs::write(blp.join("PCGamePlatform.exe"), b"x").unwrap();
+    assert!(crate::mods::ti::is_bili_platform(&game.root), "detected as bilibili");
+    let base2 = tmpdir("nobili");
+    let game2 = make_game(&base2);
+    assert!(!crate::mods::ti::is_bili_platform(&game2.root), "plain install not bilibili");
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn deployed_root_normal_and_hot() {
+    use crate::writes::engine::deployed_root;
+    let dir = crate::testutil::unique_dir("dep_root");
+    let layout = make_game(&dir);
+    // normal mode: no hot record -> SilverPalaceMods
+    let normal = deployed_root(&layout);
+    assert!(normal.ends_with("SilverPalaceMods"), "normal root: {}", normal.display());
+    // hot mode: write the exact record text -> AuroraMods
+    let rec = layout.root.join(crate::mods::everlight::HOT_RECORD);
+    std::fs::write(&rec, crate::mods::everlight::HOT_RECORD_TEXT).unwrap();
+    let hot = deployed_root(&layout);
+    assert!(hot.ends_with("AuroraMods"), "hot root: {}", hot.display());
+    // corrupt record -> error inside hot_enabled, probe falls back to normal root
+    std::fs::write(&rec, b"garbage").unwrap();
+    let fallback = deployed_root(&layout);
+    assert!(fallback.ends_with("SilverPalaceMods"), "fallback root: {}", fallback.display());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,27 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "files",
+  "sources": [
+   "copy://game/RawImp_7_P.pak",
+   "copy://game/RawImp_7_P.ucas",
+   "copy://game/RawImp_7_P.utoc"
+  ],
+  "accept": true
+ },
+ "seedGame": [
+  {
+   "rel": "RawImp_7_P.pak",
+   "base64": "cmF3cGFr"
+  },
+  {
+   "rel": "RawImp_7_P.ucas",
+   "base64": "cmF3dWNhcw=="
+  },
+  {
+   "rel": "RawImp_7_P.utoc",
+   "base64": "cmF3dXRvYw=="
+  }
+ ],
+ "name": "mods-import-files"
+}

@@ -1,0 +1,13 @@
+{
+ "channel": "silver:mod-queue-flush",
+ "args": {
+  "reason": "manual"
+ },
+ "seedProfile": [
+  {
+   "rel": "silver-mod-queue.json",
+   "text": "[{\"id\": \"mq-seed-1\", \"kind\": \"toggle\", \"modId\": 5002, \"modName\": \"DisabledTestMod\", \"enabled\": false, \"queuedAt\": \"2026-01-01T00:00:00.000Z\"}]"
+  }
+ ],
+ "name": "queue-flush-with-items"
+}

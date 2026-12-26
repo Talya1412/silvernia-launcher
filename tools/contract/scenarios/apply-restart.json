@@ -1,0 +1,7 @@
+{
+  "name": "apply-restart",
+  "channel": "silver:mod-queue-apply-restart",
+  "args": {
+    "useFast": false
+  }
+}

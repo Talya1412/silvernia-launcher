@@ -1,0 +1,8 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "delete",
+  "name": "DisabledTestMod"
+ },
+ "name": "mods-delete-disabled"
+}

@@ -1,0 +1,15 @@
+{
+ "channel": "silver:backup-restore",
+ "args": {
+  "id": "__firstBackupId__"
+ },
+ "pre": [
+  {
+   "channel": "silver:backup-create",
+   "args": {
+    "label": "for-restore"
+   }
+  }
+ ],
+ "name": "backup-restore"
+}

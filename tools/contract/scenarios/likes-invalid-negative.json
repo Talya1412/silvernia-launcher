@@ -1,0 +1,5 @@
+{
+ "channel": "mods:workshop-toggle-like",
+ "args": -5,
+ "name": "likes-invalid-negative"
+}
