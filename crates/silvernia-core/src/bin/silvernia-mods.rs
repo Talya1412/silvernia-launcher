@@ -246,7 +246,7 @@ fn install_from_source(args: &Args, source: &Path, name: &str, enable_now: bool)
     let ud0 = user_data();
     let allow: Vec<PathBuf> = vec![];
     let proxy_owner = |_p: &Path| -> Option<String> { None };
-    let pctx = PlanCtx { user_data: &ud0, allow_replace: &allow, proxy_owner: &proxy_owner };
+    let pctx = PlanCtx { user_data: &ud0, allow_replace: &allow, proxy_owner: &proxy_owner, extra_registry: None };
     let pl = plan(&package, &choices, &game, name, &pctx)?;
     if pl.needs.contains(&"spf".to_string()) {
         emit(json!({"status": "needs", "needs": pl.needs, "plan": pl.to_json()}));
@@ -317,7 +317,7 @@ fn main() {
                 let choices: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 let allow: Vec<PathBuf> = vec![];
                 let proxy_owner = |_p: &Path| -> Option<String> { None };
-                let pctx = PlanCtx { user_data: &ud, allow_replace: &allow, proxy_owner: &proxy_owner };
+                let pctx = PlanCtx { user_data: &ud, allow_replace: &allow, proxy_owner: &proxy_owner, extra_registry: None };
                 let pl = plan(&package, &choices, &g, &name, &pctx)?;
                 Ok(pl.to_json())
             }

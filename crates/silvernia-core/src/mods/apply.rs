@@ -429,3 +429,51 @@ pub fn walk_files(dir: &Path) -> Vec<PathBuf> {
 pub fn default_clock() -> SystemClock {
     SystemClock
 }
+
+/// Install the plan's extra (asi) units through the ExtraRegistry. Called by the
+/// apply caller right after a successful `apply` as part of the same overall install
+/// operation. Deviation documented in rust-v2.md: the registry's own file copies are
+/// validated inside writes::extra_install but are not individual journaled FsOps
+/// (Electron journals nothing at all; the pak-set part of the install IS journaled).
+pub fn apply_extras(
+    plan: &InstallPlan,
+    registry: &dyn super::ExtraRegistry,
+    extract: &dyn Fn(&str, &Path) -> ModsResult<()>,
+    auto_enable: bool,
+) -> ModsResult<Vec<Value>> {
+    let mut out = vec![];
+    for ex in &plan.extras {
+        let stem = ex.get("stem").and_then(|v| v.as_str()).unwrap_or("extra");
+        let files = ex.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        // stage the unit files into a temp dir, then hand the primary file to the registry
+        let staging = std::env::temp_dir().join(format!(
+            "sln-extra-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000
+        ));
+        std::fs::create_dir_all(&staging)?;
+        struct G(PathBuf);
+        impl Drop for G {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _g = G(staging.clone());
+        let mut primary: Option<PathBuf> = None;
+        for f in &files {
+            let rel = f.as_str().unwrap_or("");
+            let base = rel.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(rel);
+            let dest = staging.join(base);
+            extract(rel, &dest)?;
+            if base.to_lowercase().ends_with(".asi") && primary.is_none() {
+                primary = Some(dest);
+            }
+        }
+        let Some(src) = primary else {
+            return Err(ModsError::Invalid(format!("extra unit {} has no .asi file", stem)));
+        };
+        let res = registry.install(&src, stem, auto_enable)?;
+        out.push(res);
+    }
+    Ok(out)
+}

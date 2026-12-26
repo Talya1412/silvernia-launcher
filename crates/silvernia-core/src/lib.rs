@@ -28,6 +28,8 @@ pub mod shots;
 pub mod mods;
 pub mod host;
 pub mod writes;
+pub mod net;
+pub mod workshopdl;
 
 pub mod syncextra;
 

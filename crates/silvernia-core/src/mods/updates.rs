@@ -180,7 +180,65 @@ pub fn previous_version(user_data: &Path, mod_key: &str, current: &str) -> Optio
     Some(first)
 }
 
-// item 16 unfinished parts refuse: no download with Range/ETag resume yet
-pub fn download_update(_user_data: &Path, _mod_key: &str) -> ModsResult<Value> {
-    Err(super::ModsError::Unsupported("not-implemented: update download (Range/ETag resume, hash+size verification) is not implemented".into()))
+/// download_update: resolve the latest version for an installed mod through the
+/// catalogue (injectable fetcher for tests), download it through core::net::download
+/// (.part/Range/ETag/resume/verify inside), store it in the 2-version store and
+/// return the stored path + version. The caller decides when to apply it.
+pub fn download_update_with(user_data: &Path, mod_key: &str, fetcher: &dyn Fetcher) -> ModsResult<Value> {
+    let receipts = read_receipts(user_data);
+    let r = receipts
+        .iter()
+        .find(|r| r.mod_key == mod_key)
+        .ok_or_else(|| super::ModsError::Invalid(format!("no receipt for {}", mod_key)))?;
+    let src = &r.source;
+    let origin = src["origin"].as_str().unwrap_or("unknown");
+    let mod_id = src["modId"].as_u64().or_else(|| src["id"].as_u64());
+    if origin != "modulus" || mod_id.is_none() {
+        return Err(super::ModsError::Unsupported(format!(
+            "update download for origin '{}' is not available (no catalogue source)",
+            origin
+        )));
+    }
+    let id = mod_id.unwrap();
+    let url = format!("https://modulus.top/api/mods/{}", id);
+    let (status, body) = fetcher.get(&url).map_err(super::ModsError::Io)?;
+    if status != 200 {
+        return Err(super::ModsError::Io(format!("catalogue http {}", status)));
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|e| super::ModsError::Io(e.to_string()))?;
+    let latest = v["version"].as_str().or_else(|| v["data"]["version"].as_str()).unwrap_or("").to_string();
+    if latest.is_empty() {
+        return Err(super::ModsError::Io("catalogue response has no version".into()));
+    }
+    let dl_url = v["downloadUrl"]
+        .as_str()
+        .or_else(|| v["data"]["downloadUrl"].as_str())
+        .ok_or_else(|| super::ModsError::Io("catalogue response has no downloadUrl".into()))?
+        .to_string();
+    let size = v["size"].as_u64().or_else(|| v["data"]["size"].as_u64()).unwrap_or(0);
+    let sha = v["sha256"].as_str().or_else(|| v["data"]["sha256"].as_str()).map(String::from);
+    let staging = std::env::temp_dir().join(format!(
+        "sln-upd-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000
+    ));
+    let fname = dl_url.rsplit('/').next().unwrap_or("update.bin").split('?').next().unwrap_or("update.bin").to_string();
+    let dst = staging.join(if fname.is_empty() { "update.bin".to_string() } else { fname });
+    let _ = std::fs::create_dir_all(&staging);
+    let mut opts = crate::net::DownloadOpts::new(&dl_url, &dst);
+    opts.expected_size = size;
+    opts.expected_sha256 = sha;
+    crate::net::download(&opts).map_err(super::ModsError::Io)?;
+    let stored = store_version(user_data, mod_key, &latest, &dst)?;
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(json!({
+        "modKey": mod_key,
+        "version": latest,
+        "storedArchive": stored.to_string_lossy(),
+        "previous": previous_version(user_data, mod_key, &latest).map(|p| p.to_string_lossy().to_string()),
+    }))
+}
+
+pub fn download_update(user_data: &Path, mod_key: &str) -> ModsResult<Value> {
+    download_update_with(user_data, mod_key, &UreqFetcher)
 }

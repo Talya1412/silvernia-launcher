@@ -3,6 +3,7 @@ pub mod archive;
 pub mod bisect;
 pub mod conflicts;
 pub mod inspect;
+pub mod iostore;
 pub mod library;
 pub mod loadouts;
 pub mod plan;
@@ -11,6 +12,7 @@ pub mod tx;
 pub mod modpaths;
 pub mod ti;
 pub mod tiops;
+pub mod tiimport;
 pub mod units;
 pub mod updates;
 
@@ -43,6 +45,8 @@ pub enum ModsError {
     Invalid(String),
     GameRunning,
     Io(String),
+    NeedsConfirm { zh: String, en: String },
+    Conflict { zh: String, en: String, name: String },
 }
 
 impl ModsError {
@@ -55,6 +59,8 @@ impl ModsError {
             ModsError::Invalid(m) => json!({"kind": "invalid", "message": m}),
             ModsError::GameRunning => json!({"kind": "game-running", "message": "game is running"}),
             ModsError::Io(m) => json!({"kind": "io", "message": m}),
+            ModsError::NeedsConfirm { zh, en } => json!({"kind": "needs-confirm", "message": {"zh": zh, "en": en}}),
+            ModsError::Conflict { zh, en, name } => json!({"kind": "conflict", "message": {"zh": zh, "en": en}, "existing": {"name": name}}),
         }
     }
 }
@@ -74,6 +80,16 @@ impl From<std::io::Error> for ModsError {
 }
 
 pub type ModsResult<T> = Result<T, ModsError>;
+
+/// ExtraRegistry — the 1.7.6.11 extra-mods registry (`_wsInstallExtraFromPath`):
+/// asi/lua/dll/ini units are installed, toggled, deleted and listed through it.
+/// Implemented by writes::extra_install for the app; tests may fake it.
+pub trait ExtraRegistry {
+    fn install(&self, src: &std::path::Path, title: &str, auto_enable: bool) -> ModsResult<serde_json::Value>;
+    fn toggle(&self, id: &str, enabled: bool) -> ModsResult<()>;
+    fn delete(&self, id: &str) -> ModsResult<()>;
+    fn list(&self) -> Vec<serde_json::Value>;
+}
 
 pub trait GameRunning {
     fn running(&self) -> bool;

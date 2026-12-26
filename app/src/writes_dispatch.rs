@@ -50,6 +50,8 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "silver:mod-queue-flush" => engine::mod_queue_flush(&env),
         "silver:mod-queue-apply-restart" => engine::mod_queue_apply_restart(&env, &a0),
         "silver:workshop-toggle" => engine::workshop_toggle(&env, &a0),
+        "silver:workshop-install" => silvernia_core::writes::wsinstall::workshop_install(&env, &a0),
+        "silver:workshop-auto-download" => silvernia_core::writes::wsinstall::auto_download(&env, &a0),
         "silver:workshop-uninstall" => engine::workshop_uninstall(&env, &a0),
         "silver:workshop-open" => wsopen::workshop_open(&ctx, args, host),
         "silver:workshop-dismiss" => wsopen::workshop_dismiss(&ctx, &a0),

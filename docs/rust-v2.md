@@ -225,3 +225,43 @@ Do not change machine-wide toolchain/PATH settings.
 - SPF detection/management (needs: spf, user-supplied file) not implemented.
 - Loadout/enable/disable crash points cover record boundaries but not crash-during-recovery
   for those op types (install only).
+
+## Stage 2/P1 continuation (this session)
+
+Implemented:
+- core::net::download — .part file, Range+If-Range/ETag resume, 5 tries exponential
+  backoff+jitter, https host allowlist (gamebanana/nexus/modulus + env testing override
+  SILVERNIA_DL_EXTRA_HOSTS), size+sha256 verification, cancel token, progress callback,
+  global concurrency semaphore of 2. Tests against a local in-process HTTP server.
+- src/workshop.rs moved into silvernia-core as workshopdl (root crate re-exports; CLI
+  unchanged). Base URLs overridable in testing: SILVERNIA_GB_API_BASE / SILVERNIA_NEXUS_API_BASE
+  / SILVERNIA_TRANSLATE_BASE. stream_download now routes through core::net::download.
+- `_wsInstallOne` ported (writes/wsinstall.rs): gbUrl/nexus download in-process, queue-when-
+  running-and-enabled, title resolution chain, raw-pak folder wrapping, extra fallback,
+  cover preview, auto-enable/queue, installed registry, cleanup. Channels wired:
+  silver:workshop-install, silver:workshop-auto-download (candidate modes notice/updates/
+  installed-updates/all exact), ws-update in the queue flush (resolves mod record from the
+  merged cache).
+- mods::queue: enqueue_download (eager host validation) + process_queue through
+  core::net::download; updates::download_update + 2-version store implemented (injectable
+  fetcher). The not-implemented refusals are gone.
+- tI actions archive/folder/files ported (mods/tiimport.rs): pak-set grouping (bg), naming
+  (oS), validation needs-confirm (aS zh/vi texts exact), dedup `name (N)`, onExists
+  rename/replace/conflict, symlink rejection; placement through run_tx. preview/open/
+  openGameMods/openGroup wired in the writes engine (Gg preview write exact: magic-sniff,
+  8MB cap, tmp+rename, stale preview cleanup).
+- ExtraRegistry trait (mods): plan emits `extras` units for asi when a registry is in the
+  PlanCtx; blocking refusal only when no registry is available. apply_extras runs them.
+  Deviation: registry file copies are validated but not individual journaled FsOps.
+- mods::iostore: the `_wsScanModAssets` latin1 container scan shared; compute_conflicts is
+  now tri-state (unknown + unreadable list when any enabled container is io-unreadable).
+
+Still open (precise state):
+- Everlight deployment (hot reload components) — `everlight-install` still refuses; actions
+  loader/autoReload/liveSync/liveKeys/hotReload depend on it.
+- tI actions preset/relocate/recover not yet ported (refuse `unsupported`).
+- SPF detection/management (item 4) not started.
+- tiops.rs direct deletion leftovers (item 6) partially fixed earlier; engine.rs/backup.rs
+  direct deletes audited but not all routed.
+- Harness: differential scenarios for the new write paths + local fixture server mocking
+  on both sides (item 7) not started; harness flakiness root cause (item 8) not diagnosed.

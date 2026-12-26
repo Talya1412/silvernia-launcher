@@ -1,0 +1,458 @@
+//! tI import actions: `archive`, `folder`, `files` — translated from Electron 1.7.6.11
+//! (Yg walker, bg grouping, oS naming, aS validation, Dt library placement).
+//! The extraction proper reuses mods::archive (itself a port of the same archiver
+//! semantics); the naming/dedup/conflict rules are exact translations.
+
+use super::ti::*;
+use super::tiops::{valid_folder_name, TiEnv};
+use super::tx::{run_tx, FsOp};
+use super::{ModsError, ModsResult};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn pak_ext(name: &str) -> Option<String> {
+    // ir(): extension of the name with any .disabled suffix stripped, if a pak-set ext
+    let stripped = name.strip_suffix(".disabled").unwrap_or(name);
+    let lower = stripped.to_lowercase();
+    let stripped2 = if lower.ends_with(".disabled") {
+        &stripped[..stripped.len() - 9]
+    } else {
+        stripped
+    };
+    let ext = stripped2.rsplit('.').next().unwrap_or("").to_lowercase();
+    if ["pak", "ucas", "utoc"].contains(&ext.as_str()) && stripped2.contains('.') {
+        Some(format!(".{}", ext))
+    } else {
+        None
+    }
+}
+
+/// One pak set: files keyed by extension, all sharing stem+dir (Electron `vi` shape).
+pub struct PakSet {
+    pub stem: String,
+    pub dir: PathBuf,
+    pub files: BTreeMap<String, PathBuf>,
+}
+
+impl PakSet {
+    /// no(): missing companion exts — non-empty only for partial ioStore sets.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let has_ucas = self.files.contains_key(".ucas");
+        let has_utoc = self.files.contains_key(".utoc");
+        if has_ucas && has_utoc {
+            return vec![];
+        }
+        if !has_ucas && !has_utoc {
+            return vec![]; // pure pak — complete
+        }
+        let mut out = vec![];
+        if !has_ucas {
+            out.push(".ucas");
+        }
+        if !has_utoc {
+            out.push(".utoc");
+        }
+        out
+    }
+}
+
+fn collect_sets_in_dir(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
+    // group pak/ucas/utoc files in this dir by lowercase stem
+    let mut groups: BTreeMap<String, (String, BTreeMap<String, PathBuf>)> = BTreeMap::new();
+    let rd = std::fs::read_dir(dir)?;
+    for ent in rd.flatten() {
+        let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
+        if ft.is_symlink() {
+            return Err(ModsError::Invalid(format!(
+                "Mod có chứa liên kết tượng trưng (symlink): {}",
+                ent.path().display()
+            )));
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_string();
+        if let Some(ext) = pak_ext(&name) {
+            let stem_part = {
+                let stripped = name.strip_suffix(".disabled").unwrap_or(&name);
+                let lower = stripped.to_lowercase();
+                let s2 = if lower.ends_with(".disabled") {
+                    &stripped[..stripped.len() - 9]
+                } else {
+                    stripped
+                };
+                s2[..s2.len() - ext.len()].to_string()
+            };
+            let key = stem_part.to_lowercase();
+            let g = groups.entry(key).or_insert_with(|| (stem_part.clone(), BTreeMap::new()));
+            g.1.insert(ext, ent.path());
+        }
+    }
+    for (_, (stem, files)) in groups {
+        out.push(PakSet { stem, dir: dir.to_path_buf(), files });
+    }
+    Ok(())
+}
+
+fn walk_sets(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
+    collect_sets_in_dir(dir, out)?;
+    let rd = std::fs::read_dir(dir)?;
+    for ent in rd.flatten() {
+        let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
+        if ft.is_symlink() {
+            return Err(ModsError::Invalid(format!(
+                "Mod có chứa liên kết tượng trưng (symlink): {}",
+                ent.path().display()
+            )));
+        }
+        if ft.is_dir() {
+            walk_sets(&ent.path(), out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Yg: gather pak sets from source. Archives extract to a temp dir first;
+/// the temp dir is returned alongside so the caller can clean up.
+pub fn gather_sets(source: &Path) -> ModsResult<(Vec<PakSet>, Option<PathBuf>)> {
+    if source.is_dir() {
+        let mut out = vec![];
+        walk_sets(source, &mut out)?;
+        return Ok((out, None));
+    }
+    let ext = source
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if ["pak", "ucas", "utoc"].contains(&ext.as_str()) {
+        // raw pak-set file(s): group in place
+        let mut out = vec![];
+        if let Some(parent) = source.parent() {
+            collect_sets_in_dir(parent, &mut out)?;
+        }
+        return Ok((out, None));
+    }
+    if !source.is_file() {
+        return Err(ModsError::Invalid("Nguồn mod không hợp lệ.".into()));
+    }
+    // archive: extract fully to temp, then walk
+    let tmp = std::env::temp_dir().join(format!("sp-import-{}-{}", std::process::id(), nanos()));
+    std::fs::create_dir_all(&tmp)?;
+    let listing = super::archive::list_archive(source)?;
+    for e in &listing.entries {
+        if e.dir {
+            continue;
+        }
+        let rel = e.rel.replace('/', "\\");
+        let dest = tmp.join(&rel);
+        // containment check — extraction must not escape the temp dir
+        if let Some(p) = dest.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let canon_tmp = tmp.canonicalize().unwrap_or_else(|_| tmp.clone());
+        let canon_dest_parent = dest
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .unwrap_or_else(|| dest.parent().map(|p| p.to_path_buf()).unwrap_or_default());
+        if !canon_dest_parent.starts_with(&canon_tmp) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(ModsError::Unsafe(format!("archive entry escapes: {}", rel)));
+        }
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        if let Err(e2) = super::archive::extract_one(source, &e.rel, &dest) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e2);
+        }
+    }
+    let mut out = vec![];
+    walk_sets(&tmp, &mut out)?;
+    Ok((out, Some(tmp)))
+}
+
+fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+/// sS: single-root-folder name of an extracted archive/folder, sanitized.
+pub fn single_root_name(root: &Path) -> Option<String> {
+    let rd = std::fs::read_dir(root).ok()?;
+    let ents: Vec<_> = rd.flatten().collect();
+    if ents.len() != 1 {
+        return None;
+    }
+    let ent = &ents[0];
+    if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        return None;
+    }
+    let raw = ent.file_name().to_string_lossy().to_string();
+    let mut s = String::new();
+    for c in raw.chars() {
+        if "[\\/:*?\"<>|]".contains(c) {
+            s.push('_');
+        } else {
+            s.push(c);
+        }
+    }
+    // strip trailing dots/spaces, trim, cap 80
+    let s = s.trim().trim_end_matches(['.', ' ']).trim().to_string();
+    let s: String = s.chars().take(80).collect();
+    if s.is_empty() || s.starts_with('.') {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+/// oS: per-set names for a multi-set import.
+pub fn set_names(base: &str, sets: &[&PakSet]) -> Vec<String> {
+    if sets.len() == 1 {
+        return vec![base.to_string()];
+    }
+    let uniq = |v: &[String]| {
+        let mut seen = std::collections::HashSet::new();
+        v.iter().all(|s| seen.insert(s.to_lowercase()))
+    };
+    let mut names: Vec<String> = sets.iter().map(|s| s.stem.clone()).collect();
+    if !uniq(&names) {
+        names = sets
+            .iter()
+            .map(|s| s.dir.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
+            .collect();
+    }
+    if !uniq(&names) {
+        names = (1..=sets.len()).map(|i| i.to_string()).collect();
+    }
+    names.iter().map(|n| format!("{} - {}", base, n)).collect()
+}
+
+/// aS: validation — Err(needs-confirm) with the zh/vi listing unless accept.
+pub fn validate_sets(all: &[PakSet], sets: &[&PakSet], names: &[String], accept: bool) -> ModsResult<()> {
+    if accept {
+        return Ok(());
+    }
+    let incomplete: Vec<&&PakSet> = sets.iter().filter(|s| !s.missing().is_empty()).collect();
+    let orphans: Vec<&PakSet> = all.iter().filter(|s| !s.files.contains_key(".pak")).collect();
+    if sets.len() == 1 && incomplete.is_empty() && orphans.is_empty() {
+        return Ok(());
+    }
+    let fmt = |v: &[String], zh: bool| {
+        let mut out = v.iter().take(12).cloned().collect::<Vec<_>>().join("\n");
+        if v.len() > 12 {
+            out.push_str(&if zh {
+                format!("\n…（共 {} 个）", v.len())
+            } else {
+                format!("\n… ({} in all)", v.len())
+            });
+        }
+        out
+    };
+    let mut zh: Vec<String> = vec![];
+    let mut en: Vec<String> = vec![];
+    if sets.len() > 1 {
+        let list: Vec<String> = names.iter().map(|n| format!("· {}", n)).collect();
+        zh.push(format!("这里有 {} 套 Mod，会分别装成 {} 个 Mod：\n{}", sets.len(), sets.len(), fmt(&list, true)));
+        en.push(format!("This holds {} Mods; each is installed as its own Mod:\n{}", sets.len(), fmt(&list, false)));
+    }
+    for s in &incomplete {
+        let miss = s.missing();
+        zh.push(format!("「{}」缺少 {}，游戏可能不会加载它。", s.stem, miss.join("、")));
+        en.push(format!("\"{}\" has no {}; the game may not load it.", s.stem, miss.join(" or ")));
+    }
+    if !orphans.is_empty() {
+        let list: Vec<String> = orphans.iter().map(|s| format!("· {}", s.stem)).collect();
+        zh.push(format!("这些文件没有同名的 .pak，会被跳过：\n{}", fmt(&list, true)));
+        en.push(format!("These have no .pak of the same name and are skipped:\n{}", fmt(&list, false)));
+    }
+    zh.push("要安装吗？".into());
+    en.push("Install?".into());
+    Err(ModsError::NeedsConfirm {
+        zh: zh.join("\n\n"),
+        en: en.join("\n\n"),
+    })
+}
+
+impl<'a> TiEnv<'a> {
+    /// The archive/folder/files import. Returns the list of installed mod names.
+    pub fn import(
+        &self,
+        sources: &[PathBuf],
+        base_name: &str,
+        folder: &str,
+        on_exists: Option<&str>,
+        accept: bool,
+    ) -> ModsResult<Vec<String>> {
+        if base_name.is_empty()
+            || base_name.contains('\\')
+            || base_name.contains('/')
+            || base_name.starts_with(".sp-")
+        {
+            return Err(ModsError::Invalid("Tên mod không hợp lệ.".into()));
+        }
+        if !valid_folder_name(folder) {
+            return Err(ModsError::Invalid("Tên thư mục nhóm không hợp lệ.".into()));
+        }
+        // gather: multiple sources = the `files` action; single source = archive/folder
+        let mut all_sets: Vec<PakSet> = vec![];
+        let mut tmps: Vec<PathBuf> = vec![];
+        let cleanup = |tmps: &[PathBuf]| {
+            for t in tmps {
+                let _ = std::fs::remove_dir_all(t);
+            }
+        };
+        for src in sources {
+            if !src.exists() {
+                return Err(ModsError::Invalid(format!("Không tìm thấy tệp: {}", src.display())));
+            }
+            match gather_sets(src) {
+                Ok((sets, tmp)) => {
+                    all_sets.extend(sets);
+                    if let Some(t) = tmp {
+                        tmps.push(t);
+                    }
+                }
+                Err(e) => {
+                    cleanup(&tmps);
+                    return Err(e);
+                }
+            }
+        }
+        let result = self.import_sets(all_sets, base_name, folder, on_exists, accept);
+        cleanup(&tmps);
+        result
+    }
+
+    fn import_sets(
+        &self,
+        all_sets: Vec<PakSet>,
+        base_name: &str,
+        folder: &str,
+        on_exists: Option<&str>,
+        accept: bool,
+    ) -> ModsResult<Vec<String>> {
+        // bg: only sets with .pak participate
+        let pak_sets: Vec<&PakSet> = all_sets.iter().filter(|s| s.files.contains_key(".pak")).collect();
+        if pak_sets.is_empty() {
+            return Err(ModsError::Invalid(if all_sets.is_empty() {
+                "Không tìm thấy tệp mod (.pak cùng .ucas / .utoc tương ứng).".into()
+            } else {
+                "Tìm thấy .ucas / .utoc nhưng thiếu tệp .pak trùng tên — game cần tệp .pak để nạp mod nên chưa cài.".into()
+            }));
+        }
+        let names = set_names(base_name, &pak_sets);
+        validate_sets(&all_sets, &pak_sets, &names, accept)?;
+
+        // existing-name universe: library items + unmanaged + deployed dirs
+        let existing_lower: std::collections::HashSet<String> = {
+            let mut s = std::collections::HashSet::new();
+            if let Ok(rd) = std::fs::read_dir(&self.library) {
+                for ent in rd.flatten() {
+                    if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                        s.insert(ent.file_name().to_string_lossy().to_lowercase());
+                        // one level down for group folders
+                        if let Ok(rd2) = std::fs::read_dir(ent.path()) {
+                            for e2 in rd2.flatten() {
+                                if e2.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                                    s.insert(e2.file_name().to_string_lossy().to_lowercase());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            s
+        };
+        let name_taken = |n: &str| -> bool {
+            if existing_lower.contains(&n.to_lowercase()) {
+                return true;
+            }
+            let lib_spot = inside(&self.library, folder, n).unwrap_or_else(|_| self.library.join(n));
+            let dep_spot = inside(&self.deployed_root(), folder, n).unwrap_or_else(|_| self.deployed_root().join(n));
+            lexists(&lib_spot) || lexists(&dep_spot)
+        };
+        let dedup = |base: &str| -> String {
+            let mut i = 2;
+            loop {
+                let cand = format!("{} ({})", base, i);
+                if !name_taken(&cand) {
+                    return cand;
+                }
+                i += 1;
+            }
+        };
+
+        let group_dir = if folder.is_empty() {
+            self.library.clone()
+        } else {
+            inside(&self.library, folder, "").unwrap_or_else(|_| self.library.join(folder))
+        };
+        let mut installed: Vec<String> = vec![];
+        let multi = pak_sets.len() > 1;
+        for (idx, set) in pak_sets.iter().enumerate() {
+            let target = if multi {
+                let n = &names[idx];
+                if name_taken(n) {
+                    dedup(n)
+                } else {
+                    n.clone()
+                }
+            } else if !name_taken(base_name) {
+                base_name.to_string()
+            } else if on_exists == Some("rename") {
+                dedup(base_name)
+            } else if on_exists == Some("replace") {
+                // managed-mod replace: stage new copy, delete old, move into place
+                base_name.to_string()
+            } else {
+                return Err(ModsError::Conflict {
+                    zh: format!("已经有同名的 Mod「{}」。", base_name),
+                    en: format!("Đã tồn tại Mod cùng tên \"{}\".", base_name),
+                    name: base_name.to_string(),
+                });
+            };
+            self.place_set(set, &target, &group_dir, on_exists == Some("replace") && !multi)?;
+            installed.push(target);
+        }
+        Ok(installed)
+    }
+
+    /// Dt: copy the set into `<group_dir>/<name>` atomically-ish through run_tx.
+    fn place_set(&self, set: &PakSet, name: &str, group_dir: &Path, replace: bool) -> ModsResult<()> {
+        std::fs::create_dir_all(group_dir)?;
+        let final_dir = inside(group_dir, "", name)?;
+        if replace && lexists(&final_dir) {
+            // .sp-replace swap: copy new into temp sibling, move old aside, move temp
+            // into place, then recycle the old copy — all inside one transaction.
+            let uniq = nanos() % 1_000_000_000;
+            let tmp = group_dir.join(format!(".sp-replace-{}-{}", std::process::id(), uniq));
+            let old = group_dir.join(format!(".sp-old-{}-{}", std::process::id(), uniq));
+            let mut ops = vec![];
+            for f in set.files.values() {
+                let raw = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                let fname = raw.strip_suffix(".disabled").unwrap_or(&raw).to_string();
+                let sha = sha256_file(f).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: f.clone(), to: tmp.join(&fname), sha256: sha });
+            }
+            ops.push(FsOp::Move { from: final_dir.clone(), to: old.clone() });
+            ops.push(FsOp::Move { from: tmp.clone(), to: final_dir.clone() });
+            ops.push(FsOp::Trash { path: old });
+            run_tx(&self.run, &ops, serde_json::json!({"import-replace": name}), serde_json::json!({"kind": "import", "name": name}))?;
+            return Ok(());
+        }
+        let mut ops = vec![];
+        let staging = group_dir.join(format!(".sp-import-{}-{}", std::process::id(), nanos() % 1_000_000));
+        for f in set.files.values() {
+            let raw = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let fname = raw.strip_suffix(".disabled").unwrap_or(&raw).to_string();
+            let sha = sha256_file(f).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+            ops.push(FsOp::CopyVerified { from: f.clone(), to: staging.join(&fname), sha256: sha });
+        }
+        ops.push(FsOp::Move { from: staging, to: final_dir });
+        run_tx(&self.run, &ops, serde_json::json!({"import": name}), serde_json::json!({"kind": "import", "name": name}))?;
+        Ok(())
+    }
+}
