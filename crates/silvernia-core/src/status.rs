@@ -400,7 +400,7 @@ fn mfg_status(root: &Path, bin_dir: &Path) -> Vec<(String, Value)> {
     if !g2.is_empty() {
         fast_boot = ini_line_is(&g2, "r.ShaderPipelineCache.StartupMode", "3") && ini_line_is(&g2, "s.AsyncLoadingThreadEnabled", "1");
     }
-    let helper = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("sp-helper.exe")));
+    let helper = resources_dir().map(|r| r.join("silver").join("bin").join("sp-helper.exe"));
     let fast_launch_bundled = helper.map(|h| file_exists(&h)).unwrap_or(false);
     let vi_installed = file_exists(&bin_dir.join("pakchunk99999-ViMod-WindowsClient_99_P.pak")) && file_exists(&bin_dir.join("xinput1_4.dll"));
     let la = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -535,13 +535,12 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
     }).collect();
     pack.insert("packs".into(), json!(packs_json));
     a.insert("gpuPack".into(), Value::Object(pack));
-    a.insert("dlss5MaxMultiplier".into(), json!(max_mult));
-
     if engine.is_none() {
         a.insert("dlss5Engine".into(), json!("xess"));
     } else {
         a.insert("dlss5Engine".into(), json!(engine.clone().unwrap()));
     }
+    a.insert("dlss5MaxMultiplier".into(), json!(max_mult));
     let Some(game) = ctx.game.clone() else {
         if silver {
             a.insert("mfgAddon".into(), json!(false));

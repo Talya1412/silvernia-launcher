@@ -159,6 +159,8 @@ function normalize(v, copyRoot) {
     // safeStorage encryption is non-deterministic (fresh IV per write) - even two
     // Electron runs never produce equal bytes; scrub ciphertext, keep the enc: prefix.
     s = s.replace(/enc:[A-Za-z0-9+/=]+/g, 'enc:<ENC>');
+    // app version is inherently per-side (Electron 1.7.6.11 vs Rust 2.0.0)
+    if (s === '1.7.6.11' || s === '2.0.0') return '<VER>';
     return s;
   }
   if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
@@ -552,7 +554,27 @@ async function main() {
             "silver:backup-delete": ["silver", "backupDelete"],
             "silver:backup-open-dir": ["silver", "backupOpenDir"],
             "sp:toolbox:mods": ["silver", "mods"],
-            "mods:workshop-toggle-like": ["toolbox", "modWorkshopToggleLike"]
+            "mods:workshop-toggle-like": ["toolbox", "modWorkshopToggleLike"],
+            "sp:toolbox:select-game": ["silver", "selectGame"],
+            "sp:toolbox:browse-game": ["silver", "browseGame"],
+            "sp:toolbox:browse-launcher": ["silver", "browseLauncher"],
+            "sp:toolbox:save-settings": ["silver", "saveSettings"],
+            "sp:toolbox:set-frame-source": ["silver", "setFrameSource"],
+            "sp:toolbox:set-reshade-proxy": ["silver", "setReShadeProxy"],
+            "sp:toolbox:set-freecam-dither": ["silver", "setFreeCamDither"],
+            "sp:toolbox:set-ray-tracing": ["silver", "setRayTracing"],
+            "sp:toolbox:set-low-latency": ["silver", "setLowLatency"],
+            "sp:toolbox:set-fast-boot": ["silver", "setFastBoot"],
+            "sp:toolbox:consolidate-ingame": ["silver", "consolidateInGame"],
+            "sp:toolbox:save-freecam-config": ["silver", "saveFreeCamConfig"],
+            "sp:toolbox:install": ["silver", "install"],
+            "sp:toolbox:recover": ["silver", "recover"],
+            "sp:toolbox:restore": ["silver", "restore"],
+            "sp:toolbox:restore-signature": ["silver", "restoreSignature"],
+            "sp:toolbox:install-mfg6x": ["silver", "installMfg6x"],
+            "sp:toolbox:uninstall-mfg6x": ["silver", "uninstallMfg6x"],
+            "sp:toolbox:select-gpu-pack": ["silver", "selectGpuPack"],
+            "sp:toolbox:relaunch-admin": ["silver", "relaunchAsAdmin"]
           };
           const entry = MAP[channel];
           if (!entry) throw new Error("no method mapping for " + channel);

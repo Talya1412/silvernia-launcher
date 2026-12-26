@@ -1,0 +1,22 @@
+{
+ "channel": "sp:toolbox:save-settings",
+ "args": {
+  "frameGen": true,
+  "nr": true,
+  "fgEngine": "xess",
+  "fgMultiplier": 3,
+  "fgDynamic": false,
+  "osdShow": true,
+  "osdStyle": 1,
+  "osdCorner": 2,
+  "osdSize": 1,
+  "csv": false,
+  "panelKey": "36,0,0,0",
+  "osdKey": "121,1,0,0",
+  "menuKey": "122,1,0,0",
+  "presetNextKey": "221,1,0,0",
+  "presetPrevKey": "219,1,0,0",
+  "compatPanel": false
+ },
+ "name": "save-settings"
+}

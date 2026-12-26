@@ -187,6 +187,108 @@ fn point_fail(fault: &dyn TxFault, point: &str) -> ModsResult<()> {
     }
 }
 
+thread_local! {
+    static FORCE_XVOL: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// test hook: pretend every move is cross-volume so the verified copy path runs.
+pub fn force_cross_volume_for_tests(v: bool) {
+    FORCE_XVOL.with(|c| c.set(v));
+}
+
+fn xvol_forced() -> bool {
+    FORCE_XVOL.with(|c| c.get())
+}
+
+/// sha256-verify that every file under `src` exists under `dst` with identical bytes.
+fn verify_tree_equal(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut count = 0usize;
+    for entry in walkdir(src)? {
+        let rel = entry.strip_prefix(src).map_err(std::io::Error::other)?;
+        let target = dst.join(rel);
+        if entry.is_dir() {
+            continue;
+        }
+        count += 1;
+        if !target.is_file() {
+            return Err(std::io::Error::other(format!("verify: {} missing in target", rel.display())));
+        }
+        let ha = super::apply::sha256_file(&entry).map_err(std::io::Error::other)?;
+        let hb = super::apply::sha256_file(&target).map_err(std::io::Error::other)?;
+        if ha != hb {
+            return Err(std::io::Error::other(format!("verify: {} hash mismatch", rel.display())));
+        }
+    }
+    if count == 0 {
+        return Err(std::io::Error::other("verify: source tree held no files"));
+    }
+    Ok(())
+}
+
+fn walkdir(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = vec![];
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for ent in std::fs::read_dir(&d)? {
+            let ent = ent?;
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p.clone());
+            }
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+/// move with a verified cross-volume fallback: rename when possible; otherwise
+/// copy, sha256-verify every file, then remove the source "atomically" — rename
+/// it to a sibling `.sp-tx-gone-*` marker and delete that best-effort. A crash
+/// anywhere leaves either the full source or a full verified target (or both),
+/// never a partially-copied target as the only copy.
+fn move_verified(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !xvol_forced() && std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        copy_dir_into(from, to).map_err(std::io::Error::other)?;
+        verify_tree_equal(from, to)?;
+    } else {
+        std::fs::copy(from, to)?;
+        let sa = std::fs::metadata(from)?.len();
+        let sb = std::fs::metadata(to)?.len();
+        if sa != sb {
+            return Err(std::io::Error::other(format!("partial copy: {} != {} bytes", sb, sa)));
+        }
+        if super::apply::sha256_file(from).map_err(std::io::Error::other)?
+            != super::apply::sha256_file(to).map_err(std::io::Error::other)?
+        {
+            return Err(std::io::Error::other("copy verification hash mismatch"));
+        }
+    }
+    // verified: the target is complete. remove the source atomically-ish.
+    let gone = from.parent().unwrap_or_else(|| Path::new(".")).join(format!(
+        ".sp-tx-gone-{}-{}",
+        std::process::id(),
+        from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    ));
+    // a stale marker from an earlier crash must not block the rename
+    if gone.exists() {
+        if gone.is_dir() {
+            let _ = std::fs::remove_dir_all(&gone);
+        } else {
+            let _ = std::fs::remove_file(&gone);
+        }
+    }
+    std::fs::rename(from, &gone)?;
+    if gone.is_dir() {
+        let _ = std::fs::remove_dir_all(&gone);
+    } else {
+        let _ = std::fs::remove_file(&gone);
+    }
+    Ok(())
+}
+
 fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
     match op {
         FsOp::Move { from, to } => {
@@ -203,28 +305,7 @@ fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
                     std::fs::remove_file(to)?;
                 }
             }
-            std::fs::rename(from, to).or_else(|_| -> std::io::Result<()> {
-                // cross-volume fallback: copy first, verify completeness, delete the
-                // source ONLY after the target is verified — a crash in between leaves
-                // both copies, never neither.
-                if from.is_dir() {
-                    copy_dir_into(from, to).map_err(std::io::Error::other)?;
-                    std::fs::remove_dir_all(from)
-                } else {
-                    std::fs::copy(from, to)?;
-                    let sa = std::fs::metadata(from)?.len();
-                    let sb = std::fs::metadata(to)?.len();
-                    if sa != sb {
-                        return Err(std::io::Error::other(format!("partial copy: {} != {} bytes", sb, sa)));
-                    }
-                    if super::apply::sha256_file(from).map_err(std::io::Error::other)?
-                        != super::apply::sha256_file(to).map_err(std::io::Error::other)?
-                    {
-                        return Err(std::io::Error::other("copy verification hash mismatch"));
-                    }
-                    std::fs::remove_file(from)
-                }
-            })?;
+            move_verified(from, to)?;
         }
         FsOp::CopyVerified { from, to, sha256 } => {
             if let Some(parent) = to.parent() {
@@ -588,7 +669,7 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
                                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                                 }
                             }
-                            std::fs::rename(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
+                            move_verified(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
                         } else {
                             return Err(format!(
                                 "cannot reverse move: original location {} is occupied (unrecoverable; journal and backups kept)",
@@ -604,7 +685,7 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
                                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                                 }
                             }
-                            std::fs::rename(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
+                            move_verified(target, fr).map_err(|e| format!("move-back {} -> {}: {}", target.display(), fr.display(), e))?;
                         }
                     } else {
                         // source present, move incomplete: is the target pre-state or partial?
@@ -863,6 +944,89 @@ mod tx_move_rollback_tests {
         assert!(r.is_ok(), "{:?}", r);
         assert_eq!(std::fs::read(&target).unwrap(), b"original", "pre-state untouched");
         assert!(from.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    // item 0a: forced cross-volume DIRECTORY move verifies every file sha256 and
+    // removes the source via the gone-marker; nothing partial survives.
+    #[test]
+    fn xvol_dir_move_verified_complete() {
+        force_cross_volume_for_tests(true);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                force_cross_volume_for_tests(false);
+            }
+        }
+        let _r = Reset;
+        let base = crate::testutil::unique_dir("xvolmv");
+        let src = base.join("srcdir");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("a.pak"), b"pak-data-1").unwrap();
+        std::fs::write(src.join("nested").join("b.ucas"), b"ucas-data-2").unwrap();
+        let dst = base.join("dstdir");
+        move_verified(&src, &dst).unwrap();
+        assert!(!src.exists(), "source gone");
+        assert_eq!(std::fs::read(dst.join("a.pak")).unwrap(), b"pak-data-1");
+        assert_eq!(std::fs::read(dst.join("nested").join("b.ucas")).unwrap(), b"ucas-data-2");
+        // no gone-marker debris
+        let debris: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".sp-tx-gone-"))
+            .collect();
+        assert!(debris.is_empty(), "no marker debris: {:?}", debris);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // item 0a negative: a corrupted copy must refuse before the source is touched.
+    #[test]
+    fn xvol_dir_move_hash_mismatch_keeps_source() {
+        force_cross_volume_for_tests(true);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                force_cross_volume_for_tests(false);
+            }
+        }
+        let _r = Reset;
+        let base = crate::testutil::unique_dir("xvolbad");
+        let src = base.join("srcdir");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.pak"), b"original").unwrap();
+        let dst = base.join("dstdir");
+        // simulate a copy that lands corrupted: pre-create the target with wrong
+        // bytes and poison copy_dir_into's output by racing is not possible; instead
+        // verify the verifier itself rejects mismatched trees.
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("a.pak"), b"tampered!").unwrap();
+        let r = verify_tree_equal(&src, &dst);
+        assert!(r.is_err(), "mismatched tree must fail verification");
+        assert!(src.join("a.pak").exists(), "source untouched");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // item 0b: rollback move-back goes through the verified fallback too.
+    #[test]
+    fn xvol_moveback_uses_verified_fallback() {
+        force_cross_volume_for_tests(true);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                force_cross_volume_for_tests(false);
+            }
+        }
+        let _r = Reset;
+        let base = crate::testutil::unique_dir("xvolback");
+        dir2(&base);
+        let from = base.join("srcdir");
+        let target = base.join("dstdir");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("f.pak"), b"moved-dir-bytes").unwrap();
+        let pre = json!("absent");
+        let r = rollback_one(0, "move", &target, &pre, None, true, Some(&from));
+        assert!(r.is_ok(), "{:?}", r);
+        assert!(!target.exists(), "target consumed");
+        assert_eq!(std::fs::read(from.join("f.pak")).unwrap(), b"moved-dir-bytes");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -62,6 +62,17 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "sp:toolbox:mod-shortcut" => silvernia_core::writes::toolbox_small::mod_shortcut(&env, &a0),
         "sp:toolbox:pick-mod-library" => silvernia_core::writes::toolbox_small::pick_mod_library(&env),
         "sp:toolbox:pick-mod-sources" => silvernia_core::writes::toolbox_small::pick_mod_sources(&env, &a0),
+        "sp:toolbox:select-game" => {
+            let input = a0.as_str().unwrap_or("");
+            silvernia_core::writes::gfx::game_sel::select_game(&env, input)
+        }
+        "sp:toolbox:browse-game" => silvernia_core::writes::gfx::game_sel::browse_game(&env),
+        "sp:toolbox:browse-launcher" => silvernia_core::writes::gfx::game_sel::browse_launcher(&env),
+        "sp:toolbox:save-settings" => silvernia_core::writes::gfx::settings::save_settings(&env, &a0),
+        "sp:toolbox:set-ray-tracing" => silvernia_core::writes::gfx::toggles::set_ray_tracing(&env, a0.as_bool().unwrap_or(false)),
+        "sp:toolbox:set-fast-boot" => silvernia_core::writes::gfx::toggles::set_fast_boot(&env, a0.as_bool().unwrap_or(false)),
+        "sp:toolbox:set-low-latency" => silvernia_core::writes::gfx::toggles::set_low_latency(&env, a0.as_bool().unwrap_or(false)),
+        "sp:toolbox:consolidate-ingame" => silvernia_core::writes::gfx::toggles::consolidate_in_game(&env),
         "silver:extra-mods-delete" => engine::extra_mods_delete(&env, &a0),
         "silver:screenshots-delete" => {
             let name = a0.as_str().or_else(|| a0.get("name").and_then(|v| v.as_str())).unwrap_or("");

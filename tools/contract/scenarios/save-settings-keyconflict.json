@@ -1,0 +1,22 @@
+{
+ "channel": "sp:toolbox:save-settings",
+ "args": {
+  "frameGen": true,
+  "nr": true,
+  "fgEngine": "xess",
+  "fgMultiplier": 2,
+  "fgDynamic": false,
+  "osdShow": false,
+  "osdStyle": 0,
+  "osdCorner": 0,
+  "osdSize": 0,
+  "csv": false,
+  "panelKey": "36,0,0,0",
+  "osdKey": "36,0,0,0",
+  "menuKey": "122,1,0,0",
+  "presetNextKey": "221,1,0,0",
+  "presetPrevKey": "219,1,0,0",
+  "compatPanel": false
+ },
+ "name": "save-settings-keyconflict"
+}
