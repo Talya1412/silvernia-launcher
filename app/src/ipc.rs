@@ -30,7 +30,7 @@ macro_rules! registry {
 
 registry!(
     "sp:toolbox:status", Read, Ported;
-    "sp:toolbox:detect", Read, Pending;
+    "sp:toolbox:detect", Read, Ported;
     "sp:toolbox:access", Read, Ported;
     "sp:toolbox:check-modules", Read, Ported;
     "sp:toolbox:diagnostics", Read, Ported;
@@ -185,6 +185,24 @@ fn is_raw_channel(channel: &str) -> bool {
     channel.ends_with(":get-lang") || channel.ends_with(":set-lang") || channel.ends_with(":window")
 }
 
+/// Electron qS semantics: a handler return value is wrapped {ok:true,value};
+/// a thrown error becomes the outer {ok:false,error}. The writes engine
+/// produces error envelopes in final thrown-shape ({ok:false,error}), while
+/// every other value is a success payload that needs the wrap. Success
+/// payloads never carry a top-level "error" key, so the shape is unambiguous.
+fn qs_wrap(v: Value) -> Value {
+    let is_err = v.get("ok").and_then(|x| x.as_bool()) == Some(false) && v.get("error").is_some();
+    if is_err {
+        v
+    } else if v.is_null() {
+        // qS parity: a handler returning undefined serialises as {ok:true} —
+        // JSON drops undefined object values. Rust handlers use null for that.
+        json!({"ok": true})
+    } else {
+        json!({"ok": true, "value": v})
+    }
+}
+
 pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>) -> Value {
     let known = REGISTRY.iter().find(|c| c.name == channel);
     match channel {
@@ -260,6 +278,9 @@ pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>)
     }
     {
         let state = app.state::<IpcState>();
+        if let Some(v) = crate::writes_dispatch::try_write(&state, channel, &args) {
+            return qs_wrap(v);
+        }
         if let Some(v) = try_core(&state, channel, &args) {
             return v;
         }
@@ -488,6 +509,17 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
             return Some(envelope(silvernia_core::vietnam::read_vi_config(game.as_deref())));
         }
         "silver:smart-detect-game" => return Some(envelope(silvernia_core::smartdetect::smart_detect(&ctx.user_data))),
+        "sp:toolbox:detect" => {
+            let mut rem: Vec<String> = vec![];
+            let cfg = silvernia_core::config::Config::load(&ctx.user_data);
+            if let Some(exe) = cfg.game_exe() {
+                rem.push(exe);
+            }
+            if let Some(g) = ctx.game.as_ref() {
+                rem.push(g.exe.to_string_lossy().to_string());
+            }
+            return Some(envelope(silvernia_core::smartdetect::toolbox_detect(&ctx.user_data, &rem)));
+        }
         "sp:filters:latest-screenshot" => return Some(envelope(silvernia_core::shots::latest_screenshot(&ctx))),
         "silver:screenshot-thumb" => {
             let name = _args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();

@@ -20,9 +20,6 @@ fn is_file(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false)
 }
 
-fn path_exists(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok()
-}
 
 fn is_dir_real(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false)
@@ -1136,4 +1133,214 @@ mod tests {
         assert!(gg(&bin, started).is_none(), "unreadable engine log must be ignored");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+// ---------- Everlight deployment (Electron `Ue`/`ka`/`er`/`za` port) ----------
+
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub const UN_MARKER: &str = "installed-by-silverpalace-toolbox.txt";
+pub const MA_MARKER: &str = "installed-by-aurora-chain.txt";
+pub const GE_SIG: &str = "Everlight/Configuration/Everlight.sig";
+pub const IPC_ASI_SHA: &str = "9de734966999a60c7862c699bce46eddd5af986dcd6201ef04540ae942bcc370";
+
+/// `Ng` — marker file content, exact Electron text.
+pub fn marker_text() -> String {
+    ["silverpalace toolbox mod loader", "",
+     "这个文件夹是「白银之城画面工具箱」安装的 Mod 加载器（Everlight）。可从「Mod 启动与设置」打开当前游戏 Mod 目录。",
+     "要卸载，请在工具箱的 Mod 页关闭加载器，不要手动删除这里的文件。", "",
+     "This folder is the Mod loader (Everlight) installed by the Silver Palace Graphics Toolbox. It lets the game load the",
+     "PAK Mods. Open the active folder in Launch & settings. To remove it, turn the loader off in the toolbox.", ""]
+        .join("\r\n")
+}
+
+/// old-version hashes Electron accepts as "old" (eS).
+pub fn es_old_hashes(rel: &str) -> &'static [&'static str] {
+    match rel {
+        "Everlight/Everlight.asi" => &["1271bcf599313223f0ccc38a3eebd85eafa3bee2780642b9006e4606fce3cfd5"],
+        "Everlight/Configuration/Everlight.sig" => &["8df308fcb8f63efc2f7298332a65dbf8cd624643f455620f54330e93c6802b1e"],
+        "Everlight/Modules/sp_pak_mount.asi" => &[
+            "d28e396ba5c3972c8805273748b7cdc1decb6a941b567c4554e18d0d52c26a51",
+            "7e911503433a248d67944049dd2942eeb32ea18954b851a7ba0a570e6ce53f05",
+            "b3570b9b701048599c32c13667ca8a910e160bd256b1f25816714106d2d22115",
+        ],
+        _ => &[],
+    }
+}
+
+/// sha256 of a file's bytes; None when missing/not a file (tA).
+pub fn file_sha256(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    let md = std::fs::metadata(path).ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(hex_encode(&sha2::Sha256::digest(&bytes)))
+}
+
+/// `AI` — sig/cfg-aware hash: latin1 bytes with CRLF normalised to LF.
+pub fn ai_hash(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    let low = path.to_string_lossy().to_lowercase();
+    if !(low.ends_with(".cfg") || low.ends_with(".sig")) {
+        return file_sha256(path);
+    }
+    let md = std::fs::metadata(path).ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut norm: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            norm.push(b'\n');
+            i += 2;
+        } else {
+            norm.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(hex_encode(&sha2::Sha256::digest(&norm)))
+}
+
+/// `kt` — resource path: <res>/ModLoader/<rel> or <res>/mod-loader/<rel>.
+pub fn resource_file(res_dir: &Path, rel: &str) -> PathBuf {
+    let sub = if res_dir.join("ModLoader").exists() { "ModLoader" } else { "mod-loader" };
+    res_dir.join(sub).join(rel.replace('/', "\\"))
+}
+
+/// `za` — first line of either marker in the loader dir.
+pub fn loader_state(loader_dir: &Path) -> Option<&'static str> {
+    let first_line = |name: &str| -> Option<String> {
+        let p = loader_dir.join(name);
+        let md = std::fs::metadata(&p).ok()?;
+        if !md.is_file() {
+            return None;
+        }
+        let txt = std::fs::read_to_string(&p).ok()?;
+        Some(txt.lines().next().unwrap_or("").trim().to_string())
+    };
+    if first_line(UN_MARKER).as_deref() == Some("silverpalace toolbox mod loader") {
+        return Some("current");
+    }
+    if first_line(MA_MARKER).as_deref() == Some("aurora silver palace pak chain") {
+        return Some("legacy");
+    }
+    None
+}
+
+/// `ka` — [resource-rel, destination] pairs, non-hotreload layout. (The write
+/// path always runs with hotreload off: Ue throws a state error otherwise.)
+pub fn ka_files(game_root: &Path, bin_dir: &Path) -> Vec<(String, PathBuf)> {
+    vec![
+        ("dbghelp.dll".to_string(), game_root.join("dbghelp.dll")),
+        ("dbghelp.dll".to_string(), bin_dir.join("dbghelp.dll")),
+        ("Everlight/Everlight.asi".to_string(), bin_dir.join("Everlight").join("Everlight.asi")),
+        ("Everlight/Configuration/Everlight.cfg".to_string(), bin_dir.join("Everlight").join("Configuration").join("Everlight.cfg")),
+        (GE_SIG.to_string(), bin_dir.join("Everlight").join("Configuration").join("Everlight.sig")),
+        ("Everlight/Modules/sp_pak_mount.asi".to_string(), bin_dir.join("Everlight").join("Modules").join("sp_pak_mount.asi")),
+    ]
+}
+
+#[derive(PartialEq, Debug)]
+pub enum FileClass {
+    Current,
+    Old,
+    Foreign,
+    Missing,
+}
+
+/// `er` — classify the destination file against the resource copy.
+pub fn classify_file(rel: &str, dest: &Path, res_dir: &Path) -> FileClass {
+    let Some(n) = ai_hash(dest) else {
+        return FileClass::Missing;
+    };
+    let res = resource_file(res_dir, rel);
+    if Some(n.clone()) == ai_hash(&res) {
+        return FileClass::Current;
+    }
+    if es_old_hashes(rel).contains(&n.as_str()) {
+        return FileClass::Old;
+    }
+    FileClass::Foreign
+}
+
+fn path_exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// `Ue(gameDir, binDir, resDir, install)` — install or remove the Everlight
+/// loader files. `install=None`: status query, touches nothing.
+/// Error strings either carry the plain Vietnamese throw text, or a coded
+/// p-error encoded as "kind\u{1}zh\u{1}en" for the caller to split.
+pub fn ue_deploy(game_root: &Path, bin_dir: &Path, res_dir: &Path, install: Option<bool>) -> Result<bool, String> {
+    let hot = ve_autoreload(bin_dir);
+    // Ar(n): hotreload layout uses "ModLoader" + zt-renamed files, plain uses "Everlight".
+    let loader_dir = bin_dir.join(if hot { "ModLoader" } else { "Everlight" });
+    let a = loader_dir.join(UN_MARKER);
+    let o = loader_dir.join(MA_MARKER);
+    let state = loader_state(&loader_dir);
+    let installed = state.is_some();
+    if install.is_none() || install == Some(installed) {
+        return Ok(installed);
+    }
+    let want = install.unwrap();
+    if hot {
+        return Err("state\u{1}请先关闭 AutoReload。\u{1}Hãy tắt AutoReload trước.".to_string());
+    }
+    let ipc = loader_dir.join("Plugins").join("ipc.asi");
+    if want && path_exists(&ipc) {
+        return Err(format!("Phát hiện plugin thông báo Everlight (ipc.asi), hãy kiểm tra trước: {}", ipc.display()));
+    }
+    let files = ka_files(game_root, bin_dir);
+    for (rel, dest) in &files {
+        if path_exists(dest) && (want || classify_file(rel, dest, res_dir) == FileClass::Foreign) {
+            return Err(format!("Phát hiện tệp sẵn có hoặc đã chỉnh sửa nên đã dừng thao tác: {}", dest.display()));
+        }
+    }
+    if !want {
+        if ipc.is_file() && file_sha256(&ipc).as_deref() == Some(IPC_ASI_SHA) {
+            let _ = std::fs::remove_file(&ipc);
+        }
+        for (_, dest) in &files {
+            let _ = std::fs::remove_file(dest);
+        }
+        let marker = if state == Some("current") { &a } else { &o };
+        let _ = std::fs::remove_file(marker);
+        for d in ["Configuration", "Plugins", "Modules"] {
+            let _ = std::fs::remove_dir(loader_dir.join(d));
+        }
+        let _ = std::fs::remove_dir(&loader_dir);
+        return Ok(false);
+    }
+    if path_exists(&a) || path_exists(&o) {
+        return Err("Phát hiện dấu vết cài đặt Everlight khác. Hãy kiểm tra trước.".to_string());
+    }
+    let mut copied: Vec<PathBuf> = vec![];
+    let result = (|| -> Result<(), String> {
+        for (rel, dest) in files.iter().rev() {
+            if let Some(par) = dest.parent() {
+                std::fs::create_dir_all(par).map_err(|e| e.to_string())?;
+            }
+            let src = resource_file(res_dir, rel);
+            if path_exists(dest) {
+                return Err(format!("dest exists: {}", dest.display()));
+            }
+            std::fs::copy(&src, dest).map_err(|e| format!("copy {}: {}", rel, e))?;
+            copied.push(dest.clone());
+        }
+        std::fs::write(&a, marker_text()).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for m in copied.iter().rev() {
+            let _ = std::fs::remove_file(m);
+        }
+        return Err(e);
+    }
+    Ok(true)
 }

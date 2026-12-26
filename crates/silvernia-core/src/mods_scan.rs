@@ -235,15 +235,73 @@ pub fn walk_library(lib: &Path) -> Vec<(String, String, Vec<PathBuf>)> {
     out
 }
 
+pub fn hot_reload_active(ctx: &Ctx) -> bool {
+    let Some(game) = ctx.game.as_ref() else { return false };
+    let mark = game.root.join(".sp-hot-reload");
+    match std::fs::read(&mark) {
+        Ok(c) => c == b"Silver Palace Toolbox / Aurora 2.4.0",
+        Err(_) => false,
+    }
+}
+
+pub fn aurora_is_link(ctx: &Ctx) -> bool {
+    let Some(game) = ctx.game.as_ref() else { return false };
+    let p = game.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods");
+    std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// deployed root per Electron: hot mode -> AuroraMods, else SilverPalaceMods
 pub fn deployed_dir(ctx: &Ctx) -> Option<PathBuf> {
     let game = ctx.game.as_ref()?;
     let paks = game.root.join("SilverPalace").join("Content").join("Paks");
-    let aurora = paks.join("AuroraMods");
-    if aurora.exists() {
-        Some(aurora)
-    } else {
-        Some(paks.join("SilverPalaceMods"))
+    Some(paks.join(if hot_reload_active(ctx) { "AuroraMods" } else { "SilverPalaceMods" }))
+}
+
+fn sp_local_paks(ctx: &Ctx) -> Option<PathBuf> {
+    let game = ctx.game.as_ref()?;
+    Some(game.root.join("SilverPalace").join("Mods").join("SpLocalContent").join("Content").join("Paks").join("WindowsClient"))
+}
+
+fn sha256_of(p: &Path) -> Option<String> {
+    crate::status::sha256_file_strict(p).ok()
+}
+
+/// `_spPureMatch`: the same-name file exists in SpLocalContent with equal size
+/// and identical content (ino/dev fast path skipped; sha256 is equivalent).
+fn pure_match(ctx: &Ctx, src: &Path) -> bool {
+    let Some(dir) = sp_local_paks(ctx) else { return false };
+    let dst = dir.join(src.file_name().unwrap_or_default());
+    let (Ok(a), Ok(b)) = (std::fs::metadata(src), std::fs::metadata(&dst)) else { return false };
+    if !a.is_file() || !b.is_file() || a.len() != b.len() {
+        return false;
     }
+    match (sha256_of(src), sha256_of(&dst)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// `_spIsPurePak`: exactly one file, a .pak
+fn is_pure_pak(files: &[PathBuf]) -> bool {
+    files.len() == 1 && files[0].extension().map(|x| x.to_string_lossy().eq_ignore_ascii_case("pak")).unwrap_or(false)
+}
+
+fn files_match_dir(files: &[PathBuf], dir: &Path) -> bool {
+    // yi: every library file has a same-name counterpart in dir with equal sha
+    if files.is_empty() || !is_real_dir(dir) {
+        return false;
+    }
+    for f in files {
+        let dst = dir.join(f.file_name().unwrap_or_default());
+        if !dst.is_file() {
+            return false;
+        }
+        match (sha256_of(f), sha256_of(&dst)) {
+            (Some(x), Some(y)) if x == y => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn deployed_valid(deployed: &Path, folder: &str, name: &str) -> bool {
@@ -251,14 +309,36 @@ fn deployed_valid(deployed: &Path, folder: &str, name: &str) -> bool {
     is_real_dir(&target) && vi_valid(&pak_set_files(&target))
 }
 
+/// Electron `x()` enabled determination:
+/// purepak-in-SpLocalContent || valid deployed copy || legacy AuroraMods match
+/// (non-hot, non-linked, root-folder mods only)
+fn item_enabled(ctx: &Ctx, files: &[PathBuf], folder: &str, name: &str) -> bool {
+    if is_pure_pak(files) && pure_match(ctx, &files[0]) {
+        return true;
+    }
+    if let Some(d) = deployed_dir(ctx) {
+        if deployed_valid(&d, folder, name) {
+            return true;
+        }
+    }
+    if !hot_reload_active(ctx) && !aurora_is_link(ctx) && folder.is_empty() {
+        if let Some(game) = ctx.game.as_ref() {
+            let legacy = game.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods").join(name);
+            if files_match_dir(files, &legacy) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn scan_library(ctx: &Ctx) -> Vec<ModItem> {
     let mut items = vec![];
     let Some(lib) = current_library(ctx) else { return items };
     let order = order_map(ctx, &lib);
-    let deployed = deployed_dir(ctx);
     for (folder, name, files) in walk_library(&lib) {
         let stem = files[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-        let enabled = deployed.as_ref().map(|d| deployed_valid(d, &folder, &name)).unwrap_or(false);
+        let enabled = item_enabled(ctx, &files, &folder, &name);
         let dir = if folder.is_empty() { lib.join(&name) } else { lib.join(&folder).join(&name) };
         let birth = created_ms(&dir);
         let key = js_key(&name, &stem);
