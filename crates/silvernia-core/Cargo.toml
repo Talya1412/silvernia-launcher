@@ -2,6 +2,7 @@
 name = "silvernia-core"
 version = "0.1.0"
 edition = "2021"
+license = "MPL-2.0"
 description = "Silvernia core library: game detection, status, config, workshop, diagnostics, mods engine"
 
 [dependencies]
