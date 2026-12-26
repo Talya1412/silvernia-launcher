@@ -4,3 +4,4 @@ pub mod game_sel;
 pub mod settings;
 pub mod shell_small;
 pub mod toggles;
+pub mod dlss5;

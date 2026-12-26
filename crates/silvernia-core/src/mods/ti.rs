@@ -315,6 +315,11 @@ pub fn lb_migrate(run: &TxRun, aurora: &Path, deployed: &Path, library: &Path) -
 
 /// bilibili platform hint — filesystem-level detection (PCGamePlatform.exe,
 /// dir-name hints), the subset of Electron's `pa` relevant to the marker.
+/// `xI` — bilibili launcher directory/exe name test.
+pub fn xi_launcher_name(name: &str) -> bool {
+    regex::Regex::new(r"(?i)^SilverPalaceLauncherBiliBili(?:[-_ ].*)?$").unwrap().is_match(name)
+}
+
 pub fn is_bili_platform(game_root: &Path) -> bool {
     let bin = game_root.join("SilverPalace").join("Binaries").join("Win64");
     if bin.join("BLPlatform64").join("PCGamePlatform.exe").is_file() {
@@ -322,6 +327,13 @@ pub fn is_bili_platform(game_root: &Path) -> bool {
     }
     if game_root.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some(crate::game::BILI_DIR_NAME.to_lowercase()) {
         return true;
+    }
+    // xI: bilibili launchers install the game at <launcher>/Game/<game>; the
+    // grandparent dir carries the launcher name.
+    if let Some(gp) = game_root.parent().and_then(|p| p.parent()).and_then(|p| p.file_name()) {
+        if xi_launcher_name(&gp.to_string_lossy()) {
+            return true;
+        }
     }
     false
 }
