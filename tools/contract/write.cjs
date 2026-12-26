@@ -169,6 +169,59 @@ function treeMap(root, ignore) {
   return out;
 }
 
+// spawn-record comparison (lead requirement: exe+args+cwd on both sides).
+// Both copies write spawn-class records into their (tree-ignored) hostlog.jsonl:
+//  - electron: the mktest DB shim records {op:'spawn', exe, args, cwd, env_extra}
+//  - rust: RecordingHost records {op:'spawn_capture'|'spawn', args:{exe,args,env,...}}
+//  - both: the shared sp-helper records {op:'fast-launch'|'shell_launch', ...}
+// Canonical form per record kind; sequences compared after path normalization.
+function canonSpawnRecords(logPath, copyRoot) {
+  const out = [];
+  let text = '';
+  try { text = fs.readFileSync(logPath, 'utf8'); } catch { return out; }
+  const N = (x) => normalize(String(x == null ? '' : x), copyRoot);
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let rec = null;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (!rec || typeof rec !== 'object') continue;
+    // electron DB-shim record
+    if (rec.op === 'spawn' && rec.env_extra && rec.env_extra.SP_START_EXE) {
+      out.push({ kind: 'db-start', target: N(rec.env_extra.SP_START_EXE), cwd: N(rec.env_extra.SP_START_DIR) });
+      continue;
+    }
+    // rust RecordingHost spawn_capture carrying the DB-shim env
+    if ((rec.op === 'spawn_capture' || rec.op === 'spawn') && rec.args && typeof rec.args === 'object') {
+      const envPairs = Array.isArray(rec.args.env) ? rec.args.env : [];
+      const envMap = {};
+      for (const pair of envPairs) {
+        if (Array.isArray(pair) && pair.length === 2) envMap[pair[0]] = pair[1];
+      }
+      if (envMap.SP_START_EXE) {
+        out.push({ kind: 'db-start', target: N(envMap.SP_START_EXE), cwd: N(envMap.SP_START_DIR) });
+        continue;
+      }
+      out.push({ kind: rec.op, exe: N(rec.args.exe), args: (rec.args.args || []).map(N) });
+      continue;
+    }
+    // sp-helper records — same binary both sides
+    if (rec.op === 'fast-launch') {
+      out.push({ kind: 'fast-launch', args: (rec.args || []).map(N), exe: N(rec.exe) });
+      continue;
+    }
+    if (rec.op === 'shell_launch') {
+      out.push({ kind: 'shell-launch', exe: N(rec.exe), cwd: N(rec.cwd) });
+      continue;
+    }
+    // any other spawn-ish host op (rust-side plain spawn without DB env)
+    if (rec.op === 'spawn' && rec.args && rec.args.exe) {
+      out.push({ kind: 'spawn', exe: N(rec.args.exe), args: (rec.args.args || []).map(N) });
+      continue;
+    }
+  }
+  return out;
+}
+
 function treeDiff(map1, map2) {
   const diffs = [];
   for (const [k, v1] of map1) {
@@ -1034,6 +1087,12 @@ async function main() {
     if (!cs1.has(k)) diffs.push({ kind: 'change-only-in-tauri', path: v2.rel, change: v2.kind });
   }
 
+  const sp1 = canonSpawnRecords(path.join(c1, 'hostlog.jsonl'), c1);
+  const sp2 = canonSpawnRecords(path.join(c2, 'hostlog.jsonl'), c2);
+  const spawnsEqual = JSON.stringify(sp1) === JSON.stringify(sp2);
+  report.spawnsElectron = sp1;
+  report.spawnsTauri = sp2;
+
   report.compare = {
     returnEqual,
     eventsEqual,
@@ -1044,7 +1103,7 @@ async function main() {
     eventsElectron: evE,
     eventsTauri: evT,
   };
-  let verdict = returnEqual && eventsEqual && diffs.length === 0 ? 'MATCH' : 'DIFF';
+  let verdict = returnEqual && eventsEqual && diffs.length === 0 && spawnsEqual ? 'MATCH' : 'DIFF';
   if (verdict === 'DIFF' && SC.allow) {
     verdict = 'ALLOWED';
     report.allowReason = SC.allow;
@@ -1057,7 +1116,7 @@ async function main() {
     console.error('FIXTURE MUTATED during the run — a copy leaked writes into the real fixture');
     report.fixtureMutated = true;
   }
-  console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} report=${outPath}`);
+  console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} spawns=${spawnsEqual ? 'same' : 'DIFF'} report=${outPath}`);
   if (!KEEP) {
     // keep the report, drop the copies
     const rep = fs.readFileSync(outPath, 'utf8');

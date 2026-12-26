@@ -35,8 +35,8 @@ pub mod workshopdl;
 pub mod syncextra;
 
 pub fn test_offline() -> bool {
-    match std::env::var("SP_TEST_OFFLINE") {
-        Ok(p) if !p.is_empty() => std::path::Path::new(&p).exists(),
+    match crate::testenv::var("SP_TEST_OFFLINE") {
+        Some(p) => std::path::Path::new(&p).exists(),
         _ => false,
     }
 }

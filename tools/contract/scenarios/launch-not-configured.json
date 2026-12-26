@@ -1,0 +1,14 @@
+{
+ "channel": "sp:toolbox:launch",
+ "name": "launch-not-configured",
+ "seedProfile": [
+  {
+   "rel": "config.json",
+   "text": "{\n  \"schemaVersion\": 1,\n  \"gameExe\": \"\",\n  \"lang\": \"vi\",\n  \"games\": {}\n}"
+  },
+  {
+   "rel": "silver/config.json",
+   "text": "{\n  \"schemaVersion\": 1,\n  \"gameExe\": \"\",\n  \"lang\": \"vi\",\n  \"games\": {}\n}"
+  }
+ ]
+}

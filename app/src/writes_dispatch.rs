@@ -688,6 +688,34 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         }
         "sp:toolbox:browse-game" => silvernia_core::writes::gfx::game_sel::browse_game(&env),
         "sp:toolbox:browse-launcher" => silvernia_core::writes::gfx::game_sel::browse_launcher(&env),
+        "sp:toolbox:launch" | "sp:toolbox:fast-launch" => {
+            use silvernia_core::writes::launch as lp;
+            let fast = channel.ends_with("fast-launch");
+            let Some(game) = env.game.as_ref() else {
+                // MS.requireGame verbatim
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先选择《白银之城》的游戏位置。", "Hãy chọn thư mục Silver Palace trước.").envelope());
+            };
+            let cfg = silvernia_core::writes::gfx::orch::MsConfig::load(&silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data).data_dir);
+            let lcx = lp::LaunchCtx {
+                game_root: game.root.to_string_lossy().to_string(),
+                platform: String::new(),
+                bin_dir: game.bin_dir.clone(),
+                launcher_exe: game.launcher.clone().map(|p| p.to_string_lossy().to_string()),
+                frame_source: cfg.memo_frame_source(&game.root.to_string_lossy()),
+                resources_dir: silvernia_core::status::resources_dir(),
+                host,
+            };
+            match lp::launch(&lcx, fast) {
+                Ok(out) => {
+                    let ev = filter_events();
+                    for (zh, vi) in &out.logs {
+                        ev.log(zh, vi);
+                    }
+                    out.result
+                }
+                Err(e) => e.envelope(),
+            }
+        }
         "sp:toolbox:save-settings" => {
             let out = silvernia_core::writes::gfx::settings::save_settings(&env, &a0);
             // Electron logs the completion line before returning status; the port

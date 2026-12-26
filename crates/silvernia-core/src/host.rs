@@ -143,7 +143,7 @@ impl RecordingHost {
         };
         // SLN_HOST_SCRIPT: json object mapping op -> scripted answer, used by the
         // differential harness to pin outcomes (e.g. spawn failures for probes).
-        if let Ok(fp) = std::env::var("SLN_HOST_SCRIPT") {
+        if let Some(fp) = crate::testenv::var("SLN_HOST_SCRIPT") {
             if let Ok(text) = std::fs::read_to_string(&fp) {
                 if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) {
                     let mut guard = h.script.lock().unwrap();
@@ -165,7 +165,7 @@ impl RecordingHost {
     fn record(&self, op: &str, args: serde_json::Value) {
         let call = HostCall { op: op.to_string(), args };
         if let Ok(line) = serde_json::to_string(&call) {
-            if let Ok(log) = std::env::var("SLN_HOST_LOG") {
+            if let Some(log) = crate::testenv::var("SLN_HOST_LOG") {
                 if !log.is_empty() {
                     use std::io::Write;
                     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
@@ -437,7 +437,7 @@ impl Host for RealHost {
 /// Pick the host for this process: recording fake when SLN_HOST_LOG is set,
 /// real host otherwise.
 pub fn select_host() -> Box<dyn Host> {
-    if std::env::var("SLN_HOST_LOG").is_ok() {
+    if crate::testenv::var("SLN_HOST_LOG").is_some() {
         Box::new(RecordingHost::new())
     } else {
         Box::new(RealHost)

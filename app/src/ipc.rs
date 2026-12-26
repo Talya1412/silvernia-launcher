@@ -43,7 +43,8 @@ registry!(
     "sp:toolbox:vi-config-set", Write, Ported;
     "sp:toolbox:vi-manifest", Read, Ported;
     "sp:toolbox:mods", Read, Ported;
-    "sp:toolbox:fast-launch", Write, Pending;
+    "sp:toolbox:fast-launch", Write, Ported;
+    "sp:toolbox:launch", Write, Ported;
     "sp:toolbox:select-game", Write, Ported;
     "sp:toolbox:browse-game", Write, Ported;
     "sp:toolbox:browse-launcher", Write, Ported;
@@ -167,11 +168,8 @@ pub struct IpcState {
 }
 
 pub fn user_data_dir() -> std::path::PathBuf {
-    #[cfg(any(debug_assertions, feature = "testing"))]
-    if let Ok(p) = std::env::var("AZUR_USERDATA") {
-        if !p.is_empty() {
-            return normalize_path(p);
-        }
+    if let Some(p) = silvernia_core::testenv::var("AZUR_USERDATA") {
+        return normalize_path(p);
     }
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     std::path::PathBuf::from(base).join("SilverPalaceToolbox")

@@ -122,6 +122,22 @@ fn run_cmd(args: &[String]) -> Result<String, String> {
                 .or_else(|| detect::auto_detect_launcher_exe(&game_dir))
                 .ok_or("Could not find official Launcher.exe")?;
             let elevated = args.iter().any(|a| a == "--elevated");
+            // test hook (compiled out of release): record instead of touching the
+            // game / triggering UAC. Both harness sides run this same binary.
+            if let Some(log) = silvernia_core::testenv::var("SLN_HELPER_RECORD") {
+                use std::io::Write as _;
+                let line = format!(
+                    "{{\"op\":\"fast-launch\",\"exe\":\"{}\",\"args\":[\"--game-dir\",\"{}\",\"--launcher\",\"{}\"],\"cwd\":null}}
+",
+                    std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "\\\\")).unwrap_or_default(),
+                    game_dir.to_string_lossy().replace('\\', "\\\\"),
+                    launcher.to_string_lossy().replace('\\', "\\\\"),
+                );
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+                return Ok("FastLaunch recorded.".into());
+            }
             if elevated || fast_launch::is_elevated() {
                 fast_launch::run_fast_launch_worker(&game_dir, &launcher)?;
                 Ok("FastLaunch completed.".into())

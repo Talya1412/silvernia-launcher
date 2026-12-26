@@ -20,8 +20,8 @@ pub fn shell_launch(exe: &Path, work_dir: Option<&Path>) -> Result<(), String> {
     // of shell-executing - harness copies must never start the real vi-tools app,
     // installer, or trigger a UAC prompt. Both sides run this same binary, so the
     // hook is symmetric.
-    if let Ok(log) = std::env::var("SLN_HELPER_RECORD") {
-        if !log.is_empty() {
+    if let Some(log) = silvernia_core::testenv::var("SLN_HELPER_RECORD") {
+        {
             fn jesc(t: &str) -> String {
                 let mut out = String::with_capacity(t.len() + 2);
                 for c in t.chars() {
