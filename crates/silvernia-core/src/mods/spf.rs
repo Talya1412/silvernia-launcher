@@ -25,9 +25,30 @@ pub struct SpfStatus {
     pub user_dir: bool,
 }
 
+/// where the asi is deployed: like every user asi in 1.7.6.11, through the
+/// extra registry into the Everlight plugins dir.
+pub fn asi_deploy_path(bin_dir: &Path) -> PathBuf {
+    bin_dir.join("Everlight").join("Plugins").join(SPF_ASI)
+}
+
+/// `_SPF/` lives in the AuroraMods pak tree (created by SPF.asi itself on
+/// first start; portable mode uses `SPF/` next to the asi).
+pub fn spf_data_dir(game_root: &Path) -> PathBuf {
+    game_root
+        .join("SilverPalace")
+        .join("Content")
+        .join("Paks")
+        .join("AuroraMods")
+        .join(SPF_DIR)
+}
+
 pub fn detect(bin_dir: &Path) -> SpfStatus {
-    let asi = bin_dir.join(SPF_ASI);
-    let dis = bin_dir.join(format!("{}.disabled", SPF_ASI));
+    detect_with_root(bin_dir, None)
+}
+
+pub fn detect_with_root(bin_dir: &Path, game_root: Option<&Path>) -> SpfStatus {
+    let asi = asi_deploy_path(bin_dir);
+    let dis = asi.with_file_name(format!("{}.disabled", SPF_ASI));
     let enabled = lexists(&asi);
     let disabled = lexists(&dis);
     let present = if enabled { asi.clone() } else { dis.clone() };
@@ -36,11 +57,12 @@ pub fn detect(bin_dir: &Path) -> SpfStatus {
     } else {
         "unknown".into()
     };
+    let user_dir = game_root.map(|g| spf_data_dir(g).is_dir()).unwrap_or(false);
     SpfStatus {
         installed: enabled || disabled,
         enabled,
         version,
-        user_dir: bin_dir.join(SPF_DIR).is_dir(),
+        user_dir,
     }
 }
 
@@ -105,6 +127,10 @@ fn scan_version_info(rsrc: &[u8]) -> Option<String> {
     Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff))
 }
 
+pub fn is_user_file_pub(name: &str) -> bool {
+    is_user_file(name)
+}
+
 fn is_user_file(name: &str) -> bool {
     USER_FILES.contains(&name.to_lowercase().as_str())
 }
@@ -113,18 +139,19 @@ fn is_user_file(name: &str) -> bool {
 /// - asi: copy to `<bin>/SPF.asi` (replacing enabled/disabled variants)
 /// - zip: `SPF.asi` (any depth) goes to bin; `_SPF/**` content merges into
 ///   `<bin>/_SPF/` but never overwrites the user files.
-pub fn install(run: &TxRun, bin_dir: &Path, source: &Path) -> ModsResult<SpfStatus> {
+pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> ModsResult<SpfStatus> {
     let mut ops = Vec::new();
     let ext = source.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "asi" {
         let sha = sha256_file(source).ok_or_else(|| ModsError::Io("hash failed".into()))?;
         // remove any stale variant first, then place the new one enabled
-        for cand in [bin_dir.join(SPF_ASI), bin_dir.join(format!("{}.disabled", SPF_ASI))] {
+        let target = asi_deploy_path(bin_dir);
+        for cand in [target.clone(), target.with_file_name(format!("{}.disabled", SPF_ASI))] {
             if lexists(&cand) {
                 ops.push(FsOp::RemoveFile { path: cand });
             }
         }
-        ops.push(FsOp::CopyVerified { from: source.to_path_buf(), to: bin_dir.join(SPF_ASI), sha256: sha });
+        ops.push(FsOp::CopyVerified { from: source.to_path_buf(), to: target, sha256: sha });
     } else if ext == "zip" {
         let tmp = std::env::temp_dir().join(format!(
             "sln-spf-{}-{}",
@@ -169,16 +196,17 @@ pub fn install(run: &TxRun, bin_dir: &Path, source: &Path) -> ModsResult<SpfStat
         }
         let mut staged: Vec<(PathBuf, PathBuf, String)> = Vec::new();
         if let Some(a) = &asi {
-            for cand in [bin_dir.join(SPF_ASI), bin_dir.join(format!("{}.disabled", SPF_ASI))] {
+            let target = asi_deploy_path(bin_dir);
+            for cand in [target.clone(), target.with_file_name(format!("{}.disabled", SPF_ASI))] {
                 if lexists(&cand) {
                     ops.push(FsOp::RemoveFile { path: cand });
                 }
             }
             let sha = sha256_file(a).ok_or_else(|| ModsError::Io("hash failed".into()))?;
-            staged.push((a.clone(), bin_dir.join(SPF_ASI), sha));
+            staged.push((a.clone(), target, sha));
         }
         if let Some(sr) = &spf_root {
-            let dst_root = bin_dir.join(SPF_DIR);
+            let dst_root = spf_data_dir(game_root);
             let mut stack = vec![sr.clone()];
             while let Some(d) = stack.pop() {
                 if let Ok(rd) = std::fs::read_dir(&d) {
@@ -224,8 +252,8 @@ pub fn install(run: &TxRun, bin_dir: &Path, source: &Path) -> ModsResult<SpfStat
 }
 
 pub fn set_enabled(run: &TxRun, bin_dir: &Path, enabled: bool) -> ModsResult<SpfStatus> {
-    let asi = bin_dir.join(SPF_ASI);
-    let dis = bin_dir.join(format!("{}.disabled", SPF_ASI));
+    let asi = asi_deploy_path(bin_dir);
+    let dis = asi.with_file_name(format!("{}.disabled", SPF_ASI));
     let (from, to) = if enabled { (dis, asi) } else { (asi, dis) };
     if !lexists(&from) {
         return Ok(detect(bin_dir));
@@ -239,14 +267,15 @@ pub fn set_enabled(run: &TxRun, bin_dir: &Path, enabled: bool) -> ModsResult<Spf
 
 /// removal: deletes SPF.asi(+disabled) and the non-user content of `_SPF`,
 /// always keeping spf.ini / state.ini / game_profile.user.ini.
-pub fn remove(run: &TxRun, bin_dir: &Path) -> ModsResult<()> {
+pub fn remove(run: &TxRun, bin_dir: &Path, game_root: &Path) -> ModsResult<()> {
     let mut ops = Vec::new();
-    for cand in [bin_dir.join(SPF_ASI), bin_dir.join(format!("{}.disabled", SPF_ASI))] {
+    let target = asi_deploy_path(bin_dir);
+    for cand in [target.clone(), target.with_file_name(format!("{}.disabled", SPF_ASI))] {
         if lexists(&cand) {
             ops.push(FsOp::RemoveFile { path: cand });
         }
     }
-    let root = bin_dir.join(SPF_DIR);
+    let root = spf_data_dir(game_root);
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     collect(&root, &mut files, &mut dirs);
@@ -270,6 +299,34 @@ pub fn remove(run: &TxRun, bin_dir: &Path) -> ModsResult<()> {
         return Ok(());
     }
     run_tx(run, &ops, json!({"spf-remove": true}), json!({"kind": "spf-remove"}))?;
+    Ok(())
+}
+
+/// remove only the `_SPF` data dir's non-user content (the registry delete
+/// already undeployed the asi).
+pub fn remove_data_dir(run: &TxRun, game_root: &Path) -> ModsResult<()> {
+    let mut ops = Vec::new();
+    let root = spf_data_dir(game_root);
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    collect(&root, &mut files, &mut dirs);
+    for f in files {
+        let fname = f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        if !is_user_file(&fname) {
+            ops.push(FsOp::RemoveFile { path: f });
+        }
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        if dir_has_only_user_files(&d) {
+            continue;
+        }
+        ops.push(FsOp::RemoveFile { path: d });
+    }
+    if ops.is_empty() {
+        return Ok(());
+    }
+    run_tx(run, &ops, serde_json::json!({"spf-remove-data": true}), serde_json::json!({"kind": "spf-remove"}))?;
     Ok(())
 }
 
@@ -348,27 +405,31 @@ mod tests {
     #[test]
     fn install_asi_toggle_remove_keeps_user_files() {
         let (base, bin, run, _, _, _) = setup("roundtrip");
+        let game = base.join("game");
         let src = base.join("user-spf.asi");
         std::fs::write(&src, b"MZ-fake-asi-bytes").unwrap();
-        let st = install(&run, &bin, &src).unwrap();
+        let st = install(&run, &bin, &game, &src).unwrap();
         assert!(st.installed && st.enabled);
         assert_eq!(st.version, "unknown");
-        // user files
-        let uf = bin.join(SPF_DIR).join("spf.ini");
-        std::fs::create_dir_all(bin.join(SPF_DIR)).unwrap();
+        let dep = asi_deploy_path(&bin);
+        assert!(dep.is_file(), "deployed into Everlight/Plugins: {}", dep.display());
+        // user files in the AuroraMods data dir
+        let data = spf_data_dir(&game);
+        let uf = data.join("spf.ini");
+        std::fs::create_dir_all(&data).unwrap();
         std::fs::write(&uf, b"[user]").unwrap();
-        std::fs::write(bin.join(SPF_DIR).join("logic.lua"), b"x").unwrap();
+        std::fs::write(data.join("logic.lua"), b"x").unwrap();
         // disable/enable roundtrip
         let st = set_enabled(&run, &bin, false).unwrap();
         assert!(st.installed && !st.enabled);
-        assert!(bin.join("SPF.asi.disabled").is_file());
+        assert!(dep.with_file_name("SPF.asi.disabled").is_file());
         let st = set_enabled(&run, &bin, true).unwrap();
         assert!(st.enabled);
         // remove keeps user file, drops logic.lua
-        remove(&run, &bin).unwrap();
-        assert!(!bin.join(SPF_ASI).exists());
+        remove(&run, &bin, &game).unwrap();
+        assert!(!dep.exists());
         assert!(uf.is_file(), "user file survives removal");
-        assert!(!bin.join(SPF_DIR).join("logic.lua").exists(), "non-user file removed");
+        assert!(!data.join("logic.lua").exists(), "non-user file removed");
         let _ = std::fs::remove_dir_all(&base);
     }
 

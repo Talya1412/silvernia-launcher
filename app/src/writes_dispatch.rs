@@ -96,6 +96,10 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             });
             json!({"ok": true, "dir": root.to_string_lossy()})
         }
+        "silver:spf-status" => silvernia_core::writes::spf::spf_status(&env),
+        "silver:spf-install" => silvernia_core::writes::spf::spf_install(&env, &a0),
+        "silver:spf-toggle" => silvernia_core::writes::spf::spf_toggle(&env, &a0),
+        "silver:spf-remove" => silvernia_core::writes::spf::spf_remove(&env),
         "silver:backup-restore" => {
             let items: Vec<(String, bool)> = silvernia_core::mods_scan::scan_library(&ctx)
                 .iter()

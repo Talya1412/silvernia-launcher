@@ -265,3 +265,65 @@ pub fn pure_match(game: &TiGame, src: &Path) -> bool {
         _ => false,
     }
 }
+
+/// `lB(Q, h, C)` — mode-switch migration: when running in normal mode, copies
+/// previously deployed into the AuroraMods tree whose content matches the
+/// library exactly get moved into the active deployed root. Top-level entries
+/// only, exactly as Electron. Moves go through run_tx.
+pub fn lb_migrate(run: &TxRun, aurora: &Path, deployed: &Path, library: &Path) -> ModsResult<usize> {
+    if !is_real_dir(aurora) {
+        return Ok(0);
+    }
+    let mut moved = 0usize;
+    let mut ops: Vec<FsOp> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(aurora) {
+        for ent in rd.flatten() {
+            let ft = ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false);
+            if !ft {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_string();
+            let lib_dir = library.join(&name);
+            if !is_real_dir(&lib_dir) {
+                continue;
+            }
+            let lib_files = collect_set(&lib_dir).unwrap_or_default();
+            if !vi_valid_set(&lib_files) {
+                continue;
+            }
+            let legacy = aurora.join(&name);
+            let target = deployed.join(&name);
+            if lexists(&target) {
+                continue;
+            }
+            // yi(s, a): legacy copy content matches the library exactly
+            if !deployed_matches(&lib_files, &legacy, false, false) {
+                continue;
+            }
+            ops.push(FsOp::Move { from: legacy, to: target });
+            moved += 1;
+        }
+    }
+    if !ops.is_empty() {
+        let _ = std::fs::create_dir_all(deployed);
+        run_tx(run, &ops, serde_json::json!({"lb-migrate": true}), serde_json::json!({"kind": "migrate"}))?;
+    }
+    // prune the aurora dir when empty (Electron rmdir catch-all)
+    let _ = std::fs::remove_dir(aurora);
+    Ok(moved)
+}
+
+/// bilibili platform hint — filesystem-level detection (PCGamePlatform.exe,
+/// dir-name hints), the subset of Electron's `pa` relevant to the marker.
+pub fn is_bili_platform(game_root: &Path) -> bool {
+    let bin = game_root.join("SilverPalace").join("Binaries").join("Win64");
+    if bin.join("BLPlatform64").join("PCGamePlatform.exe").is_file() {
+        return true;
+    }
+    if game_root.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some("silver palace bilibili".into()) {
+        return true;
+    }
+    false
+}
+
+pub const BILI_MANUAL_OFF_MARKER: &str = ".sp-bili-luaappold-disabled";

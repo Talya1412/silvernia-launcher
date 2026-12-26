@@ -94,6 +94,14 @@ pub type ModsResult<T> = Result<T, ModsError>;
 /// asi/lua/dll/ini units are installed, toggled, deleted and listed through it.
 /// Implemented by writes::extra_install for the app; tests may fake it.
 pub trait ExtraRegistry {
+    /// A6: plan an install as journaled ops — store copies, deploy copies and
+    /// the registry-file write all as FsOps; the result JSON is the entry.
+    fn plan_install(
+        &self,
+        src: &std::path::Path,
+        title: &str,
+        auto_enable: bool,
+    ) -> ModsResult<(Vec<crate::mods::tx::FsOp>, serde_json::Value)>;
     fn install(&self, src: &std::path::Path, title: &str, auto_enable: bool) -> ModsResult<serde_json::Value>;
     fn toggle(&self, id: &str, enabled: bool) -> ModsResult<()>;
     fn delete(&self, id: &str) -> ModsResult<()>;

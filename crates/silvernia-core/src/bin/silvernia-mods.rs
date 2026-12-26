@@ -252,6 +252,10 @@ fn install_from_source(args: &Args, source: &Path, name: &str, enable_now: bool)
         emit(json!({"status": "needs", "needs": pl.needs, "plan": pl.to_json()}));
         std::process::exit(3);
     }
+    if pl.blocking.iter().any(|b| b == "needs-choice") {
+        emit(json!({"status": "needs-choice", "choices": pl.choices, "plan": pl.to_json()}));
+        std::process::exit(3);
+    }
     let gr = RealGameRunning;
     let clock = default_clock();
     let fs = RealFreeSpace;
@@ -260,7 +264,14 @@ fn install_from_source(args: &Args, source: &Path, name: &str, enable_now: bool)
     let lib = game.library();
     std::fs::create_dir_all(&lib)?;
     let extractor = make_extractor(source);
-    let outcome = apply(&pl, &lib, &extractor, &tx, json!({"source": source.to_string_lossy(), "origin": "manual"}))?;
+    let mut pl = pl;
+    silvernia_core::mods::plan::finalize_plan_conflicts_with_package(&mut pl, &extractor, &game, tx.user_data, Some(&package))?;
+    if pl.blocking.iter().any(|b| b == "needs-choice") {
+        emit(json!({"status": "needs-choice", "choices": pl.choices, "plan": pl.to_json()}));
+        std::process::exit(3);
+    }
+    let reg = silvernia_core::writes::extra_install::WritesExtraRegistry { user_data: tx.user_data, bin_dir: &game.bin_dir };
+    let outcome = silvernia_core::mods::apply::apply_with_registry(&pl, &lib, &extractor, &tx, json!({"source": source.to_string_lossy(), "origin": "manual"}), Some(&reg))?;
     match outcome {
         ApplyOutcome::Queued(v) => {
             let _ = queue::enqueue(&ud, json!({"kind": "install", "source": source.to_string_lossy(), "name": name}));
@@ -295,7 +306,7 @@ fn main() {
         bin_dir: gd.join("SilverPalace").join("Binaries").join("Win64"),
         root: gd,
     });
-    let need_write = matches!(args.cmd.as_str(), "install" | "uninstall" | "enable" | "disable" | "rename" | "priority" | "remove" | "adopt" | "apply" | "undo" | "bisect" | "loadout-capture" | "loadout-apply" | "recover");
+    let need_write = matches!(args.cmd.as_str(), "install" | "uninstall" | "enable" | "disable" | "rename" | "priority" | "remove" | "adopt" | "apply" | "undo" | "bisect" | "loadout-capture" | "loadout-apply" | "recover") || (args.cmd == "spf" && args.sub.first().map(|x| x.as_str()) != Some("status"));
     if need_write && !args.allow_write {
         emit(json!({"error": {"code": "needs-allow-write", "message": format!("{} requires --allow-write", args.cmd)}}));
         std::process::exit(2);
@@ -350,6 +361,39 @@ fn main() {
                         let p: i64 = args.sub.get(1).and_then(|s| s.parse().ok()).ok_or_else(|| ModsError::Invalid("priority needs number".into()))?;
                         set_priority_tx(&entry, &g, &run, p)
                     }
+                }
+            }
+            "spf" => {
+                use silvernia_core::mods::spf as spfc;
+                let g = game.clone().ok_or_else(|| ModsError::Invalid("spf needs --game-dir".into()))?;
+                let subcmd = args.sub.first().map(|x| x.as_str()).unwrap_or("status");
+                let gr = RealGameRunning;
+                let clock = default_clock();
+                let run = make_tx_run(&ud, &g.root, &gr, &clock);
+                match subcmd {
+                    "status" => {
+                        let st = spfc::detect_with_root(&g.bin_dir, Some(&g.root));
+                        Ok(json!({
+                            "installed": st.installed,
+                            "enabled": st.enabled,
+                            "version": st.version,
+                            "userDataDir": st.user_dir,
+                        }))
+                    }
+                    "install" => {
+                        let src = args.sub.get(1).ok_or_else(|| ModsError::Invalid("spf install needs a path".into()))?;
+                        let st = spfc::install(&run, &g.bin_dir, &g.root, Path::new(src))?;
+                        Ok(json!({"installed": st.installed, "enabled": st.enabled, "version": st.version}))
+                    }
+                    "enable" | "disable" => {
+                        let st = spfc::set_enabled(&run, &g.bin_dir, subcmd == "enable")?;
+                        Ok(json!({"installed": st.installed, "enabled": st.enabled}))
+                    }
+                    "remove" => {
+                        spfc::remove(&run, &g.bin_dir, &g.root)?;
+                        Ok(json!({"removed": true}))
+                    }
+                    other => Err(ModsError::Invalid(format!("unknown spf subcommand: {}", other))),
                 }
             }
             "list" => {

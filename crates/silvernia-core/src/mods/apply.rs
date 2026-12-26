@@ -188,6 +188,20 @@ pub fn apply(
     tx: &TxCtx,
     source_info: Value,
 ) -> ModsResult<ApplyOutcome> {
+    apply_with_registry(plan, library, extract, tx, source_info, None)
+}
+
+/// A6: when a registry is present, extra (asi) units join the SAME journaled
+/// transaction as the pak files — their store copies, deploy copies and the
+/// registry-file write are FsOps in the shared ops vector.
+pub fn apply_with_registry(
+    plan: &InstallPlan,
+    library: &Path,
+    extract: &dyn Fn(&str, &Path) -> ModsResult<()>,
+    tx: &TxCtx,
+    source_info: Value,
+    registry: Option<&dyn super::ExtraRegistry>,
+) -> ModsResult<ApplyOutcome> {
     if tx.game_running.running() {
         return Ok(ApplyOutcome::Queued(json!({"queued": true, "reason": "game-running", "modKey": plan.mod_key})));
     }
@@ -256,6 +270,29 @@ pub fn apply(
         ops.push(FsOp::Move { from: stage_file.clone(), to: pf.dest.clone() });
         receipt_files.push(ReceiptFile { dest: pf.dest.clone(), sha256: hash.clone(), size: *len, replaced_backup: None, pre_merge_bytes: None });
     }
+    // A6 extras: stage unit files next to the pak staging and extend the ops
+    if let Some(reg) = registry {
+        for ex in &plan.extras {
+            let stem = ex.get("stem").and_then(|v| v.as_str()).unwrap_or("extra");
+            let files = ex.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let mut primary: Option<PathBuf> = None;
+            for f in &files {
+                let rel = f.as_str().unwrap_or("");
+                let base = rel.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(rel);
+                let dest = staging.join(format!("extra-{}", stem)).join(base);
+                extract(rel, &dest)?;
+                if base.to_lowercase().ends_with(".asi") && primary.is_none() {
+                    primary = Some(dest);
+                }
+            }
+            let Some(src) = primary else {
+                return Err(ModsError::Invalid(format!("extra unit {} has no .asi file", stem)));
+            };
+            let (exops, _entry) = reg.plan_install(&src, stem, true)?;
+            ops.extend(exops);
+        }
+    }
+
     let receipt = Receipt {
         mod_key: plan.mod_key.clone(),
         name: plan.mod_name.clone(),

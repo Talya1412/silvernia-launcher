@@ -1190,11 +1190,16 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
     };
     let game = env.game.as_ref().ok_or_else(|| ModsError::Invalid("no game".into()))?;
     let bin_dir = bin_dir_of(game);
-    let win_cfg = layout.ue5_config();
-    let _ = win_cfg;
     let mut item = list[idx].clone();
+    use crate::mods::ti::sha256_file;
+    use crate::mods::tx::{run_tx, FsOp};
+    let mut ops: Vec<FsOp> = Vec::new();
+    let run = env.tx_run(layout);
+
     if !enable {
-        // undeploy everything recorded in deployedPaths
+        // undeploy everything recorded in deployedPaths — as journaled ops.
+        // A locked file surfaces as an error with rollback (allowed difference
+        // to Electron, which ignored errors; strictly safer).
         let other_ini: std::collections::HashSet<String> = list
             .iter()
             .filter(|x| x.get("id").and_then(|v| v.as_str()) != Some(id) && x.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
@@ -1241,44 +1246,49 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                                 }
                             }
                         }
-                        let _ = std::fs::write(p, reshade_se(cur));
+                        ops.push(FsOp::WriteFile { path: p.clone(), data: reshade_se(cur).into_bytes() });
                     }
                 }
             } else if let Some(bak) = dp.get("win64Bak").and_then(|v| v.as_str()) {
                 let bakp = PathBuf::from(bak);
                 if bakp.exists() {
                     if let Some(p) = &path {
-                        if let Some(par) = p.parent() {
-                            let _ = std::fs::create_dir_all(par);
-                        }
-                        let _ = std::fs::copy(&bakp, p);
-                        let _ = std::fs::remove_file(&bakp);
+                        let sha = sha256_file(&bakp).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                        ops.push(FsOp::CopyVerified { from: bakp.clone(), to: p.clone(), sha256: sha });
+                        ops.push(FsOp::RemoveFile { path: bakp });
                     }
                 } else if let Some(p) = &path {
-                    let _ = std::fs::remove_file(p);
+                    if p.exists() {
+                        ops.push(FsOp::RemoveFile { path: p.clone() });
+                    }
                 }
             } else if let Some(ue5) = dp.get("ue5IniName").and_then(|v| v.as_str()) {
                 if !other_ini.contains(ue5) {
                     let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", ue5));
                     if bak.exists() {
                         if let Some(p) = &path {
-                            if let Some(par) = p.parent() {
-                                let _ = std::fs::create_dir_all(par);
-                            }
-                            let _ = std::fs::copy(&bak, p);
+                            let sha = sha256_file(&bak).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                            ops.push(FsOp::CopyVerified { from: bak, to: p.clone(), sha256: sha });
                         }
                     } else if let Some(p) = &path {
-                        let _ = std::fs::remove_file(p);
+                        if p.exists() {
+                            ops.push(FsOp::RemoveFile { path: p.clone() });
+                        }
                     }
                 }
             } else if let Some(p) = &path {
-                let _ = std::fs::remove_file(p);
+                if p.exists() {
+                    ops.push(FsOp::RemoveFile { path: p.clone() });
+                }
             }
         }
         item["deployedPaths"] = json!([]);
         item["enabled"] = json!(false);
         list[idx] = item.clone();
-        write_extra_list(&env.user_data, &list)?;
+        // registry write as the final op of the same tx
+        let reg_bytes = serde_json::to_vec_pretty(&Value::Array(list.clone())).map_err(|e| ModsError::Io(e.to_string()))?;
+        ops.push(FsOp::WriteFile { path: extra_file(&env.user_data), data: reg_bytes });
+        run_tx(&run, &ops, json!({"extra-disable": id}), json!({"kind": "extra-toggle", "id": id}))?;
         return Ok(item);
     }
     // enable path
@@ -1293,6 +1303,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
     let mut deployed: Vec<Value> = Vec::new();
     let files = item.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let win_cfg_dir = layout.root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient");
+    // plan every mutation first, then one tx. `post` carries the deployedPaths
+    // bookkeeping built alongside the ops.
     for mf in files {
         let rel = mf.get("rel").and_then(|v| v.as_str()).unwrap_or("");
         let src = rel.split('/').fold(extra_mods_dir(&env.user_data).join(id), |acc, part| acc.join(part));
@@ -1313,11 +1325,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             let dst = target_rel.split('/').fold(win_cfg_dir.clone(), |acc, part| acc.join(part));
             let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", target_rel));
             if !bak.exists() && dst.exists() {
-                let _ = std::fs::create_dir_all(extra_bak_dir(&env.user_data));
-                let _ = std::fs::copy(&dst, &bak);
-            }
-            if let Some(par) = dst.parent() {
-                let _ = std::fs::create_dir_all(par);
+                let sha = sha256_file(&dst).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: dst.clone(), to: bak, sha256: sha });
             }
             let mut cur = if dst.exists() { std::fs::read_to_string(&dst).unwrap_or_default() } else { String::new() };
             let mut patch_prev: Vec<Value> = Vec::new();
@@ -1329,7 +1338,7 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 patch_prev.push(json!({"section": sec, "key": key, "prev": prev}));
                 cur = ini_set(cur, sec, &[(key, val)]);
             }
-            let _ = std::fs::write(&dst, reshade_se(cur));
+            ops.push(FsOp::WriteFile { path: dst.clone(), data: reshade_se(cur).into_bytes() });
             deployed.push(json!({"path": dst.to_string_lossy(), "iniPatch": patch_prev}));
             continue;
         }
@@ -1343,27 +1352,20 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             "tool-data" => {}
             "asi" => {
                 let dst = target_rel.split('/').fold(bin_dir.join("Everlight").join("Plugins"), |acc, part| acc.join(part));
-                if let Some(par) = dst.parent() {
-                    let _ = std::fs::create_dir_all(par);
-                }
-                let _ = std::fs::copy(&src, &dst);
+                let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: src.clone(), to: dst.clone(), sha256: sha });
                 deployed.push(json!({"path": dst.to_string_lossy()}));
             }
             "lua" => {
                 let mod_folder = mf.get("ue4ssModName").and_then(|v| v.as_str()).unwrap_or(id);
                 let dst1 = target_rel.split('/').fold(bin_dir.join("Everlight").join("Scripts").join(mod_folder), |acc, part| acc.join(part));
-                if let Some(par) = dst1.parent() {
-                    let _ = std::fs::create_dir_all(par);
-                }
-                let _ = std::fs::copy(&src, &dst1);
+                let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: src.clone(), to: dst1.clone(), sha256: sha.clone() });
                 deployed.push(json!({"path": dst1.to_string_lossy()}));
                 let ue4ss_mods = bin_dir.join("ue4ss").join("Mods");
                 if ue4ss_mods.is_dir() {
                     let dst2 = target_rel.split('/').fold(ue4ss_mods.join(mod_folder), |acc, part| acc.join(part));
-                    if let Some(par) = dst2.parent() {
-                        let _ = std::fs::create_dir_all(par);
-                    }
-                    let _ = std::fs::copy(&src, &dst2);
+                    ops.push(FsOp::CopyVerified { from: src.clone(), to: dst2.clone(), sha256: sha });
                     deployed.push(json!({"path": dst2.to_string_lossy()}));
                 }
             }
@@ -1372,15 +1374,12 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 let mut win64_bak = String::new();
                 if dst.exists() {
                     let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", target_rel.replace(['/', '\\'], "_")));
-                    let _ = std::fs::create_dir_all(extra_bak_dir(&env.user_data));
-                    if std::fs::copy(&dst, &bak).is_ok() {
-                        win64_bak = bak.to_string_lossy().to_string();
-                    }
+                    let bsha = sha256_file(&dst).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                    ops.push(FsOp::CopyVerified { from: dst.clone(), to: bak.clone(), sha256: bsha });
+                    win64_bak = bak.to_string_lossy().to_string();
                 }
-                if let Some(par) = dst.parent() {
-                    let _ = std::fs::create_dir_all(par);
-                }
-                let _ = std::fs::copy(&src, &dst);
+                let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: src.clone(), to: dst.clone(), sha256: sha });
                 if win64_bak.is_empty() {
                     deployed.push(json!({"path": dst.to_string_lossy()}));
                 } else {
@@ -1389,10 +1388,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             }
             "reshade-shader" | "reshade" => {
                 let dst = bin_dir.join("reshade-shaders").join(target_rel);
-                if let Some(par) = dst.parent() {
-                    let _ = std::fs::create_dir_all(par);
-                }
-                let _ = std::fs::copy(&src, &dst);
+                let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: src.clone(), to: dst.clone(), sha256: sha });
                 deployed.push(json!({"path": dst.to_string_lossy()}));
             }
             _ => {}
@@ -1401,7 +1398,9 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
     item["deployedPaths"] = json!(deployed);
     item["enabled"] = json!(true);
     list[idx] = item.clone();
-    write_extra_list(&env.user_data, &list)?;
+    let reg_bytes = serde_json::to_vec_pretty(&Value::Array(list.clone())).map_err(|e| ModsError::Io(e.to_string()))?;
+    ops.push(FsOp::WriteFile { path: extra_file(&env.user_data), data: reg_bytes });
+    run_tx(&run, &ops, json!({"extra-enable": id}), json!({"kind": "extra-toggle", "id": id}))?;
     Ok(item)
 }
 
@@ -1615,6 +1614,17 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         Err(e) => return mods_err(&e),
     };
     let hot = ti.hot();
+    // lB hot->normal mode migration: runs on the dispatch whenever not in hot
+    // mode (Electron: `!E && !M && await lB(Q, h, C)` ahead of most actions).
+    if !hot {
+        let paks = layout.root.join("SilverPalace").join("Content").join("Paks");
+        let aurora = paks.join(crate::mods::ti::PAKS_AURORA);
+        let deployed = ti.deployed_root();
+        let lib = effective_library(env, &layout);
+        let run = env.tx_run(&layout);
+        // migration failure is non-fatal in Electron (it is not awaited into the result)
+        let _ = crate::mods::ti::lb_migrate(&run, &aurora, &deployed, &lib);
+    }
     if running && !hot && (action == "toggle" || action == "delete") {
         let op = if action == "toggle" {
             json!({"kind": "toggle", "modName": name, "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)})
