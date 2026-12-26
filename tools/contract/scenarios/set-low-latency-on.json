@@ -1,0 +1,5 @@
+{
+ "channel": "sp:toolbox:set-low-latency",
+ "args": true,
+ "name": "set-low-latency-on"
+}

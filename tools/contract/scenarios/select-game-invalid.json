@@ -1,0 +1,5 @@
+{
+ "channel": "sp:toolbox:select-game",
+ "args": "C:\\definitely\\not\\a\\game",
+ "name": "select-game-invalid"
+}

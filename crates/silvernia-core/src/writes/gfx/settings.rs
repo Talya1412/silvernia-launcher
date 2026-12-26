@@ -1,0 +1,716 @@
+//! save-settings + shared ini/lock infra — exact port of `is`/`Yd`/`ie`/`SE`/
+//! `HA`/`xd`/`Nt`/`xe`/`Ha`/`mt`/`Go`/`LA`/`RI`/`Ie` from the 1.7.6.11 core.
+use crate::writes::engine::{err_envelope, WriteEnv};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+// ---------- ini line engine ----------
+
+fn is_section(line: &str) -> Option<String> {
+    let t = line.trim();
+    if t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
+        Some(t[1..t.len() - 1].to_string())
+    } else {
+        None
+    }
+}
+
+fn kv_split(line: &str) -> Option<(String, String)> {
+    // /^\s*([^=;#]+?)\s*=(.*)$/
+    let trimmed = line.trim_start();
+    if trimmed.starts_with(';') || trimmed.starts_with('#') || trimmed.starts_with('[') {
+        return None;
+    }
+    let eq = trimmed.find('=')?;
+    let key = trimmed[..eq].trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((key.to_string(), trimmed[eq + 1..].to_string()))
+}
+
+/// `HA` — last matching key value inside a section, case-insensitive.
+pub fn ha(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    let mut out = None;
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(sec) = is_section(line) {
+            inside = sec.trim().eq_ignore_ascii_case(section);
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some((k, v)) = kv_split(line) {
+            if k.trim().eq_ignore_ascii_case(key) {
+                out = Some(v.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// `ie` — set keys in a section, preserving layout exactly as Electron.
+pub fn ie(text: &str, section: &str, entries: &[(String, String)]) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
+    for (key, val) in entries {
+        let mut sec_start: i64 = -1;
+        let mut sec_end = lines.len();
+        let mut found: Vec<usize> = vec![];
+        for c in 0..lines.len() {
+            if let Some(sec) = is_section(&lines[c]) {
+                if sec_start >= 0 {
+                    sec_end = c;
+                    break;
+                }
+                if sec.trim().eq_ignore_ascii_case(section) {
+                    sec_start = c as i64;
+                }
+            } else if sec_start >= 0 {
+                if let Some((k, _)) = kv_split(&lines[c]) {
+                    if k.trim().eq_ignore_ascii_case(key) {
+                        found.push(c);
+                    }
+                }
+            }
+        }
+        let new_line = format!("{}={}", key, val);
+        if !found.is_empty() {
+            lines[found[0]] = new_line;
+            for c in (1..found.len()).rev() {
+                lines.remove(found[c]);
+            }
+        } else if sec_start < 0 {
+            while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+                lines.pop();
+            }
+            lines.push(format!("[{}]", section));
+            lines.push(new_line);
+        } else {
+            let mut c = sec_end;
+            while c as i64 > sec_start + 1 && lines[c - 1].trim().is_empty() {
+                c -= 1;
+            }
+            lines.insert(c, new_line);
+        }
+    }
+    let joined = lines.join(eol);
+    let trimmed = joined.trim_end_matches(['\r', '\n']);
+    format!("{}{}", trimmed, eol)
+}
+
+/// `Td` preprocessor defaults.
+const TD: [(&str, &str); 3] = [
+    ("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", "0"),
+    ("RESHADE_DEPTH_INPUT_IS_REVERSED", "1"),
+    ("RESHADE_DEPTH_INPUT_IS_LOGARITHMIC", "0"),
+];
+
+/// `SE` — ensure the three depth preprocessor definitions in GENERAL.
+pub fn se(text: &str) -> String {
+    let existing: Vec<String> = ha(text, "GENERAL", "PreprocessorDefinitions")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let have: std::collections::HashSet<String> =
+        existing.iter().map(|s| s.split('=').next().unwrap_or("").trim().to_uppercase()).collect();
+    let missing: Vec<String> = TD.iter().filter(|(k, _)| !have.contains(*k)).map(|(k, v)| format!("{}={}", k, v)).collect();
+    if missing.is_empty() {
+        return text.to_string();
+    }
+    let mut all = existing.clone();
+    all.extend(missing);
+    ie(text, "GENERAL", &[("PreprocessorDefinitions".into(), all.join(","))])
+}
+
+// ---------- keys ----------
+
+pub struct KeyDef {
+    pub vk: u32,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// `Nt` — parse "vk,ctrl,shift,alt" (trailing parts optional).
+pub fn nt(t: &str) -> Option<KeyDef> {
+    let parts: Vec<&str> = t.split(',').map(|p| p.trim()).collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let vk: u32 = parts[0].parse().ok()?;
+    if vk > 255 || parts[0].len() > 3 || parts[0].is_empty() || !parts[0].chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let flag = |i: usize| -> Option<bool> {
+        if parts.len() > i {
+            match parts[i] {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            }
+        } else {
+            Some(false)
+        }
+    };
+    // Wl: vk then optional ,[01] x3 — extra non-matching parts invalidate
+    if parts.len() > 1 && !matches!(parts[1], "0" | "1") {
+        return None;
+    }
+    if parts.len() > 2 && !matches!(parts[2], "0" | "1") {
+        return None;
+    }
+    if parts.len() > 3 && !matches!(parts[3], "0" | "1") {
+        return None;
+    }
+    Some(KeyDef { vk, ctrl: flag(1)?, shift: flag(2)?, alt: flag(3)? })
+}
+
+pub fn ie_key(k: &KeyDef) -> String {
+    format!("{},{},{},{}", k.vk, k.ctrl as u32, k.shift as u32, k.alt as u32)
+}
+
+/// `xe` — canonicalize or None.
+pub fn xe(t: &str) -> Option<String> {
+    nt(t).map(|k| ie_key(&k))
+}
+
+/// `Ha` — vk as string, 0 when invalid.
+pub fn ha_key(t: &str) -> String {
+    nt(t).filter(|k| k.vk > 0).map(|k| k.vk.to_string()).unwrap_or_else(|| "0".into())
+}
+
+fn kl_name(vk: u32) -> Option<String> {
+    let named = match vk {
+        8 => "Backspace", 9 => "Tab", 13 => "Enter", 19 => "Pause", 20 => "CapsLock", 27 => "Esc",
+        32 => "Space", 33 => "PageUp", 34 => "PageDown", 35 => "End", 36 => "Home", 37 => "←",
+        38 => "↑", 39 => "→", 40 => "↓", 44 => "PrintScreen", 45 => "Insert", 46 => "Delete",
+        144 => "NumLock", 145 => "ScrollLock", 186 => ";", 187 => "=", 188 => ",", 189 => "-",
+        190 => ".", 191 => "/", 192 => "`", 219 => "[", 220 => "\\", 221 => "]", 222 => "'",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_string());
+    }
+    if (65..=90).contains(&vk) || (48..=57).contains(&vk) {
+        return Some((vk as u8 as char).to_string());
+    }
+    None
+}
+
+/// `mt` — human key label for error texts.
+pub fn mt(k: &KeyDef) -> String {
+    if k.vk <= 0 {
+        return "—".into();
+    }
+    // simplified port of the display rule: name + modifiers
+    let base = kl_name(k.vk).unwrap_or_else(|| "—".into());
+    let mut out = String::new();
+    if k.ctrl {
+        out.push_str("Ctrl+");
+    }
+    if k.shift {
+        out.push_str("Shift+");
+    }
+    if k.alt {
+        out.push_str("Alt+");
+    }
+    out.push_str(&base);
+    out
+}
+
+// ---------- validation (xd) ----------
+
+pub const VD: [&str; 8] =
+    ["panelKey", "reshadeMenuKey", "nrToggleKey", "fgToggleKey", "osdKey", "menuKey", "presetNextKey", "presetPrevKey"];
+
+pub struct XdError {
+    pub code: &'static str,
+    pub zh: String,
+    pub en: String,
+}
+
+pub fn xd(settings: &serde_json::Map<String, Value>, defaults: &serde_json::Map<String, Value>) -> Result<(), XdError> {
+    let mut seen = std::collections::HashSet::new();
+    for e in VD {
+        let i = settings
+            .get(e)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| defaults.get(e).and_then(|v| v.as_str()).map(|s| s.to_string()));
+        let Some(i) = i else { continue };
+        if i.is_empty() {
+            continue;
+        }
+        let Some(n) = nt(&i) else {
+            return Err(XdError { code: "unsupported", zh: format!("快捷键格式无效：{}", e), en: format!("Phím tắt không hợp lệ: {}", e) });
+        };
+        if e == "panelKey" && n.vk == 0 {
+            return Err(XdError {
+                code: "unsupported",
+                zh: "游戏内面板快捷键不能为空。".into(),
+                en: "Phím mở bảng trong game không được để trống.".into(),
+            });
+        }
+        if n.vk == 0 {
+            continue;
+        }
+        let s = ie_key(&n);
+        if seen.contains(&s) {
+            return Err(XdError {
+                code: "conflict",
+                zh: format!("快捷键冲突：{} 被设置了两次。", mt(&n)),
+                en: format!("Trùng phím tắt: {} đang bị gán 2 lần.", mt(&n)),
+            });
+        }
+        seen.insert(s);
+    }
+    Ok(())
+}
+
+// ---------- profile / writer ----------
+
+pub struct Profile {
+    pub engine: Option<&'static str>,
+    pub max_multiplier: i64,
+    pub nr_defaults: Vec<(&'static str, &'static str)>,
+}
+
+/// `Pt` — quality-pack profile.
+pub fn pt(tier: Option<&str>) -> Profile {
+    match tier {
+        Some("rtx50") => Profile { engine: Some("dlssg"), max_multiplier: 4, nr_defaults: vec![] },
+        Some("rtx2040") => Profile {
+            engine: Some("dlssg"),
+            max_multiplier: 2,
+            nr_defaults: vec![("NRPasses", "1"), ("NRResolutionScale", "0.667")],
+        },
+        _ => Profile { engine: None, max_multiplier: 2, nr_defaults: vec![] },
+    }
+}
+
+fn ui(engine: &str) -> &'static str {
+    if engine == "dlssg" {
+        "0"
+    } else {
+        "1"
+    }
+}
+
+fn rr(b: bool) -> &'static str {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+fn bool_of(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false)
+}
+
+fn num_of(v: &Value) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+
+/// `Yd` — write the full DLSS5 settings object into ReShade.ini text.
+pub fn yd(text: &str, a: &serde_json::Map<String, Value>, lang: &str, latin_font: Option<&str>, profile: &Profile) -> String {
+    let s = bool_of(a.get("frameGen").unwrap_or(&Value::Null));
+    let key_or_def = |name: &str, def: &str| a.get(name).and_then(|v| v.as_str()).unwrap_or(def).to_string();
+    let reshade_menu = key_or_def("reshadeMenuKey", "0,0,0,0");
+    let nr_toggle = key_or_def("nrToggleKey", "35,0,0,0");
+    let fg_toggle = key_or_def("fgToggleKey", "0,0,0,0");
+    let fg_mult = num_of(a.get("fgMultiplier").unwrap_or(&json!(2)));
+    let clamped = if fg_mult as i32 == fg_mult as i32 { fg_mult } else { 2 };
+    let clamped = clamped.max(2).min(profile.max_multiplier);
+    let mut r: Vec<(String, String)> = vec![
+        ("NRFrameGen".into(), if s { "1".into() } else { "0".into() }),
+        ("NRXeFg".into(), "1".into()),
+    ];
+    if let Some(engine) = profile.engine {
+        r.push(("NRFrameGenEngine".into(), ui(engine).into()));
+    }
+    r.push(("NRFrameGenMultiplier".into(), (clamped - 2).to_string()));
+    r.push(("NRUiRenderer".into(), if bool_of(a.get("compatPanel").unwrap_or(&Value::Null)) { "0".into() } else { "1".into() }));
+    let nr = bool_of(a.get("nr").unwrap_or(&Value::Null));
+    r.push(("NeuralUplift".into(), if s || nr { "1".into() } else { "0".into() }));
+    r.push(("NRReShadeMenuKey".into(), ha_key(&reshade_menu)));
+    r.push(("NRToggleKey".into(), ha_key(&nr_toggle)));
+    r.push(("NRFrameGenKey".into(), ha_key(&fg_toggle)));
+    if !s {
+        r.push(("NRFrameGenHost".into(), "0".into()));
+    }
+    let mut c = ie(text, "RenoDX.DLSS5", &r);
+    if let Some(font) = latin_font {
+        c = ie(&c, "STYLE", &[("LatinFont".into(), font.to_string())]);
+    }
+    let key_str = |name: &str| -> String {
+        a.get(name).and_then(|v| v.as_str()).and_then(xe).unwrap_or_default()
+    };
+    c = ie(
+        &c,
+        "INPUT",
+        &[
+            ("KeyOverlay".into(), key_str("panelKey")),
+            ("KeyNextPreset".into(), key_str("presetNextKey")),
+            ("KeyPreviousPreset".into(), key_str("presetPrevKey")),
+        ],
+    );
+    c = ie(
+        &c,
+        "FGStats",
+        &[
+            ("Show".into(), rr(bool_of(a.get("osdShow").unwrap_or(&Value::Null))).into()),
+            ("Style".into(), num_of(a.get("osdStyle").unwrap_or(&json!(0))).to_string()),
+            ("Corner".into(), num_of(a.get("osdCorner").unwrap_or(&json!(0))).to_string()),
+            ("Size".into(), num_of(a.get("osdSize").unwrap_or(&json!(0))).to_string()),
+            ("Csv".into(), rr(bool_of(a.get("csv").unwrap_or(&Value::Null))).into()),
+            ("OsdKey".into(), key_str("osdKey")),
+            ("MenuKey".into(), key_str("menuKey")),
+            ("Language".into(), if lang == "en" { "1".into() } else { "0".into() }),
+        ],
+    );
+    c = ie(&c, "OVERLAY", &[("Language".into(), if lang == "en" { "en-US".into() } else { "zh-CN".into() })]);
+    let mfg_unlock = a.get("mfgUnlock");
+    if mfg_unlock.is_some() && (c.to_lowercase().contains("[renodx.mfgunlock]") || mfg_unlock.and_then(|v| v.as_bool()).unwrap_or(false)) {
+        let mult = num_of(a.get("mfgMultiplier").unwrap_or(&json!(6))).max(2).min(6);
+        let mut entries: Vec<(String, String)> = vec![
+            ("Enabled".into(), rr(mfg_unlock.and_then(|v| v.as_bool()).unwrap_or(false)).into()),
+            ("ForceMultiplier".into(), mult.to_string()),
+            ("MaxCount".into(), mult.to_string()),
+            ("DynamicMaxMultiplier".into(), mult.to_string()),
+            ("DynamicMFG".into(), rr(a.get("mfgDynamic").and_then(|v| v.as_bool()).unwrap_or(true)).into()),
+        ];
+        if ha(&c, "RenoDX.MFGUnlock", "BlackwellFrameworkKernels").is_none() {
+            for (k, v) in [
+                ("BlackwellFrameworkKernels", "1"),
+                ("TemporalFix", "1"),
+                ("BoundaryArtifactMitigationMode", "1"),
+                ("AdaptiveQualityProfile", "3"),
+                ("ExperimentalAdaptiveQuality", "1"),
+                ("LatencyGuardMode", "2"),
+                ("DlssFrameGenerationPreset", "2"),
+                ("DynamicTargetFPS", "0"),
+                ("RuntimeSelectionMode", "1"),
+            ] {
+                entries.push((k.into(), v.into()));
+            }
+        }
+        c = ie(&c, "RenoDX.MFGUnlock", &entries);
+    }
+    se(&c)
+}
+
+// ---------- path-safe join (J) ----------
+
+/// `J` — child join that refuses traversal/invalid names.
+pub fn j_join(base: &Path, rel: &str) -> Result<PathBuf, (&'static str, &'static str, &'static str)> {
+    if rel.is_empty() || rel.contains(':') || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(("invalid-path", "无效的相对文件名。", "Tên tệp tương đối không hợp lệ."));
+    }
+    for seg in rel.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(("invalid-path", "不支持的文件名。", "Tên tệp không được hỗ trợ."));
+        }
+    }
+    Ok(base.join(rel))
+}
+
+// ---------- operation lock (Go/LA) ----------
+
+pub const LOCK_FILE: &str = ".sp-toolbox-operation.lock";
+
+pub struct OpLock {
+    pub path: PathBuf,
+}
+
+impl Drop for OpLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `Go.acquire` — create the lock with wx semantics; one unlink-retry on EEXIST.
+pub fn lock_acquire(dir: &Path) -> Result<OpLock, Value> {
+    let path = dir.join(LOCK_FILE);
+    let lower = path.to_string_lossy().to_lowercase();
+    if lock_held().contains(&lower) {
+        return Err(err_envelope("locked", "正在修改游戏文件，请稍后重试。", "Tệp game đang được cập nhật. Vui lòng thử lại sau."));
+    }
+    let mut err_code = "";
+    for attempt in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = write!(f, "{}\r\n", std::process::id());
+                lock_held().insert(lower);
+                return Ok(OpLock { path });
+            }
+            Err(e) => {
+                err_code = match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => "EEXIST",
+                    std::io::ErrorKind::PermissionDenied => "EPERM",
+                    std::io::ErrorKind::NotFound => "ENOENT",
+                    _ => "EEXIST",
+                };
+                if err_code != "EEXIST" || attempt > 0 {
+                    break;
+                }
+                if std::fs::remove_file(&path).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let a = dir.to_string_lossy().to_string();
+    Err(match err_code {
+        "EPERM" | "EACCES" => err_envelope(
+            "needs-admin",
+            &format!("没有写入游戏目录的权限：{}。游戏装在 Program Files 等受保护目录时，请右键工具箱“以管理员身份运行”；杀毒软件开启了“受控文件夹访问”时，请放行工具箱。", a),
+            &format!("Không có quyền ghi vào thư mục game: {}. Nếu game nằm trong Program Files, hãy mở launcher bằng quyền Quản trị viên hoặc cấp phép trong Controlled Folder Access.", a),
+        ),
+        "ENOENT" => err_envelope(
+            "locked",
+            &format!("找不到游戏目录：{}。请重新选择游戏根目录。", a),
+            &format!("Không tìm thấy thư mục game: {}. Hãy chọn lại đường dẫn game.", a),
+        ),
+        other => err_envelope(
+            "locked",
+            &format!("无法锁定游戏目录（{}）。请关闭其他安装窗口并检查写入权限：{}", other, a),
+            &format!("Không khóa được thư mục game ({}). Hãy đóng các trình cài đặt khác và kiểm tra quyền ghi: {}", other, a),
+        ),
+    })
+}
+
+fn lock_held() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+// trait convenience so OpLock can release the held set
+impl OpLock {
+    pub fn release(self) {
+        let lower = self.path.to_string_lossy().to_lowercase();
+        lock_held().remove(&lower);
+        // drop removes the file
+    }
+}
+
+trait HeldExt {
+    fn contains(&self, key: &str) -> bool;
+    fn insert(&self, key: String);
+    fn remove(&self, key: &str);
+}
+
+impl HeldExt for &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    fn contains(&self, key: &str) -> bool {
+        self.lock().map(|s| s.contains(key)).unwrap_or(false)
+    }
+    fn insert(&self, key: String) {
+        if let Ok(mut s) = self.lock() {
+            s.insert(key);
+        }
+    }
+    fn remove(&self, key: &str) {
+        if let Ok(mut s) = self.lock() {
+            s.remove(key);
+        }
+    }
+}
+
+// ---------- atomic write (MA) ----------
+
+pub fn ma_write(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
+    std::fs::write(&tmp, content.as_bytes())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// reindent serde 2-space pretty json to 4-space (Electron stringify style).
+pub fn reindent4(two: &str) -> String {
+    let mut out = String::with_capacity(two.len() * 2);
+    for line in two.lines() {
+        let lead = line.len() - line.trim_start().len();
+        let depth = lead / 2;
+        for _ in 0..depth * 4 {
+            out.push(' ');
+        }
+        out.push_str(line.trim_start());
+        out.push(10u8 as char);
+    }
+    out.pop();
+    out
+}
+
+/// te - read file text, strip BOM.
+pub fn te_read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default().trim_start_matches(char::from_u32(0xfeff).unwrap()).to_string()
+}
+
+fn uuid_simple() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{:x}{:x}", nanos, std::process::id())
+}
+
+// ---------- dlss5 install status (wh.status) ----------
+
+pub const DLSS5_RECORD: &str = "sp-dlss5-install.json";
+pub const DLSS5_STATE_DIR: &str = ".sp-dlss5";
+
+/// `wh.status` — installed/uninstalling/broken/interrupted/none.
+pub fn dlss5_status(bin_dir: &Path) -> &'static str {
+    let record = bin_dir.join(DLSS5_RECORD);
+    if record.is_file() {
+        if let Ok(text) = std::fs::read_to_string(&record) {
+            if let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+                if v.get("schemaVersion").and_then(|x| x.as_i64()) != Some(3) {
+                    return "broken";
+                }
+                return if v.get("status").and_then(|x| x.as_str()) == Some("installed") { "installed" } else { "uninstalling" };
+            }
+        }
+        return "broken";
+    }
+    if bin_dir.join(DLSS5_STATE_DIR).join("journal.json").is_file() {
+        return "interrupted";
+    }
+    "none"
+}
+
+// ---------- save-settings channel ----------
+
+pub fn require_game(env: &WriteEnv) -> Result<crate::game::GameLayout, Value> {
+    env.game.clone().ok_or_else(|| err_envelope("invalid-path", "请先选择《白银之城》的游戏位置。", "Hãy chọn thư mục Silver Palace trước."))
+}
+
+fn is_game_running() -> bool {
+    crate::process::find_process("SilverPalaceClient-Win64-Shipping.exe") || crate::process::find_process("SilverPalaceClient.exe")
+}
+
+fn lang_of(env: &WriteEnv) -> String {
+    crate::config::Config::load(&env.user_data.join("silver")).lang()
+}
+
+pub fn save_settings(env: &WriteEnv, args: &Value) -> Value {
+    let game = match require_game(env) {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
+    if dlss5_status(&game.bin_dir) != "installed" {
+        return err_envelope(
+            "not-installed",
+            "请先安装 ReShade DLSS5，再修改游戏内设置。",
+            "Hãy cài ReShade DLSS5 trước khi chỉnh thiết lập trong game.",
+        );
+    }
+    if is_game_running() {
+        return err_envelope(
+            "game-running",
+            "游戏正在运行。请退出游戏后再修改，否则退出时会被覆盖。",
+            "Game đang chạy — hãy thoát game trước kẻo khi tắt game sẽ ghi đè lại thiết lập.",
+        );
+    }
+    // is(): validate, merge, write
+    let obj = match args.as_object() {
+        Some(o) => o.clone(),
+        None => return err_envelope("unsupported", "快捷键格式无效：settings", "Phím tắt không hợp lệ: settings"),
+    };
+    let defaults = le_defaults();
+    if let Err(e) = xd(&obj, &defaults) {
+        return err_envelope(e.code, &e.zh, &e.en);
+    }
+    let ini_path = game.bin_dir.join("ReShade.ini");
+    if !ini_path.is_file() {
+        return err_envelope("not-installed", "找不到 ReShade.ini，请重新安装 ReShade DLSS5。", "Không tìm thấy ReShade.ini. Hãy cài lại ReShade DLSS5.");
+    }
+    let text = std::fs::read_to_string(&ini_path).unwrap_or_default().trim_start_matches('\u{feff}').to_string();
+    // LatinFont fallback: use the configured font when present and not
+    // proggyclean, else segoeui.ttf from the Windows fonts dir when it exists.
+    let mut latin: Option<String> = None;
+    let existing = ha(&text, "STYLE", "LatinFont");
+    let resolved_existing = existing.as_ref().map(|o| {
+        if o.len() >= 2 && o.as_bytes()[1] == b':' {
+            PathBuf::from(o)
+        } else {
+            game.bin_dir.join(o)
+        }
+    });
+    let use_existing = existing
+        .as_ref()
+        .map(|o| !o.is_empty() && !o.eq_ignore_ascii_case("proggyclean.ttf") && resolved_existing.as_ref().map(|p| p.is_file()).unwrap_or(false))
+        .unwrap_or(false);
+    if !use_existing {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let seg = PathBuf::from(windir).join("Fonts").join("segoeui.ttf");
+        if seg.is_file() {
+            latin = Some(seg.to_string_lossy().to_string());
+        }
+    }
+    let profile = pt(active_tier(env).as_deref());
+    let merged = yd(&text, &obj, &lang_of(env), latin.as_deref(), &profile);
+    if merged != text {
+        if ma_write(&ini_path, &merged).is_err() {
+            return err_envelope("io", "写入 ReShade.ini 失败。", "Không ghi được ReShade.ini.");
+        }
+    }
+    crate::status::toolbox_status(
+        &crate::readers::Ctx { user_data: env.user_data.clone(), game: crate::game::resolve(&env.user_data) },
+        true,
+    )
+}
+
+/// `Le` defaults as a json map.
+pub fn le_defaults() -> serde_json::Map<String, Value> {
+    serde_json::Map::from_iter([
+        ("panelKey".into(), json!("36,0,0,0")),
+        ("reshadeMenuKey".into(), json!("0,0,0,0")),
+        ("nrToggleKey".into(), json!("35,0,0,0")),
+        ("fgToggleKey".into(), json!("0,0,0,0")),
+        ("osdKey".into(), json!("121,1,0,0")),
+        ("menuKey".into(), json!("122,1,0,0")),
+        ("presetNextKey".into(), json!("221,1,0,0")),
+        ("presetPrevKey".into(), json!("219,1,0,0")),
+    ])
+}
+
+/// `activeTier` — quality-pack tier from config/gpu/modules; the modules
+/// store is not yet ported so this resolves to None (default profile) in
+/// fixtures without a quality pack, matching Electron with no downloads.
+pub fn active_tier(env: &WriteEnv) -> Option<String> {
+    let cfg = crate::config::Config::load(&env.user_data.join("silver"));
+    let tiers = module_tiers(env);
+    let gpu_pack = cfg.get("gpuPack").and_then(|v| v.as_str()).map(|s| s.to_string());
+    if let Some(gp) = gpu_pack {
+        if tiers.contains(&gp) {
+            return Some(gp);
+        }
+    }
+    let gpu_tier = crate::writes::gfx::settings::gpu_tier();
+    if let Some(gt) = gpu_tier {
+        if tiers.contains(&gt) {
+            return Some(gt);
+        }
+    }
+    tiers.into_iter().next()
+}
+
+/// module store quality tiers present (modules subsystem pending — empty).
+pub fn module_tiers(_env: &WriteEnv) -> Vec<String> {
+    vec![]
+}
+
+/// GPU tier detection (nvidia rtx50 vs rtx2040 heuristic); the GPU probe is
+/// not yet ported — None means "unknown", which Electron maps to rtx2040
+/// fallback only inside the download flow, not the profile default.
+pub fn gpu_tier() -> Option<String> {
+    None
+}

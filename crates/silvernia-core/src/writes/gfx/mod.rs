@@ -1,0 +1,5 @@
+//! P2 game/graphics write channels — translated from the Electron 1.7.6.11
+//! main-process core (extract611b asar). One file per group.
+pub mod game_sel;
+pub mod settings;
+pub mod toggles;

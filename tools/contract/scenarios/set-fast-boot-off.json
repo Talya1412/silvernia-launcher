@@ -1,0 +1,5 @@
+{
+ "channel": "sp:toolbox:set-fast-boot",
+ "args": false,
+ "name": "set-fast-boot-off"
+}

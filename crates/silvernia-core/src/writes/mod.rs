@@ -14,6 +14,7 @@ pub mod extra_install;
 pub mod toolbox_small;
 pub mod wsinstall;
 pub mod spf;
+pub mod gfx;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
