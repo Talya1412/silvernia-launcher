@@ -86,6 +86,10 @@ function treeMap(root, ignore) {
       const rlow = r.toLowerCase();
       if (ignore.some((ig) => rlow.includes(ig))) continue;
       if (e.isDirectory()) {
+        if (!ignore.some((ig) => (rlow + '/').includes(ig))) {
+          const rnorm = normalize(rlow, root) + '/';
+          out.set(rnorm, { sha: '<dir>', size: 0, rel: r });
+        }
         walk(full, r);
       } else if (e.isFile()) {
         let sha = '';
@@ -420,12 +424,16 @@ async function main() {
   const env1 = { ...process.env };
   delete env1.ELECTRON_RUN_AS_NODE;
   env1.AZUR_USERDATA = path.join(c1, 'profile');
+  env1.LOCALAPPDATA = path.join(c1, 'localappdata');
+  fs.mkdirSync(env1.LOCALAPPDATA, { recursive: true });
   env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
   Object.assign(env1, fixtureServerEnv);
   const p1 = spawn(electronExe, [`--remote-debugging-port=${port1}`], { env: env1, detached: false, stdio: 'ignore' });
 
   const env2 = { ...process.env };
   env2.AZUR_USERDATA = path.join(c2, 'profile');
+  env2.LOCALAPPDATA = path.join(c2, 'localappdata');
+  fs.mkdirSync(env2.LOCALAPPDATA, { recursive: true });
   env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
   env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
   env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port2}`;
@@ -558,6 +566,9 @@ async function main() {
             "sp:toolbox:select-game": ["silver", "selectGame"],
             "sp:toolbox:browse-game": ["silver", "browseGame"],
             "sp:toolbox:browse-launcher": ["silver", "browseLauncher"],
+            "silver:fps-osd-set": ["silver", "fpsOsdSet"],
+            "silver:launch-args-set": ["silver", "launchArgsSet"],
+            "silver:proxy-dll-set": ["silver", "proxyDllSet"],
             "sp:toolbox:save-settings": ["silver", "saveSettings"],
             "sp:toolbox:set-frame-source": ["silver", "setFrameSource"],
             "sp:toolbox:set-reshade-proxy": ["silver", "setReShadeProxy"],
@@ -756,7 +767,11 @@ async function main() {
     eventsElectron: evE,
     eventsTauri: evT,
   };
-  const verdict = returnEqual && eventsEqual && diffs.length === 0 ? 'MATCH' : 'DIFF';
+  let verdict = returnEqual && eventsEqual && diffs.length === 0 ? 'MATCH' : 'DIFF';
+  if (verdict === 'DIFF' && SC.allow) {
+    verdict = 'ALLOWED';
+    report.allowReason = SC.allow;
+  }
   report.verdict = verdict;
   const outPath = path.join(work, 'write-report.json');
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));

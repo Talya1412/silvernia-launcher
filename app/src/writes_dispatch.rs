@@ -107,6 +107,12 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             });
             json!({"ok": true, "dir": root.to_string_lossy()})
         }
+        "silver:launch-args-set" => silvernia_core::writes::gfx::shell_small::launch_args_set(&env, a0.as_str().unwrap_or("")),
+        "silver:fps-osd-set" => silvernia_core::writes::gfx::shell_small::fps_osd_set(&env, &a0),
+        "silver:proxy-dll-set" => {
+            let mode = a0.get("mode").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            silvernia_core::writes::gfx::shell_small::proxy_dll_set(&env, &mode)
+        }
         "silver:spf-status" => silvernia_core::writes::spf::spf_status(&env),
         "silver:spf-install" => silvernia_core::writes::spf::spf_install(&env, &a0),
         "silver:spf-toggle" => silvernia_core::writes::spf::spf_toggle(&env, &a0),

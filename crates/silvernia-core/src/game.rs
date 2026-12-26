@@ -105,3 +105,6 @@ fn norm(p: &Path) -> String {
 pub fn game_running() -> bool {
     crate::process::find_process("SilverPalaceClient-Win64-Shipping.exe")
 }
+
+/// `_E` in the 1.7.6.11 bundle: the bilibili CN client dir name.
+pub const BILI_DIR_NAME: &str = "Silver Palace BiliBili";

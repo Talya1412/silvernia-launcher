@@ -320,7 +320,7 @@ pub fn is_bili_platform(game_root: &Path) -> bool {
     if bin.join("BLPlatform64").join("PCGamePlatform.exe").is_file() {
         return true;
     }
-    if game_root.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some("silver palace bilibili".into()) {
+    if game_root.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some(crate::game::BILI_DIR_NAME.to_lowercase()) {
         return true;
     }
     false

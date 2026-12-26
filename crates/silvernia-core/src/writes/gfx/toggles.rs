@@ -1,7 +1,7 @@
 //! set-ray-tracing / set-fast-boot / set-low-latency / consolidate-ingame —
 //! exact ports of the 1.7.6.11 core methods incl. verbatim (sometimes
 //! mis-translated in the original) texts. Mutations go through run_tx.
-use super::settings::{ha, ie, ma_write, require_game, se, te_read};
+use super::settings::{encode_for_write, ha, ie, ma_write, read_err_envelope, require_game, se, te_read_edit};
 use crate::mods::plan::GameLayout2;
 use crate::mods::tx::FsOp;
 use crate::writes::engine::{err_envelope, WriteEnv};
@@ -63,7 +63,12 @@ pub fn set_ray_tracing(env: &WriteEnv, on: bool) -> Value {
         );
     }
     let mut ops = vec![];
-    let mut o = std::fs::read_to_string(&ini).unwrap_or_default();
+    let ini_et = match te_read_edit(&ini) {
+        Ok(Some(et)) => et,
+        Ok(None) => unreachable!("existence checked above"),
+        Err(e) => return read_err_envelope(&e),
+    };
+    let mut o = ini_et.text.clone();
     let val = if on { "3" } else { "0" };
     let (after, matched) = replace_line_regex(&o, r"(?m)^sg\.RayTracingQuality=\d+", &format!("sg.RayTracingQuality={}", val));
     if matched {
@@ -80,14 +85,19 @@ pub fn set_ray_tracing(env: &WriteEnv, on: bool) -> Value {
     } else {
         o = format!("{}\r\n\r\n[RayTracing]\r\nr.RayTracing.EnableinGame={}\r\n", o.trim_end(), enable);
     }
-    ops.push(FsOp::WriteFile { path: ini.clone(), data: o.into_bytes() });
+    ops.push(FsOp::WriteFile { path: ini.clone(), data: ini_et.encode(&o) });
     if gfx.is_file() {
-        let r = std::fs::read_to_string(&gfx).unwrap_or_default();
+        let gfx_et = match te_read_edit(&gfx) {
+            Ok(Some(et)) => et,
+            Ok(None) => unreachable!("is_file checked"),
+            Err(e) => return read_err_envelope(&e),
+        };
+        let r = gfx_et.text.clone();
         let re5 = regex::Regex::new(r#"(?i)("RayTracingEnabled"\s*:\s*)(?:true|false)\b"#).expect("re");
         let rep = format!("$1{}", if on { "true" } else { "false" });
         let out = re5.replace(&r, rep.as_str()).to_string();
         if out != r {
-            ops.push(FsOp::WriteFile { path: gfx.clone(), data: out.into_bytes() });
+            ops.push(FsOp::WriteFile { path: gfx.clone(), data: gfx_et.encode(&out) });
         }
     }
     let layout = GameLayout2 { root: game.root.clone(), bin_dir: game.bin_dir.clone() };
@@ -102,7 +112,7 @@ pub fn set_ray_tracing(env: &WriteEnv, on: bool) -> Value {
 const FASTBOOT_OFF_KEYS: &str = r"(?i)^(?:r\.ShaderPipelineCache\.(?:StartupMode|BatchTime|BackgroundBatchTime)|r\.CreateShadersOnLoad|gc\.TimeBetweenPurgingPendingKillObjects|s\.AsyncLoadingThreadEnabled|s\.AsyncLoadingUseFullTimeLimit|s\.AsyncLoadingTimeLimit|s\.PriorityAsyncLoadingExtraTime|s\.UseBackgroundLevelStreaming|s\.LevelStreamingActorsUpdateTimeLimit|s\.LevelStreamingComponentsRegistrationGranularity)\s*=";
 
 /// `_applyFastBootFile` — returns the ops to perform.
-pub fn apply_fast_boot_file(root: &Path, on: bool) -> Vec<FsOp> {
+pub fn apply_fast_boot_file(root: &Path, on: bool) -> Result<Vec<FsOp>, crate::edittext::EditReadError> {
     let ini = root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient").join("Engine.ini");
     let mk = root.join(".sp-no-fastboot");
     let mut ops = vec![];
@@ -114,8 +124,9 @@ pub fn apply_fast_boot_file(root: &Path, on: bool) -> Vec<FsOp> {
         ops.push(FsOp::WriteFile { path: mk.clone(), data: vec![] });
     }
     if ini.is_file() || on {
-        let mut o = if ini.is_file() {
-            std::fs::read_to_string(&ini).unwrap_or_default()
+        let ini_et = if ini.is_file() { te_read_edit(&ini)? } else { None };
+        let mut o = if let Some(et) = &ini_et {
+            et.text.clone()
         } else {
             "[/Script/Engine.RendererSettings]\r\n".to_string()
         };
@@ -153,11 +164,12 @@ pub fn apply_fast_boot_file(root: &Path, on: bool) -> Vec<FsOp> {
                 .join("\r\n");
         }
         let out = se(&o);
-        ops.push(FsOp::WriteFile { path: ini.clone(), data: out.into_bytes() });
+        ops.push(FsOp::WriteFile { path: ini.clone(), data: encode_for_write(ini_et.as_ref(), &out) });
     }
     let rs = root.join("SilverPalace").join("Binaries").join("Win64").join("ReShade.ini");
     if on && rs.is_file() {
-        let raw = te_read(&rs);
+        let rs_et = te_read_edit(&rs)?;
+        let raw = rs_et.as_ref().map(|e| e.text.clone()).unwrap_or_default();
         if !raw.is_empty() {
             let pp = ha(&raw, "GENERAL", "PresetPath").unwrap_or_default().trim().to_lowercase();
             let dis = pp.is_empty() || pp.ends_with("disabled.ini");
@@ -171,11 +183,11 @@ pub fn apply_fast_boot_file(root: &Path, on: bool) -> Vec<FsOp> {
                 ],
             ));
             if upd != raw {
-                ops.push(FsOp::WriteFile { path: rs, data: upd.into_bytes() });
+                ops.push(FsOp::WriteFile { path: rs, data: encode_for_write(rs_et.as_ref(), &upd) });
             }
         }
     }
-    ops
+    Ok(ops)
 }
 
 pub fn set_fast_boot(env: &WriteEnv, on: bool) -> Value {
@@ -191,7 +203,10 @@ pub fn set_fast_boot(env: &WriteEnv, on: bool) -> Value {
             "Hãy đóng game Silver Palace trước khi đổi chế độ tăng tốc nạp UE5.",
         );
     }
-    let ops = apply_fast_boot_file(&game.root, on);
+    let ops = match apply_fast_boot_file(&game.root, on) {
+        Ok(o) => o,
+        Err(e) => return read_err_envelope(&e),
+    };
     let layout = GameLayout2 { root: game.root.clone(), bin_dir: game.bin_dir.clone() };
     if let Err(e) = write_ops_run(env, &layout, &ops) {
         return e;
@@ -204,11 +219,12 @@ pub fn set_fast_boot(env: &WriteEnv, on: bool) -> Value {
 const LOWLAT_OFF_KEYS: &str = r"(?i)^r\.(?:Streamline\.Reflex\.(?:Enable|Mode)|D3D12\.(?:MaxFrameLatency|AllowTearing)|VSync|OneFrameThreadLag|GTSyncType|Streaming\.(?:LimitPoolSizeToVRAM|PoolSize)|MotionBlurQuality|SceneColorFringeQuality)\s*=";
 
 /// `_applyLowLatencyFiles`.
-pub fn apply_low_latency_files(root: &Path, bin_dir: &Path, on: bool) -> Vec<FsOp> {
+pub fn apply_low_latency_files(root: &Path, bin_dir: &Path, on: bool) -> Result<Vec<FsOp>, crate::edittext::EditReadError> {
     let mut ops = vec![];
     let ini = bin_dir.join("ReShade.ini");
     if ini.is_file() {
-        let raw = te_read(&ini);
+        let rs_et = te_read_edit(&ini)?;
+        let raw = rs_et.as_ref().map(|e| e.text.clone()).unwrap_or_default();
         let n = if on {
             let mut n = ie(
                 &raw,
@@ -257,12 +273,13 @@ pub fn apply_low_latency_files(root: &Path, bin_dir: &Path, on: bool) -> Vec<FsO
             )
         };
         let out = se(&n);
-        ops.push(FsOp::WriteFile { path: ini.clone(), data: out.into_bytes() });
+        ops.push(FsOp::WriteFile { path: ini.clone(), data: encode_for_write(rs_et.as_ref(), &out) });
     }
     let eng = root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient").join("Engine.ini");
     if eng.is_file() || on {
-        let mut o = if eng.is_file() {
-            std::fs::read_to_string(&eng).unwrap_or_default()
+        let eng_et = if eng.is_file() { te_read_edit(&eng)? } else { None };
+        let mut o = if let Some(et) = &eng_et {
+            et.text.clone()
         } else {
             "[/Script/Engine.RendererSettings]\r\n".to_string()
         };
@@ -293,9 +310,9 @@ pub fn apply_low_latency_files(root: &Path, bin_dir: &Path, on: bool) -> Vec<FsO
                 .join("\r\n");
         }
         let out = se(&o);
-        ops.push(FsOp::WriteFile { path: eng.clone(), data: out.into_bytes() });
+        ops.push(FsOp::WriteFile { path: eng.clone(), data: encode_for_write(eng_et.as_ref(), &out) });
     }
-    ops
+    Ok(ops)
 }
 
 pub fn set_low_latency(env: &WriteEnv, on: bool) -> Value {
@@ -310,7 +327,10 @@ pub fn set_low_latency(env: &WriteEnv, on: bool) -> Value {
             "Hãy đóng game Silver Palace trước khi đổi chế độ giảm độ trễ.",
         );
     }
-    let ops = apply_low_latency_files(&game.root, &game.bin_dir, on);
+    let ops = match apply_low_latency_files(&game.root, &game.bin_dir, on) {
+        Ok(o) => o,
+        Err(e) => return read_err_envelope(&e),
+    };
     let layout = GameLayout2 { root: game.root.clone(), bin_dir: game.bin_dir.clone() };
     if let Err(e) = write_ops_run(env, &layout, &ops) {
         return e;
@@ -332,7 +352,10 @@ pub fn consolidate_in_game_overlays(bin_dir: &Path) {
     }
     let mfg_ini = bin_dir.join("MFGAdaUnlock.ini");
     if mfg_ini.is_file() {
-        let orig = te_read(&mfg_ini);
+        let orig = match te_read_edit(&mfg_ini) {
+            Ok(Some(et)) => et.text,
+            _ => return,
+        };
         let mut m = ie(&orig, "Panel", &[("Window".into(), "1".into())]);
         m = ie(&m, "Overlay", &[("PerfOverlay".into(), "0".into())]);
         let out = se(&m);
@@ -342,7 +365,10 @@ pub fn consolidate_in_game_overlays(bin_dir: &Path) {
     }
     let rs_ini = bin_dir.join("ReShade.ini");
     if rs_ini.is_file() {
-        let orig = te_read(&rs_ini);
+        let orig = match te_read_edit(&rs_ini) {
+            Ok(Some(et)) => et.text,
+            _ => return,
+        };
         let mut rt = orig.clone();
         if ha(&rt, "RenoDX.DLSS5", "NRUiRenderer").as_deref() == Some("0") {
             rt = ie(&rt, "RenoDX.DLSS5", &[("NRUiRenderer".into(), "1".into())]);

@@ -204,7 +204,7 @@ fn kl_name(vk: u32) -> Option<String> {
 
 /// `mt` — human key label for error texts.
 pub fn mt(k: &KeyDef) -> String {
-    if k.vk <= 0 {
+    if k.vk == 0 {
         return "—".into();
     }
     // simplified port of the display rule: name + modifiers
@@ -325,7 +325,7 @@ pub fn yd(text: &str, a: &serde_json::Map<String, Value>, lang: &str, latin_font
     let nr_toggle = key_or_def("nrToggleKey", "35,0,0,0");
     let fg_toggle = key_or_def("fgToggleKey", "0,0,0,0");
     let fg_mult = num_of(a.get("fgMultiplier").unwrap_or(&json!(2)));
-    let clamped = if fg_mult as i32 == fg_mult as i32 { fg_mult } else { 2 };
+    let clamped = fg_mult;
     let clamped = clamped.max(2).min(profile.max_multiplier);
     let mut r: Vec<(String, String)> = vec![
         ("NRFrameGen".into(), if s { "1".into() } else { "0".into() }),
@@ -524,6 +524,16 @@ impl HeldExt for &'static std::sync::Mutex<std::collections::HashSet<String>> {
 
 // ---------- atomic write (MA) ----------
 
+pub fn ma_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 pub fn ma_write(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -553,6 +563,32 @@ pub fn reindent4(two: &str) -> String {
 /// te - read file text, strip BOM.
 pub fn te_read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default().trim_start_matches(char::from_u32(0xfeff).unwrap()).to_string()
+}
+
+/// Read-modify-write safe text read: missing -> Ok(None); unreadable or
+/// undecodable -> Err (caller must abort the write, never write defaults over
+/// it). Write back with encode_for_write to preserve the original encoding.
+pub fn te_read_edit(path: &Path) -> Result<Option<crate::edittext::EditText>, crate::edittext::EditReadError> {
+    crate::edittext::read_text_for_edit(path).map(|o| {
+        o.map(|mut et| {
+            et.text = et.text.trim_start_matches('\u{feff}').to_string();
+            et
+        })
+    })
+}
+
+/// Encode `text` for write-back: original encoding when the file existed,
+/// UTF-8 otherwise.
+pub fn encode_for_write(et: Option<&crate::edittext::EditText>, text: &str) -> Vec<u8> {
+    match et {
+        Some(et) => et.encode(text),
+        None => text.as_bytes().to_vec(),
+    }
+}
+
+/// io/undecodable error envelope for a failed read.
+pub fn read_err_envelope(e: &crate::edittext::EditReadError) -> Value {
+    crate::writes::engine::err_envelope("io", &format!("读取文件失败：{}", e), &format!("Không đọc được tệp: {}", e))
 }
 
 fn uuid_simple() -> String {
@@ -632,7 +668,12 @@ pub fn save_settings(env: &WriteEnv, args: &Value) -> Value {
     if !ini_path.is_file() {
         return err_envelope("not-installed", "找不到 ReShade.ini，请重新安装 ReShade DLSS5。", "Không tìm thấy ReShade.ini. Hãy cài lại ReShade DLSS5.");
     }
-    let text = std::fs::read_to_string(&ini_path).unwrap_or_default().trim_start_matches('\u{feff}').to_string();
+    let ini_et = match te_read_edit(&ini_path) {
+        Ok(Some(et)) => et,
+        Ok(None) => return err_envelope("not-installed", "找不到 ReShade.ini，请重新安装 ReShade DLSS5。", "Không tìm thấy ReShade.ini. Hãy cài lại ReShade DLSS5."),
+        Err(e) => return read_err_envelope(&e),
+    };
+    let text = ini_et.text.clone();
     // LatinFont fallback: use the configured font when present and not
     // proggyclean, else segoeui.ttf from the Windows fonts dir when it exists.
     let mut latin: Option<String> = None;
@@ -658,7 +699,8 @@ pub fn save_settings(env: &WriteEnv, args: &Value) -> Value {
     let profile = pt(active_tier(env).as_deref());
     let merged = yd(&text, &obj, &lang_of(env), latin.as_deref(), &profile);
     if merged != text {
-        if ma_write(&ini_path, &merged).is_err() {
+        let bytes = ini_et.encode(&merged);
+        if ma_write_bytes(&ini_path, &bytes).is_err() {
             return err_envelope("io", "写入 ReShade.ini 失败。", "Không ghi được ReShade.ini.");
         }
     }

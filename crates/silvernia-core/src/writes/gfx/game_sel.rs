@@ -95,8 +95,8 @@ pub struct Identity {
     pub version: Option<String>,
 }
 
-/// `_E` — the CN client dir name Electron compares against.
-const CN_DIR_NAME: &str = "Silver Palace";
+/// `_E` — the bilibili CN client dir name Electron compares against.
+use crate::game::BILI_DIR_NAME as CN_DIR_NAME;
 
 /// `pa`: region/platform/version detection.
 pub fn pa(root: &Path) -> Identity {
@@ -334,14 +334,31 @@ fn reindent(two: &str) -> String {
 }
 
 fn load_config(user_data: &Path) -> serde_json::Map<String, Value> {
-    std::fs::read_to_string(config_path(user_data))
-        .ok()
-        .and_then(|s| {
-            let t = s.trim_start_matches('\u{feff}');
-            serde_json::from_str::<Value>(t).ok()
-        })
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+    let path = config_path(user_data);
+    let parse = |s: String| {
+        let t = s.trim_start_matches('\u{feff}');
+        serde_json::from_str::<Value>(t).ok().and_then(|v| v.as_object().cloned())
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(s) => {
+            if let Some(m) = parse(s) {
+                return m;
+            }
+            // present but corrupt json: Electron's defined recovery is the
+            // rolling config.lastgood.json backup — restore from it rather
+            // than writing a stripped config over the corrupt one.
+            if let Ok(lg) = std::fs::read_to_string(path.with_file_name("config.lastgood.json")) {
+                if let Some(m) = parse(lg) {
+                    return m;
+                }
+            }
+            serde_json::Map::new()
+        }
+        // missing: fresh config. unreadable (io): empty here — the atomic
+        // rename in za_write will fail against the locked file, so the user's
+        // data is not silently destroyed.
+        Err(_) => serde_json::Map::new(),
+    }
 }
 
 /// `save()` — write config + rolling config.lastgood.json when gameExe set.

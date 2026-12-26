@@ -1,0 +1,5 @@
+{
+ "channel": "silver:fps-osd-set",
+ "args": {"showFps": true, "position": 2, "fpsScale": 1.5, "textColor": "FF8800"},
+ "name": "fps-osd-set"
+}
