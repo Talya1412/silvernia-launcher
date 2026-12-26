@@ -39,3 +39,22 @@ pub fn test_offline() -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+pub mod testutil {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CTR: AtomicU64 = AtomicU64::new(0);
+
+    /// collision-proof temp dir across parallel tests in one process
+    pub fn unique_dir(tag: &str) -> PathBuf {
+        let n = CTR.fetch_add(1, Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("sln-{}-{}-{}-{}", tag, std::process::id(), nanos, n));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+}

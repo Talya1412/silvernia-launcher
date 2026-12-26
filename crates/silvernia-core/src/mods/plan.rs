@@ -35,6 +35,8 @@ pub struct InstallPlan {
     pub mod_name: String,
     // asi/extra units to install through the ExtraRegistry during apply
     pub extras: Vec<Value>,
+    // variant/optional choices surfaced to the caller; refined after extraction (A5)
+    pub choices: Vec<Value>,
 }
 
 impl InstallPlan {
@@ -56,6 +58,7 @@ impl InstallPlan {
             "needs": self.needs,
             "modKey": self.mod_key,
             "modName": self.mod_name,
+            "choices": self.choices,
         })
     }
 }
@@ -151,7 +154,11 @@ pub fn plan(
     let mut requires_restart = false;
 
     let mut excluded_dirs: Vec<String> = vec![];
+    let mut pending_choice = false;
     for c in &package.choices {
+        if !choices.contains_key(&c.id) && c.kind == "choose-one" && c.options.len() > 1 {
+            pending_choice = true;
+        }
         let chosen = choices.get(&c.id).cloned().unwrap_or_else(|| c.default.clone());
         if c.kind == "choose-one" {
             for opt in &c.options {
@@ -339,6 +346,18 @@ pub fn plan(
     }
     let status = if unreadable.is_empty() { TriState::No } else { TriState::Unknown };
     let conflicts = json!({"status": status.to_json(), "groups": [], "unreadable": unreadable});
+    if pending_choice {
+        blocking.push("needs-choice".into());
+    }
+    let choice_json: Vec<Value> = if pending_choice {
+        package
+            .choices
+            .iter()
+            .map(|c| json!({"id": c.id, "kind": c.kind, "options": c.options, "default": c.default}))
+            .collect()
+    } else {
+        vec![]
+    };
     Ok(InstallPlan {
         files,
         extras,
@@ -350,6 +369,7 @@ pub fn plan(
         roots,
         mod_key: mod_key_for(mod_name),
         mod_name: mod_name.to_string(),
+        choices: choice_json,
     })
 }
 
@@ -361,6 +381,22 @@ pub fn finalize_plan_conflicts(
     game: &GameLayout2,
     user_data: &Path,
 ) -> ModsResult<()> {
+    finalize_plan_conflicts_with_package(plan, extract, game, user_data, None)
+}
+
+/// A5: after extraction, refine stem-based variant choices with the real asset
+/// indexes: equal or >=80% overlapping sibling units stay choose-one; disjoint
+/// means independent; unreadable keeps the stem choice flagged `unverified`.
+pub fn finalize_plan_conflicts_with_package(
+    plan: &mut InstallPlan,
+    extract: &dyn Fn(&str, &Path) -> ModsResult<()>,
+    game: &GameLayout2,
+    user_data: &Path,
+    package: Option<&super::inspect::Package>,
+) -> ModsResult<()> {
+    if let Some(pkg) = package {
+        refine_choices(plan, pkg, extract);
+    }
     let staging = std::env::temp_dir().join(format!("sln-planhash-{}", std::process::id()));
     std::fs::create_dir_all(&staging)?;
     struct G(PathBuf);
@@ -425,4 +461,96 @@ pub fn priority_stem(stem: &str, prio: i64) -> String {
 pub fn strip_priority(stem: &str) -> String {
     let re = regex::Regex::new(r"_(\d+)_P$").unwrap();
     re.replace(stem, "").to_string()
+}
+
+
+/// pairwise asset-overlap refinement. Mutates plan.choices entries with a
+/// `verdict` of confirmed|independent|unverified.
+fn refine_choices(plan: &mut InstallPlan, pkg: &super::inspect::Package, extract: &dyn Fn(&str, &Path) -> ModsResult<()>) {
+    if plan.choices.is_empty() {
+        return;
+    }
+    let staging = std::env::temp_dir().join(format!(
+        "sln-vrefine-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+    ));
+    let _ = std::fs::create_dir_all(&staging);
+    struct G(std::path::PathBuf);
+    impl Drop for G {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _g = G(staging.clone());
+
+    let mut refined: Vec<Value> = vec![];
+    for choice in plan.choices.iter() {
+        let mut c = choice.clone();
+        let verdict = compute_choice_verdict(choice, pkg, extract, &staging);
+        c["verdict"] = json!(verdict);
+        refined.push(c);
+    }
+    plan.choices = refined;
+}
+
+fn compute_choice_verdict(
+    choice: &Value,
+    pkg: &super::inspect::Package,
+    extract: &dyn Fn(&str, &Path) -> ModsResult<()>,
+    staging: &Path,
+) -> &'static str {
+    if choice.get("kind").and_then(|v| v.as_str()) != Some("choose-one") {
+        return "confirmed";
+    }
+    let options: Vec<String> = choice
+        .get("options")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let mut sets: Vec<std::collections::HashSet<String>> = vec![];
+    for (idx, opt) in options.iter().enumerate() {
+        let olow = opt.to_lowercase().replace('/', "\\");
+        let members: Vec<String> = pkg
+            .listing
+            .entries
+            .iter()
+            .filter(|e| !e.dir)
+            .map(|e| e.rel.clone())
+            .filter(|rel| {
+                let low = rel.to_lowercase().replace('/', "\\");
+                low.starts_with(&olow) && (low.ends_with(".utoc") || low.ends_with(".pak"))
+            })
+            .collect();
+        if members.is_empty() {
+            return "unverified";
+        }
+        let member = members
+            .iter()
+            .find(|m| m.to_lowercase().ends_with(".utoc"))
+            .cloned()
+            .unwrap_or_else(|| members[0].clone());
+        let stage = staging.join(format!("v{}", idx));
+        if extract(&member, &stage).is_err() {
+            return "unverified";
+        }
+        match super::iostore::assets_of_file(&stage) {
+            Some(m) => sets.push(m.keys().cloned().collect()),
+            None => return "unverified",
+        }
+    }
+    // empty index sets prove nothing
+    if sets.iter().any(|s| s.is_empty()) {
+        return "unverified";
+    }
+    for i in 0..sets.len() {
+        for j in (i + 1)..sets.len() {
+            let inter = sets[i].intersection(&sets[j]).count();
+            let smaller = sets[i].len().min(sets[j].len()).max(1);
+            if inter as f64 / smaller as f64 >= 0.8 || sets[i] == sets[j] {
+                return "confirmed";
+            }
+        }
+    }
+    "independent"
 }

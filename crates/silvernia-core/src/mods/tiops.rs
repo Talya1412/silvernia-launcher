@@ -474,6 +474,19 @@ impl<'a> TiEnv<'a> {
         if !m2.is_empty() || !c2.is_empty() || !on2.is_empty() || !off2.is_empty() {
             return Err(ModsError::Invalid("Danh sách mod sau khi áp dụng không khớp.".into()));
         }
+        // bilibili manual-off marker: write when a startup script got disabled,
+        // remove when one got enabled (k && he(stem) in Electron)
+        if crate::mods::ti::is_bili_platform(&self.game.root) {
+            let marker = self.game.root.join(crate::mods::ti::BILI_MANUAL_OFF_MARKER);
+            let off_has_startup = off.iter().any(|it| crate::mods::ti::is_bili_startup(it.get("stem").and_then(|x| x.as_str()).unwrap_or("")));
+            let on_has_startup = on.iter().any(|it| crate::mods::ti::is_bili_startup(it.get("stem").and_then(|x| x.as_str()).unwrap_or("")));
+            if off_has_startup {
+                let _ = std::fs::write(&marker, "manual-off");
+            }
+            if on_has_startup {
+                let _ = std::fs::remove_file(&marker);
+            }
+        }
         Ok(off.iter().filter_map(|it| it.get("name").and_then(|x| x.as_str()).map(String::from)).collect())
     }
 

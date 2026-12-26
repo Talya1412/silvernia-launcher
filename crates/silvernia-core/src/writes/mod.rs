@@ -13,6 +13,7 @@ pub mod wsopen;
 pub mod extra_install;
 pub mod toolbox_small;
 pub mod wsinstall;
+pub mod spf;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

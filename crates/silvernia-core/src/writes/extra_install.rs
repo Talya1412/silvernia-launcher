@@ -568,3 +568,87 @@ pub fn install_extra_from_path(
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
+
+// ---------- A6: ExtraRegistry implementor — plan/execute through run_tx ----------
+
+/// Registry implementation backed by the writes-layer store. `plan_install`
+/// covers the asi case (the only unit kind the engine's apply path produces):
+/// store copy + optional deploy copy + registry-file write, all FsOps.
+pub struct WritesExtraRegistry<'a> {
+    pub user_data: &'a Path,
+    pub bin_dir: &'a Path,
+}
+
+impl<'a> WritesExtraRegistry<'a> {
+    fn entry_for(&self, src: &Path, title: &str, auto_enable: bool, id: &str) -> (Vec<crate::mods::tx::FsOp>, Value) {
+        use crate::mods::tx::FsOp;
+        let mut ops = Vec::new();
+        let fname = src.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| "mod.asi".into());
+        let store_dir = extra_store_dir(self.user_data, id);
+        let store_dst = store_dir.join(&fname);
+        let sha = crate::mods::ti::sha256_file(src).unwrap_or_default();
+        ops.push(FsOp::CopyVerified { from: src.to_path_buf(), to: store_dst.clone(), sha256: sha.clone() });
+        let mut deployed: Vec<Value> = vec![];
+        if auto_enable {
+            let dep = self.bin_dir.join("Everlight").join("Plugins").join(&fname);
+            ops.push(FsOp::CopyVerified { from: src.to_path_buf(), to: dep.clone(), sha256: sha });
+            deployed.push(json!({"path": dep.to_string_lossy()}));
+        }
+        let entry = json!({
+            "id": id,
+            "name": title,
+            "type": "asi",
+            "enabled": auto_enable,
+            "files": [{"rel": fname, "targetKind": "asi", "targetRel": ""}],
+            "deployedPaths": deployed,
+        });
+        (ops, entry)
+    }
+}
+
+fn extra_store_dir(user_data: &Path, id: &str) -> PathBuf {
+    crate::writes::engine::extra_mods_dir(user_data).join(id)
+}
+
+impl<'a> crate::mods::ExtraRegistry for WritesExtraRegistry<'a> {
+    fn plan_install(&self, src: &Path, title: &str, auto_enable: bool) -> ModsResult<(Vec<crate::mods::tx::FsOp>, Value)> {
+        let id = format!("ex-{}-{}", base36_time(), rand36(4));
+        let (mut ops, entry) = self.entry_for(src, title, auto_enable, &id);
+        // registry_after: the full list file with the new entry appended,
+        // written as the final op of the tx.
+        let mut list = crate::writes::engine::read_extra_list(self.user_data);
+        list.retain(|x| x.get("name").and_then(|v| v.as_str()).map(|n| n.to_lowercase()) != Some(title.to_lowercase()));
+        list.push(entry.clone());
+        let bytes = serde_json::to_vec_pretty(&Value::Array(list)).map_err(|e| ModsError::Io(e.to_string()))?;
+        ops.push(crate::mods::tx::FsOp::WriteFile { path: crate::writes::engine::extra_file(self.user_data), data: bytes });
+        Ok((ops, entry))
+    }
+
+    fn install(&self, src: &Path, title: &str, auto_enable: bool) -> ModsResult<Value> {
+        let (ops, entry) = self.plan_install(src, title, auto_enable)?;
+        // standalone install still goes through one journaled tx
+        let ud = self.user_data.to_path_buf();
+        let running = crate::mods::RealGameRunning;
+        let clock = crate::mods::SystemClock;
+        let run = crate::mods::tx::TxRun {
+            user_data: &ud,
+            backup_volume_root: &ud,
+            game_running: &running,
+            clock: &clock,
+            trash: &crate::mods::tx::RealTrashBin,
+            fault: &crate::mods::tx::NoTxFault,
+        };
+        crate::mods::tx::run_tx(&run, &ops, json!({"extra-install": title}), json!({"kind": "extra-install"}))?;
+        Ok(entry)
+    }
+
+    fn toggle(&self, _id: &str, _enabled: bool) -> ModsResult<()> {
+        Err(ModsError::Invalid("use the writes engine extra_set_enabled (tx-based)".into()))
+    }
+    fn delete(&self, _id: &str) -> ModsResult<()> {
+        Err(ModsError::Invalid("use the writes engine extra_delete (tx-based)".into()))
+    }
+    fn list(&self) -> Vec<Value> {
+        crate::writes::engine::read_extra_list(self.user_data)
+    }
+}

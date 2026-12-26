@@ -1050,3 +1050,46 @@ fn crash_injection_library_ops() {
     }
     println!("crash-injection library ops: {}", report.join(" | "));
 }
+
+#[test]
+fn a6_extras_join_install_tx() {
+    let base = tmpdir("a6extras");
+    let game = make_game(&base);
+    let ud = base.join("ud");
+    std::fs::create_dir_all(&ud).unwrap();
+    // zip: one pak set + one asi plugin unit
+    let zip_path = base.join("mod.zip");
+    make_zip(&zip_path, &[
+        ("cool_P.pak", b"pakdata"),
+        ("cool_P.ucas", b"ucas"),
+        ("cool_P.utoc", b"utoc"),
+        ("Plugins/mypark.asi", b"asi-bytes"),
+    ]);
+    let package = inspect_path(&zip_path).unwrap();
+    // the asi must have produced an extras entry in the plan (registry present)
+    let ud2 = ud.clone();
+    let reg = crate::writes::extra_install::WritesExtraRegistry { user_data: &ud2, bin_dir: &game.bin_dir };
+    let choices = BTreeMap::new();
+    let allow: Vec<PathBuf> = vec![];
+    let proxy_owner = |_p: &Path| -> Option<String> { None };
+    let pctx = PlanCtx { user_data: &ud, allow_replace: &allow, proxy_owner: &proxy_owner, extra_registry: Some(&reg) };
+    let pl = plan(&package, &choices, &game, "a6mod", &pctx).unwrap();
+    assert!(!pl.extras.is_empty(), "asi unit produced an extras entry");
+    let running = FakeRunning(false);
+    let clock = FakeClock(1000);
+    let free = FakeFree(1 << 40);
+    let tx = ctx_for(&ud, &running, &clock, &free, None);
+    let lib = game.library();
+    std::fs::create_dir_all(&lib).unwrap();
+    let extractor = extractor_for(&zip_path);
+    let outcome = super::apply::apply_with_registry(&pl, &lib, &extractor, &tx, serde_json::json!({"test": true}), Some(&reg)).unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Applied(_)), "applied");
+    // pak files in the library
+    assert!(lib.join("a6mod").join("cool_P.pak").is_file(), "pak installed");
+    // extra: store copy + deployed asi + registry entry, all present (same tx)
+    let deployed = game.bin_dir.join("Everlight").join("Plugins").join("mypark.asi");
+    assert!(deployed.is_file(), "asi deployed: {}", deployed.display());
+    let list = crate::writes::engine::read_extra_list(&ud);
+    assert!(list.iter().any(|x| x.get("name").and_then(|v| v.as_str()) == Some("mypark")), "registry entry, got {:?}", list);
+    let _ = std::fs::remove_dir_all(&base);
+}

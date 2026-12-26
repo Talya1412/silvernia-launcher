@@ -130,12 +130,7 @@ mod tests {
     use crate::host::RecordingHost;
 
     fn tctx() -> (std::path::PathBuf, Ctx) {
-        let dir = std::env::temp_dir().join(format!(
-            "sln-wstest-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::unique_dir("wstest");
         (dir.clone(), Ctx { user_data: dir, game: None })
     }
 
