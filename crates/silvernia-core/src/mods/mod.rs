@@ -2,6 +2,9 @@ pub mod apply;
 pub mod archive;
 pub mod bisect;
 pub mod conflicts;
+pub mod everlight;
+#[cfg(test)]
+pub mod everlight_tests;
 pub mod inspect;
 pub mod iostore;
 pub mod library;
@@ -12,6 +15,9 @@ pub mod tx;
 pub mod modpaths;
 pub mod ti;
 pub mod tiops;
+pub mod relocate;
+pub mod antidither;
+pub mod spf;
 pub mod tiimport;
 pub mod units;
 pub mod updates;
@@ -47,6 +53,8 @@ pub enum ModsError {
     Io(String),
     NeedsConfirm { zh: String, en: String },
     Conflict { zh: String, en: String, name: String },
+    /// Electron-coded bilingual error (state/conflict/integrity/missing-payload/io...).
+    Coded { code: String, zh: String, en: String },
 }
 
 impl ModsError {
@@ -61,6 +69,7 @@ impl ModsError {
             ModsError::Io(m) => json!({"kind": "io", "message": m}),
             ModsError::NeedsConfirm { zh, en } => json!({"kind": "needs-confirm", "message": {"zh": zh, "en": en}}),
             ModsError::Conflict { zh, en, name } => json!({"kind": "conflict", "message": {"zh": zh, "en": en}, "existing": {"name": name}}),
+            ModsError::Coded { code, zh, en } => json!({"kind": code, "message": {"zh": zh, "en": en}}),
         }
     }
 }

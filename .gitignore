@@ -30,3 +30,4 @@ tools/contract/cmp.err
 app/gen/
 tools/contract/cmp.*
 tools/contract/golden/
+app/resources/

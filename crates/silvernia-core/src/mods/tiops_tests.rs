@@ -223,3 +223,93 @@ fn stem_clash_blocks_enable() {
     assert!(res.is_err(), "same-stem enabled mod blocks: {:?}", res);
     let _ = std::fs::remove_dir_all(&fx.base);
 }
+
+// ---------- preset / relocate / recover ----------
+
+#[test]
+fn preset_applies_desired_set() {
+    let fx = fixture("preset");
+    let (r, c, t) = setup(&fx);
+    let run = txrun(&fx, &r, &c, &t);
+    let ti = env_for(&fx, run);
+    add_lib_mod(&fx, "Alpha", "alpha_P", false);
+    add_lib_mod(&fx, "Beta", "beta_P", false);
+    // enable both, then preset to only Alpha enabled
+    ti.enable("Alpha", None).unwrap();
+    ti.enable("Beta", None).unwrap();
+    let auto_off = ti.apply_preset(&["Alpha".to_string()]).unwrap();
+    assert!(auto_off.iter().any(|n| n == "Beta"), "Beta auto-disabled: {:?}", auto_off);
+    let dep = deployed(&fx, false);
+    assert!(dep.join("Alpha").join("alpha_P.pak").is_file());
+    assert!(!dep.join("Beta").exists(), "Beta undeployed");
+    // preset to empty: disables Alpha too
+    ti.apply_preset(&[]).unwrap();
+    assert!(!dep.join("Alpha").exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn preset_missing_mod_refuses() {
+    let fx = fixture("preset-miss");
+    let (r, c, t) = setup(&fx);
+    let run = txrun(&fx, &r, &c, &t);
+    let ti = env_for(&fx, run);
+    add_lib_mod(&fx, "Alpha", "alpha_P", false);
+    let err = ti.apply_preset(&["Alpha".to_string(), "Ghost".to_string()]).unwrap_err();
+    assert!(format!("{}", err).contains("Ghost"), "{}", err);
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn relocate_moves_library_and_writes_settings() {
+    let fx = fixture("reloc");
+    let (r, c, t) = setup(&fx);
+    let run = txrun(&fx, &r, &c, &t);
+    add_lib_mod(&fx, "Alpha", "alpha_P", false);
+    add_lib_mod(&fx, "Beta", "beta_P", false);
+    let new_lib = fx.base.join("newlib");
+    let items = vec![
+        ("Alpha".to_string(), String::new()),
+        ("Beta".to_string(), String::new()),
+    ];
+    let retained = crate::mods::relocate::change(&run, &fx.game_root, &fx.library, &new_lib, &items).unwrap();
+    assert!(!retained, "no retained originals");
+    assert!(new_lib.join("Alpha").join("alpha_P.pak").is_file());
+    assert!(new_lib.join("Beta").join("beta_P.ucas").is_file());
+    assert!(!fx.library.join("Alpha").exists(), "originals gone");
+    // settings file: JSON string of the new library path
+    let sf = crate::mods::modpaths::game_file(&fx.ud, &fx.game_root);
+    let body = std::fs::read_to_string(&sf).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let want = crate::mods::modpaths::resolve_str(&new_lib);
+    assert_eq!(v.as_str().unwrap(), want, "settings redirect");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn relocate_rejects_overlap_with_game() {
+    let fx = fixture("reloc-ovl");
+    let (r, c, t) = setup(&fx);
+    let run = txrun(&fx, &r, &c, &t);
+    let inside_game = fx.game_root.join("mods-here");
+    let res = crate::mods::relocate::change(&run, &fx.game_root, &fx.library, &inside_game, &[]);
+    assert!(res.is_err(), "overlap rejected");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn recover_reimports_deployed_copy() {
+    let fx = fixture("recover");
+    let (r, c, t) = setup(&fx);
+    let run = txrun(&fx, &r, &c, &t);
+    let ti = env_for(&fx, run);
+    add_lib_mod(&fx, "Alpha", "alpha_P", false);
+    ti.enable("Alpha", None).unwrap();
+    // simulate library loss: drop the library dir, deployed copy remains
+    std::fs::remove_dir_all(fx.library.join("Alpha")).unwrap();
+    let ti2 = env_for(&fx, txrun(&fx, &r, &c, &t));
+    ti2.recover("", "Alpha").unwrap();
+    assert!(fx.library.join("Alpha").join("alpha_P.pak").is_file(), "re-imported");
+    assert!(fx.library.join("Alpha").join("alpha_P.utoc").is_file());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}

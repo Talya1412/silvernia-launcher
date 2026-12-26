@@ -418,7 +418,7 @@ fn execute_ops(run: &TxRun, journal_path: &Path, backup_root: &Path, ops: &[FsOp
     Ok(())
 }
 
-fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
+pub fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
     // never copy a tree into itself or its own descendant (backup-root misplacement
     // would otherwise recurse until the stack or disk dies)
     let src_c = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());

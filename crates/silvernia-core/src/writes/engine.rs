@@ -172,6 +172,10 @@ use crate::mods::tiops::TiEnv as TiEnvX;
 use crate::mods_scan as scan;
 
 fn ti_env<'a>(env: &'a WriteEnv, layout: &'a GameLayout2) -> ModsResult<TiEnvX<'a>> {
+    ti_env_pub(env, layout)
+}
+
+pub fn ti_env_pub<'a>(env: &'a WriteEnv, layout: &'a GameLayout2) -> ModsResult<TiEnvX<'a>> {
     let run = env.tx_run(layout);
     let lib = effective_library(env, layout);
     TiEnvX::new(&layout.root, lib, run)
@@ -192,6 +196,10 @@ pub fn scan_items(env: &WriteEnv) -> Vec<scan::ModItem> {
 /// successful tI action, rescan the library, bump timestamps of touched mods
 /// exactly like the `x()` scan does, then persist `.enabled`/`.order` files.
 pub fn remember_after(env: &WriteEnv, layout: &GameLayout2, action: &str, toggle_name: &str, toggle_enabled: bool, touched: &[String], added: &[String]) {
+    remember_after_ex(env, layout, action, toggle_name, toggle_enabled, touched, added, &[])
+}
+
+pub fn remember_after_ex(env: &WriteEnv, layout: &GameLayout2, action: &str, toggle_name: &str, toggle_enabled: bool, touched: &[String], added: &[String], exclusive: &[String]) {
     let lib = effective_library(env, layout);
     let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
     let items = scan::scan_library(&ctx);
@@ -223,11 +231,11 @@ pub fn remember_after(env: &WriteEnv, layout: &GameLayout2, action: &str, toggle
         &layout.root,
         &lib,
         &rows,
-        &crate::mods::modpaths::RememberAction { action, toggle_name, toggle_enabled, exclusive: &[] },
+        &crate::mods::modpaths::RememberAction { action, toggle_name, toggle_enabled, exclusive },
     );
 }
 
-fn scan_list_payload(env: &WriteEnv) -> Value {
+pub(crate) fn scan_list_payload(env: &WriteEnv) -> Value {
     let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
     scan::mods_action_list(&ctx)
 }
@@ -725,6 +733,7 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
                     ModsError::GameRunning => "game is running".into(),
                     ModsError::NeedsConfirm { en, .. } => en.clone(),
                     ModsError::Conflict { en, .. } => en.clone(),
+                    ModsError::Coded { en, .. } => en.clone(),
                 };
                 let who = if !mod_name.is_empty() {
                     mod_name.clone()
@@ -1440,6 +1449,19 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
     }))
 }
 
+/// store-dir removal for extra deletes goes to the recycle bin through the
+/// host trash implementation (never a silent permanent delete).
+fn trash_store_dir(env: &WriteEnv, id: &str) {
+    let dir = extra_mods_dir(&env.user_data).join(id);
+    if !dir.exists() {
+        return;
+    }
+    use crate::mods::tx::TrashBin as _;
+    if crate::mods::tx::RealTrashBin.trash(&dir).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// `_wsExtraDelete`.
 pub fn extra_delete(env: &WriteEnv, layout: &GameLayout2, id: &str) -> ModsResult<bool> {
     let mut list = read_extra_list(&env.user_data);
@@ -1450,7 +1472,7 @@ pub fn extra_delete(env: &WriteEnv, layout: &GameLayout2, id: &str) -> ModsResul
     if item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
         extra_set_enabled(env, layout, id, false)?;
     }
-    let _ = std::fs::remove_dir_all(extra_mods_dir(&env.user_data).join(id));
+    trash_store_dir(env, id);
     list.remove(idx);
     write_extra_list(&env.user_data, &list)?;
     if let Some(wmid) = item.get("workshopModId").and_then(|v| v.as_i64()) {
@@ -1533,7 +1555,7 @@ pub fn extra_mods_delete(env: &WriteEnv, args: &Value) -> Value {
         None => {
             let mut list = read_extra_list(&env.user_data);
             if let Some(idx) = list.iter().position(|x| x.get("id").and_then(|v| v.as_str()) == Some(id)) {
-                let _ = std::fs::remove_dir_all(extra_mods_dir(&env.user_data).join(id));
+                trash_store_dir(env, id);
                 list.remove(idx);
                 write_extra_list(&env.user_data, &list).map(|_| true)
             } else {
@@ -1560,7 +1582,7 @@ pub fn extra_mods_delete(env: &WriteEnv, args: &Value) -> Value {
 pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     match action {
-        "toggle" | "delete" | "move" | "archive" | "folder" | "files" | "preview" | "open" | "openGameMods" | "openGroup" => {}
+        "toggle" | "delete" | "move" | "archive" | "folder" | "files" | "preview" | "open" | "openGameMods" | "openGroup" | "preset" | "relocate" | "recover" => {}
         "list" => return scan_list_payload(env),
         // Electron refuses these two in the mods handler itself and redirects to the
         // settings page — same refusal, same text.
@@ -1582,6 +1604,9 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     let Some(layout) = env.layout() else {
         return err_envelope("no-game", "请先在首页选择游戏目录。", "Hãy chọn thư mục game ở trang Chơi trước.");
     };
+    if let Some(v) = super::evwire::everlight_action(env, &layout, action, args) {
+        return v;
+    }
     let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
     // live-queue: when the game is running and hot reload is off, toggle/delete enqueue.
     let running = env.game_running();
@@ -1726,6 +1751,157 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         };
     }
 
+    // preset: validate against the scan, then apply the desired enabled-set with rollback.
+    if action == "preset" {
+        let pak: Vec<String> = args
+            .get("pak")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let expected: Vec<String> = args
+            .get("expected")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let lib_arg = args.get("library").and_then(|v| v.as_str()).unwrap_or("");
+        let cur_lib = effective_library(env, &layout);
+        // Electron: the payload's library must be the resolved current one
+        let la = crate::mods::modpaths::resolve_str(std::path::Path::new(lib_arg));
+        if !la.eq_ignore_ascii_case(&crate::mods::modpaths::resolve_str(&cur_lib)) {
+            return err_envelope("state", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
+        }
+        // scan enabled set must match `expected` exactly (stale-list guard)
+        let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
+        let scan = scan::scan_library(&ctx);
+        let mut enabled_names: Vec<String> = scan.iter().filter(|it| it.enabled).map(|it| it.name.clone()).collect();
+        let mut exp_sorted = expected.clone();
+        enabled_names.sort();
+        exp_sorted.sort();
+        if enabled_names != exp_sorted {
+            return err_envelope("state", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
+        }
+        return match ti.apply_preset(&pak) {
+            Ok(auto_off) => {
+                remember_after(env, &layout, "preset", "", false, &auto_off, &[]);
+                scan_list_payload(env)
+            }
+            Err(e) => mods_err(&e),
+        };
+    }
+
+    // relocate: migrate the whole library to a new directory (YE.validate/change).
+    if action == "relocate" {
+        let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("");
+        let move_items = args.get("move").and_then(|v| v.as_bool()).unwrap_or(false);
+        if target.is_empty() {
+            return err_envelope("invalid-input", "参数无效。", "Tham số không hợp lệ.");
+        }
+        let cur_lib = effective_library(env, &layout);
+        let settings_dir = env.user_data.join("silver-mod-paths");
+        let new_lib = match crate::mods::relocate::validate(&layout.root, std::path::Path::new(target), &cur_lib, &settings_dir) {
+            Ok(p) => p,
+            Err(e) => return mods_err(&e),
+        };
+        let nonempty = std::fs::read_dir(&new_lib).map(|mut rd| rd.next().is_some()).unwrap_or(false);
+        if nonempty && move_items {
+            return err_envelope(
+                "state",
+                "Cần chọn thư mục trống khi di chuyển để tránh ghi đè tệp cũ. Bạn có thể tạo thư mục mới hoặc chọn chỉ đổi đường dẫn.",
+                "Cần chọn thư mục trống khi di chuyển để tránh ghi đè tệp cũ. Bạn có thể tạo thư mục mới hoặc chọn chỉ đổi đường dẫn.",
+            );
+        }
+        if nonempty && !looks_like_silver_library(&new_lib) {
+            return err_envelope("state", "Hãy chọn thư mục trống hoặc kho mod Silver Palace có sẵn.", "Hãy chọn thư mục trống hoặc kho mod Silver Palace có sẵn.");
+        }
+        let items: Vec<(String, String)> = if move_items {
+            let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
+            scan::scan_library(&ctx).into_iter().map(|it| (it.name, it.folder)).collect()
+        } else {
+            vec![]
+        };
+        let run = env.tx_run(&layout);
+        return match crate::mods::relocate::change(&run, &layout.root, &cur_lib, &new_lib, &items) {
+            Ok(retained) => {
+                remember_after(env, &layout, "relocate", "", false, &[], &[]);
+                let mut out = scan_list_payload(env);
+                out["retainedOriginals"] = json!(retained);
+                out
+            }
+            Err(e) => mods_err(&e),
+        }
+    }
+
+    // recover: re-import a deployed unmanaged copy back into the library (BS).
+    if action == "recover" {
+        let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("");
+        let rname = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if rname.is_empty() {
+            return err_envelope("invalid-input", "参数无效。", "Tham số không hợp lệ.");
+        }
+        // the unmanaged scan must still list it as recoverable
+        let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
+        let items = scan::scan_library(&ctx);
+        let unmanaged = scan::scan_unmanaged(&ctx, &items);
+        let rec = unmanaged.iter().any(|u| {
+            u.get("folder").and_then(|x| x.as_str()).unwrap_or("") == folder
+                && u.get("name").and_then(|x| x.as_str()).unwrap_or("") == rname
+                && u.get("recoverable").and_then(|x| x.as_bool()).unwrap_or(false)
+        });
+        if !rec {
+            return err_envelope(
+                "state",
+                "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.",
+                "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.",
+            );
+        }
+        return match ti.recover(folder, rname) {
+            Ok(()) => {
+                remember_after(env, &layout, "recover", "", false, &[rname.to_string()], &[]);
+                scan_list_payload(env)
+            }
+            Err(e) => mods_err(&e),
+        };
+    }
+
+    // toggle with `exclusive`: single-choice group — validation + preset machinery.
+    if action == "toggle" {
+        if let Some(arr) = args.get("exclusive").and_then(|v| v.as_array()) {
+            let group: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
+            let scan = scan::scan_library(&ctx);
+            let in_group: Vec<_> = scan.iter().filter(|it| group.iter().any(|g| g == &it.name)).collect();
+            let bad = !enabled
+                || !group.iter().any(|g| g == name)
+                || group.len() != in_group.len()
+                || in_group.iter().any(|it| crate::mods::ti::is_bili_startup(&it.stem));
+            if bad {
+                return err_envelope(
+                    "state",
+                    "Nhóm chọn đơn đã thay đổi hoặc có chứa script khởi động. Hãy làm mới rồi thử lại.",
+                    "Nhóm chọn đơn đã thay đổi hoặc có chứa script khởi động. Hãy làm mới rồi thử lại.",
+                );
+            }
+            let mut desired: Vec<String> = scan
+                .iter()
+                .filter(|it| it.enabled && !group.iter().any(|g| g == &it.name))
+                .map(|it| it.name.clone())
+                .collect();
+            desired.push(name.to_string());
+            return match ti.apply_preset(&desired) {
+                Ok(auto_off) => {
+                    remember_after_ex(env, &layout, "toggle", name, true, &auto_off, &[], &group);
+                    let mut out = scan_list_payload(env);
+                    if !auto_off.is_empty() {
+                        out["autoDisabled"] = json!(auto_off);
+                    }
+                    out
+                }
+                Err(e) => mods_err(&e),
+            };
+        }
+    }
+
     let res = match action {
         "toggle" => {
             let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1746,6 +1922,34 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         Ok(()) => scan_list_payload(env),
         Err(e) => mods_err(&e),
     }
+}
+
+/// structural check used by relocate: the target either is empty or already
+/// looks like a Silver mod library (each top-level dir contains pak-set dirs,
+/// or is itself a pak-set dir).
+fn looks_like_silver_library(p: &std::path::Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return false;
+    };
+    let mut saw = false;
+    for ent in rd.flatten() {
+        if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            return false;
+        }
+        saw = true;
+        let sub_has_set = crate::mods::ti::collect_set(&ent.path()).map(|f| crate::mods::ti::vi_valid_set(&f)).unwrap_or(false);
+        let group_has = std::fs::read_dir(ent.path())
+            .map(|rd2| {
+                rd2.flatten()
+                    .filter(|e2| e2.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .any(|e2| crate::mods::ti::collect_set(&e2.path()).map(|f| crate::mods::ti::vi_valid_set(&f)).unwrap_or(false))
+            })
+            .unwrap_or(false);
+        if !sub_has_set && !group_has {
+            return false;
+        }
+    }
+    saw
 }
 
 fn sniff_image_ext(data: &[u8]) -> Option<&'static str> {
