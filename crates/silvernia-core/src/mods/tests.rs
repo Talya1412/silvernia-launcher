@@ -161,6 +161,7 @@ fn plan_ctx(ud: &Path) -> PlanCtx<'_> {
         user_data: ud,
         allow_replace: &[],
         proxy_owner: &|_p| None,
+        extra_registry: None,
     }
 }
 
@@ -867,7 +868,7 @@ fn asi_plan_blocks_registry_not_ported() {
     let pkg = inspect_path(&zp).unwrap();
     let pctx = plan_ctx(&ud);
     let pl = plan(&pkg, &BTreeMap::new(), &game, "AsiMod", &pctx).unwrap();
-    assert!(pl.blocking.iter().any(|b| b.contains("extra-registry-not-ported")), "asi blocking: {:?}", pl.blocking);
+    assert!(pl.blocking.iter().any(|b| b.contains("extra-registry-unavailable")), "asi blocking without registry: {:?}", pl.blocking);
     let _ = std::fs::remove_dir_all(&base);
 }
 
@@ -902,20 +903,28 @@ fn conflicts_unknown_with_unreadable() {
 
 // ---------- checkpoint: queue refuses ----------
 #[test]
-fn queue_download_refuses_not_implemented() {
-    let base = tmpdir("qrefuse");
-    let ud = base.join("ud");
-    std::fs::create_dir_all(&ud).unwrap();
-    let r = super::queue::process_queue(&ud);
-    assert!(r.is_err() && r.err().unwrap().to_string().contains("not-implemented"), "process refuses");
-    let r2 = super::queue::enqueue_download(&ud, serde_json::json!({"url": "https://modulus.top/x.zip"}));
-    assert!(r2.is_err() && r2.err().unwrap().to_string().contains("not-implemented"), "enqueue download refuses");
-    let r3 = super::updates::download_update(&ud, "somekey");
-    assert!(r3.is_err() && r3.err().unwrap().to_string().contains("not-implemented"), "update download refuses");
-    let _ = std::fs::remove_dir_all(&base);
+    fn download_queue_processes_items() {
+    // enqueue validation: no url refused; disallowed host refused; allowed host enqueued
+    let ud = tmpdir("dlqueue");
+    let r = super::queue::enqueue_download(&ud, serde_json::json!({"url": ""}));
+    assert!(r.is_err(), "empty url refused");
+    let r = super::queue::enqueue_download(&ud, serde_json::json!({"url": "https://evil.example.com/x.zip"}));
+    assert!(r.is_err(), "disallowed host refused");
+    let r = super::queue::enqueue_download(&ud, serde_json::json!({"url": "https://gamebanana.com/x.zip", "modKey": "m1", "version": "1.0"}));
+    assert!(r.is_ok(), "allowed host enqueued: {:?}", r);
+    let items = super::queue::read_queue(&ud);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["status"], "queued");
+    // process against unreachable host -> failed status, no panic, error recorded
+    std::env::set_var("SILVERNIA_DL_EXTRA_HOSTS", "127.0.0.1");
+    let mut items2 = items.clone();
+    items2[0]["url"] = serde_json::json!("http://127.0.0.1:1/x.zip");
+    super::queue::write_queue(&ud, &items2).unwrap();
+    let res = super::queue::process_queue(&ud).unwrap();
+    assert_eq!(res["failed"], 1);
+    assert_eq!(res["items"][0]["status"], "failed");
+    assert!(res["items"][0]["error"].as_str().unwrap().len() > 3);
 }
-
-// ---------- item 14: junction detection ----------
 #[test]
 fn junction_reparse_point_detected() {
     let base = tmpdir("junction");

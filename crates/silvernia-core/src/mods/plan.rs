@@ -33,6 +33,8 @@ pub struct InstallPlan {
     pub roots: BTreeMap<String, PathBuf>,
     pub mod_key: String,
     pub mod_name: String,
+    // asi/extra units to install through the ExtraRegistry during apply
+    pub extras: Vec<Value>,
 }
 
 impl InstallPlan {
@@ -50,6 +52,7 @@ impl InstallPlan {
             "warnings": self.warnings,
             "blocking": self.blocking,
             "requiresRestart": self.requires_restart,
+            "extras": self.extras,
             "needs": self.needs,
             "modKey": self.mod_key,
             "modName": self.mod_name,
@@ -125,6 +128,10 @@ pub struct PlanCtx<'a> {
     pub allow_replace: &'a [PathBuf],
     // identify proxy dll ownership: slot -> owner tag ("everlight", "other-loader", ...)
     pub proxy_owner: &'a dyn Fn(&Path) -> Option<String>,
+    // the 1.7.6.11 extra-mods registry: when present, asi units are planned as
+    // `extra` units installed through it inside the transaction. When absent the
+    // plan carries the blocking refusal — there is no honest fallback.
+    pub extra_registry: Option<&'a dyn super::ExtraRegistry>,
 }
 
 pub fn plan(
@@ -139,6 +146,7 @@ pub fn plan(
     let mut files: Vec<PlanFile> = vec![];
     let warnings = package.warnings.clone();
     let mut blocking: Vec<String> = vec![];
+    let mut extras: Vec<Value> = vec![];
     let mut needs = vec![];
     let mut requires_restart = false;
 
@@ -290,10 +298,21 @@ pub fn plan(
         }
     }
 
-    // item 10: the 1.7.6.11 extra-mods registry (_wsInstallExtraFromPath) is not ported;
-    // asi installs must refuse rather than half-register
-    if package.units.iter().any(|u| u.kind == UnitKind::Asi) {
-        blocking.push("extra-registry-not-ported: asi install requires the 1.7.6.11 extra-mods registry, not yet ported".to_string());
+    // asi units: installed through the extra-mods registry inside the transaction.
+    // Without a registry in the ctx the plan refuses — there is no honest fallback.
+    let asi_units: Vec<&super::units::Unit> = package.units.iter().filter(|u| u.kind == UnitKind::Asi).collect();
+    if !asi_units.is_empty() {
+        if ctx.extra_registry.is_some() {
+            for u in &asi_units {
+                extras.push(json!({
+                    "stem": u.stem,
+                    "dir": u.dir,
+                    "files": u.files,
+                }));
+            }
+        } else {
+            blocking.push("extra-registry-unavailable: asi install requires the 1.7.6.11 extra-mods registry in the plan context".to_string());
+        }
     }
     if files.iter().any(|f| f.action == "replace") {
         requires_restart = true;
@@ -321,6 +340,7 @@ pub fn plan(
     let conflicts = json!({"status": status.to_json(), "groups": [], "unreadable": unreadable});
     Ok(InstallPlan {
         files,
+        extras,
         conflicts,
         warnings,
         blocking,

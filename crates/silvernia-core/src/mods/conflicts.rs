@@ -45,9 +45,32 @@ pub fn compute_conflicts(game_root: &Path, user_data: &Path, enabled_only: bool)
             }
         }
     }
+    // tri-state:  only when every enabled container index was actually read;
+    // any io-unreadable container makes the result  with the list.
+    let mut unreadable: Vec<String> = vec![];
+    for it in &refs {
+        let dir = it.dir.as_path();
+        let has_container = std::fs::read_dir(dir)
+            .map(|rd| rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.ends_with(".utoc") || n.ends_with(".pak")
+            }))
+            .unwrap_or(false);
+        if has_container && super::iostore::scan_container_assets(dir).is_none() {
+            unreadable.push(it.dir.to_string_lossy().to_string());
+        }
+    }
+    let status = if !unreadable.is_empty() {
+        "unknown"
+    } else if res["groups"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+        "yes"
+    } else {
+        "no"
+    };
     json!({
-        "status": if res["groups"].as_array().map(|a| !a.is_empty()).unwrap_or(false) { "yes" } else { "no" },
+        "status": status,
         "groups": groups,
+        "unreadable": unreadable,
         "scannedCount": res["scannedCount"],
         "elapsedMs": res["elapsedMs"],
     })

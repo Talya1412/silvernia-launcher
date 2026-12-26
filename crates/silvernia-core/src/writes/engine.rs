@@ -689,7 +689,31 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
                     let eid = op.get("extraId").and_then(|v| v.as_str()).unwrap_or("");
                     extra_delete(env, &layout, eid).map(|_| ())
                 }
-                "ws-update" => Err(ModsError::Unsupported("ws-update-install-not-implemented".into())),
+                "ws-update" => {
+                    // Electron: resolve the mod record from the merged workshop
+                    // snapshot+extra cache, then _wsInstallOne(m, autoEnable).
+                    let mid = op.get("modId").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let auto_enable = op.get("autoEnable").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let snap = crate::readers::read_json_file(&env.user_data.join("silver-workshop-cache.json"));
+                    let extra = crate::readers::read_json_file(&env.user_data.join("silver-workshop-extra-cache.json"));
+                    let merged = crate::workshop::merge_and_overlay(snap, extra);
+                    let m = merged.iter().find(|x| x.get("id").and_then(|v| v.as_i64()).unwrap_or(0) == mid).cloned();
+                    match m {
+                        Some(rec) => {
+                            let out = crate::writes::wsinstall::ws_install_one(env, &rec, auto_enable);
+                            if out.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                Ok(())
+                            } else {
+                                let msg = out.get("message").and_then(|v| v.as_str())
+                                    .or_else(|| out.pointer("/error/message/en").and_then(|v| v.as_str()))
+                                    .unwrap_or("install failed")
+                                    .to_string();
+                                Err(ModsError::Io(msg))
+                            }
+                        }
+                        None => Err(ModsError::Invalid(format!("mod {} not in workshop cache", mid))),
+                    }
+                }
                 _ => Ok(()),
             }
         })();
@@ -699,6 +723,8 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
                 let msg = match &e {
                     ModsError::Invalid(m) | ModsError::Io(m) | ModsError::Unsupported(m) | ModsError::Unsafe(m) | ModsError::Encrypted(m) | ModsError::TooLarge(m) => m.clone(),
                     ModsError::GameRunning => "game is running".into(),
+                    ModsError::NeedsConfirm { en, .. } => en.clone(),
+                    ModsError::Conflict { en, .. } => en.clone(),
                 };
                 let who = if !mod_name.is_empty() {
                     mod_name.clone()
@@ -1534,7 +1560,7 @@ pub fn extra_mods_delete(env: &WriteEnv, args: &Value) -> Value {
 pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     match action {
-        "toggle" | "delete" | "move" => {}
+        "toggle" | "delete" | "move" | "archive" | "folder" | "files" | "preview" | "open" | "openGameMods" | "openGroup" => {}
         "list" => return scan_list_payload(env),
         // Electron refuses these two in the mods handler itself and redirects to the
         // settings page — same refusal, same text.
@@ -1580,6 +1606,126 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
             Err(e) => mods_err(&e),
         };
     }
+    // shell-open actions: openGameMods / openGroup / open — mkdir then host open.
+    if action == "openGameMods" || action == "openGroup" || action == "open" {
+        let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("");
+        let target = if action == "openGameMods" {
+            ti.deployed_root()
+        } else if action == "openGroup" {
+            if !crate::mods::tiops::valid_folder_name(folder) {
+                return err_envelope("io", "Không mở được thư mục mod.", "Không mở được thư mục mod.");
+            }
+            if folder.is_empty() {
+                effective_library(env, &layout)
+            } else {
+                effective_library(env, &layout).join(folder)
+            }
+        } else {
+            match ti.find_item(name) {
+                Ok((_f, dir)) => dir,
+                Err(_) => {
+                    return err_envelope("io", "Không tìm thấy thư mục mod.", "Không tìm thấy thư mục mod.")
+                }
+            }
+        };
+        if action != "open" {
+            let _ = std::fs::create_dir_all(&target);
+        }
+        let kind = if target.is_dir() { crate::host::OpenTargetKind::OpenFolder } else { crate::host::OpenTargetKind::ShowInFolder };
+        return match env.host.open_target(&crate::host::OpenTarget { path: target, kind }) {
+            Ok(()) => scan_list_payload(env),
+            Err(e) => err_envelope("io", &e.to_string(), &e.to_string()),
+        };
+    }
+
+    // preview: write preview_SP.<ext> into the library item dir (Gg).
+    if action == "preview" {
+        let res = (|| -> ModsResult<()> {
+            let (_f, lib_dir) = ti.find_item(name)?;
+            let data: Vec<u8> = if let Some(arr) = args.get("data").and_then(|v| v.as_array()) {
+                arr.iter().filter_map(|x| x.as_u64().map(|b| b as u8)).collect()
+            } else if let Some(b64) = args.get("data").and_then(|v| v.as_str()) {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| ModsError::Invalid(e.to_string()))?
+            } else if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
+                let pp = std::path::Path::new(path);
+                if !pp.is_file() {
+                    return Err(ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()));
+                }
+                let sz = std::fs::metadata(pp).map(|m| m.len()).unwrap_or(0);
+                if sz > 8 * 1024 * 1024 {
+                    return Err(ModsError::Invalid("Ảnh vượt quá 8 MB. Hãy chọn ảnh nhỏ hơn.".into()));
+                }
+                std::fs::read(pp)?
+            } else {
+                return Err(ModsError::Invalid("Hãy kéo thả hoặc dán một hình ảnh.".into()));
+            };
+            if data.len() > 8 * 1024 * 1024 {
+                return Err(ModsError::Invalid("Ảnh vượt quá 8 MB. Hãy chọn ảnh nhỏ hơn.".into()));
+            }
+            let ext = sniff_image_ext(&data).ok_or_else(|| ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()))?;
+            let final_name = format!("preview_SP{}", ext);
+            let tmp = lib_dir.join(format!(".{}.{}.tmp", final_name, std::process::id()));
+            std::fs::write(&tmp, &data)?;
+            std::fs::rename(&tmp, lib_dir.join(&final_name))?;
+            if let Ok(rd) = std::fs::read_dir(&lib_dir) {
+                for ent in rd.flatten() {
+                    let n = ent.file_name().to_string_lossy().to_string();
+                    if n != final_name && crate::mods::ti::is_preview_name(&n) {
+                        let _ = std::fs::remove_file(ent.path());
+                    }
+                }
+            }
+            Ok(())
+        })();
+        return match res {
+            Ok(()) => scan_list_payload(env),
+            Err(e) => mods_err(&e),
+        };
+    }
+
+    // import actions: archive / folder / files.
+    if action == "archive" || action == "folder" || action == "files" {
+        let on_exists = args.get("onExists").and_then(|v| v.as_str());
+        let accept = args.get("accept").and_then(|v| v.as_bool()).unwrap_or(false);
+        let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("");
+        let mut sources: Vec<PathBuf> = vec![];
+        if action == "files" {
+            if let Some(arr) = args.get("sources").and_then(|v| v.as_array()) {
+                for s in arr {
+                    if let Some(sp) = s.as_str() {
+                        sources.push(PathBuf::from(sp));
+                    }
+                }
+            }
+            if sources.is_empty() {
+                return err_envelope("io", "Nguồn mod không hợp lệ.", "Nguồn mod không hợp lệ.");
+            }
+        } else {
+            let src = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            if src.is_empty() {
+                return err_envelope("io", "Nguồn mod không hợp lệ.", "Nguồn mod không hợp lệ.");
+            }
+            sources.push(PathBuf::from(src));
+        }
+        let base = if action == "files" {
+            files_common_stem(&sources)
+        } else if action == "folder" {
+            sources[0].file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()
+        } else {
+            let stem = sources[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            stem
+        };
+        let res = ti.import(&sources, &base, folder, on_exists, accept);
+        return match res {
+            Ok(added) => {
+                remember_after(env, &layout, action, "", false, &[], &added);
+                scan_list_payload(env)
+            }
+            Err(e) => mods_err(&e),
+        };
+    }
+
     let res = match action {
         "toggle" => {
             let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1599,6 +1745,48 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     match res {
         Ok(()) => scan_list_payload(env),
         Err(e) => mods_err(&e),
+    }
+}
+
+fn sniff_image_ext(data: &[u8]) -> Option<&'static str> {
+    if data.len() < 12 {
+        return None;
+    }
+    if data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 {
+        return Some(".png");
+    }
+    if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return Some(".jpg");
+    }
+    if &data[0..4] == b"GIF8" {
+        return Some(".gif");
+    }
+    if &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        return Some(".webp");
+    }
+    if data[0] == 0x42 && data[1] == 0x4D {
+        return Some(".bmp");
+    }
+    None
+}
+
+fn files_common_stem(sources: &[PathBuf]) -> String {
+    let names: Vec<String> = sources
+        .iter()
+        .map(|p| {
+            let n = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            n.strip_suffix(".disabled").unwrap_or(&n).to_string()
+        })
+        .collect();
+    let pick = names
+        .iter()
+        .find(|n| n.to_lowercase().ends_with(".pak"))
+        .cloned()
+        .or_else(|| names.first().cloned())
+        .unwrap_or_default();
+    match pick.rfind('.') {
+        Some(i) => pick[..i].to_string(),
+        None => pick,
     }
 }
 
