@@ -324,7 +324,24 @@ pub fn resources_dir() -> Option<std::path::PathBuf> {
             return Some(std::path::PathBuf::from(p));
         }
     }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("resources")))
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let prod = dir.join("resources");
+            if prod.join("silver").is_dir() || cfg!(not(debug_assertions)) {
+                return Some(prod);
+            }
+            // dev worktree: target/<triple>/debug/silvernia.exe -> <repo>/app/resources
+            #[cfg(debug_assertions)]
+            for anc in dir.ancestors() {
+                let cand = anc.join("app").join("resources");
+                if cand.join("silver").is_dir() {
+                    return Some(cand);
+                }
+            }
+            return Some(prod);
+        }
+    }
+    None
 }
 
 fn mfg_status(root: &Path, bin_dir: &Path) -> Vec<(String, Value)> {

@@ -24,6 +24,14 @@ impl<'a> TiEnv<'a> {
         self.game.hot_reload().unwrap_or(false)
     }
 
+    pub fn game_root(&self) -> &Path {
+        &self.game.root
+    }
+
+    pub fn library_path(&self) -> &Path {
+        &self.library
+    }
+
     pub fn deployed_root(&self) -> PathBuf {
         self.game.deployed_root(self.hot())
     }
@@ -89,18 +97,34 @@ impl<'a> TiEnv<'a> {
             return Ok(());
         }
         if is_pure_pak(&files) {
-            // pure pak -> hardlink/copy into SpLocalContent
-            if lexists(&dep_dir) && deployed_matches(&files, &dep_dir, true, false) {
-                let _ = std::fs::remove_dir_all(&dep_dir);
-            }
+            // pure pak -> hardlink/copy into SpLocalContent; the stale-copy
+            // removals are ops inside the same journaled tx.
             self.sp_ensure_plugin()?;
             let dst = self.game.sp_local_paks().join(files[0].file_name().unwrap());
-            if lexists(&dst) && !pure_match(&self.game, &files[0]) {
-                let _ = std::fs::remove_file(&dst);
+            let mut ops: Vec<FsOp> = Vec::new();
+            if lexists(&dep_dir) && deployed_matches(&files, &dep_dir, true, false) {
+                let mut df = Vec::new();
+                collect_all_files(&dep_dir, &mut df);
+                for f in df {
+                    ops.push(FsOp::RemoveFile { path: f });
+                }
+                let mut dd = Vec::new();
+                collect_all_dirs(&dep_dir, &mut dd);
+                dd.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+                for d in dd {
+                    ops.push(FsOp::RemoveFile { path: d });
+                }
             }
-            if !dst.exists() {
-                let sha = sha256_file(&files[0]).ok_or_else(|| ModsError::Io("hash failed".into()))?;
-                let ops = vec![FsOp::CopyVerified { from: files[0].clone(), to: dst, sha256: sha }];
+            if lexists(&dst) && !pure_match(&self.game, &files[0]) {
+                ops.push(FsOp::RemoveFile { path: dst.clone() });
+            }
+            if !dst.exists() || !ops.is_empty() {
+                if !pure_match(&self.game, &files[0]) {
+                    let sha = sha256_file(&files[0]).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                    ops.push(FsOp::CopyVerified { from: files[0].clone(), to: dst, sha256: sha });
+                }
+            }
+            if !ops.is_empty() {
                 run_tx(&self.run, &ops, json!({"enable-pure": name}), json!({"kind": "enable", "name": name}))?;
             }
             return Ok(());
@@ -129,7 +153,7 @@ impl<'a> TiEnv<'a> {
         Ok(())
     }
 
-    fn stem_clash(&self, stem: &str, enabling: &str) -> ModsResult<bool> {
+    pub fn stem_clash(&self, stem: &str, enabling: &str) -> ModsResult<bool> {
         // Electron: unmanaged copies with the stem OR enabled library items with
         // the stem. The mod itself is not excluded: enabling an already-enabled
         // mod errors on its own stem. Enabled state includes purepak matches in
@@ -299,6 +323,198 @@ impl<'a> TiEnv<'a> {
         }
         Ok(())
     }
+
+
+    // ---------- preset / exclusive-toggle (`Fr` resolution + rollback journal) ----------
+
+    /// scan the current items + unmanaged exactly as the dispatch's x() does.
+    fn scan_state(&self) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        let gl = crate::game::GameLayout {
+            root: self.game.root.clone(),
+            exe: self.game.root.join("SilverPalaceClient.exe"),
+            bin_dir: self.game.bin_dir.clone(),
+            launcher: None,
+        };
+        let ctx = crate::readers::Ctx {
+            user_data: self.run.user_data.to_path_buf(),
+            game: Some(gl),
+        };
+        let items: Vec<serde_json::Value> = crate::mods_scan::scan_library(&ctx)
+            .into_iter()
+            .map(|it| {
+                json!({
+                    "name": it.name,
+                    "stem": it.stem,
+                    "folder": it.folder,
+                    "enabled": it.enabled,
+                })
+            })
+            .collect();
+        let unmanaged = crate::mods_scan::scan_unmanaged(&ctx, &crate::mods_scan::scan_library(&ctx));
+        (items, unmanaged)
+    }
+
+    /// `Fr` — resolve the desired enabled set into on/off/missing/conflicts.
+    fn fr_resolve(
+        desired: &[String],
+        items: &[serde_json::Value],
+        unmanaged: &[serde_json::Value],
+    ) -> (Vec<String>, Vec<String>, Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        let mut missing = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut unmanaged_stems: std::collections::HashSet<String> = unmanaged
+            .iter()
+            .filter_map(|u| u.get("stem").and_then(|x| x.as_str()).map(|s| s.to_lowercase()))
+            .collect();
+        let desired_set: std::collections::HashSet<&str> = desired.iter().map(|s| s.as_str()).collect();
+        for name in desired {
+            let item = items.iter().find(|it| it.get("name").and_then(|x| x.as_str()) == Some(name));
+            match item {
+                None => missing.push(name.clone()),
+                Some(it) => {
+                    let stem = it.get("stem").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+                    if unmanaged_stems.contains(&stem) {
+                        conflicts.push(name.clone());
+                    }
+                    unmanaged_stems.insert(stem);
+                }
+            }
+        }
+        let on: Vec<serde_json::Value> = items
+            .iter()
+            .filter(|it| {
+                !it.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false)
+                    && desired_set.contains(it.get("name").and_then(|x| x.as_str()).unwrap_or(""))
+            })
+            .cloned()
+            .collect();
+        let off: Vec<serde_json::Value> = items
+            .iter()
+            .filter(|it| {
+                it.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false)
+                    && !desired_set.contains(it.get("name").and_then(|x| x.as_str()).unwrap_or(""))
+            })
+            .cloned()
+            .collect();
+        (missing, conflicts, on, off)
+    }
+
+    /// preset/exclusive apply: validation + verification + apply with compensating rollback.
+    /// `desired` = the exact enabled-set wanted afterwards.
+    pub fn apply_preset(&self, desired: &[String]) -> ModsResult<Vec<String>> {
+        let (items, unmanaged) = self.scan_state();
+        let (missing, conflicts, on, off) = Self::fr_resolve(desired, &items, &unmanaged);
+        if !missing.is_empty() {
+            return Err(ModsError::Invalid(format!("Thiếu mod: {}", missing.join(", "))));
+        }
+        if !conflicts.is_empty() {
+            return Err(ModsError::Invalid(format!("Xung đột tệp PAK trùng tên: {}", conflicts.join(", "))));
+        }
+        // every off-candidate's deployed copy must be unchanged (or a purepak match)
+        for it in &off {
+            let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let (_f, lib_dir) = self.find_item(name)?;
+            let files = collect_set(&lib_dir)?;
+            let dep = inside(&self.deployed_root(), it.get("folder").and_then(|x| x.as_str()).unwrap_or(""), name)?;
+            let pure_ok = is_pure_pak(&files) && pure_match(&self.game, &files[0]);
+            if !deployed_matches(&files, &dep, true, false) && !pure_ok {
+                return Err(ModsError::Invalid(format!("Bản sao trong game đã thay đổi: {}", name)));
+            }
+        }
+        // apply with a compensating journal (Electron's oA closure stack, reversed)
+        let mut undo: Vec<(String, bool, String)> = Vec::new(); // (name, re-enable?, folder)
+        let result = (|| -> ModsResult<()> {
+            for it in &off {
+                let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let folder = it.get("folder").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let stem = it.get("stem").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                self.disable_or_delete(&name, false)?;
+                undo.push((name, true, folder));
+            }
+            for it in &on {
+                let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let folder = it.get("folder").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let stem = it.get("stem").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                self.enable(&name, Some((&stem, &folder)))
+                    .or_else(|e| {
+                        // fall back to the unhinted path when the stem hint mismatches a renamed set
+                        if matches!(e, ModsError::Invalid(_)) {
+                            self.enable(&name, None)
+                        } else {
+                            Err(e)
+                        }
+                    })?;
+                undo.push((name, false, folder));
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let mut failures = Vec::new();
+            for (name, reenable, _folder) in undo.iter().rev() {
+                let r = if *reenable {
+                    self.enable(name, None)
+                } else {
+                    self.disable_or_delete(name, false)
+                };
+                if let Err(x) = r {
+                    failures.push(format!("{}", x));
+                }
+            }
+            if !failures.is_empty() {
+                return Err(ModsError::Invalid(format!(
+                    "Một số mod chưa hoàn nguyên được, hãy kiểm tra mục Mod: {}",
+                    failures.join(", ")
+                )));
+            }
+            return Err(e);
+        }
+        // final verification: the enabled set must equal the desired set exactly
+        let (items2, unmanaged2) = self.scan_state();
+        let (m2, c2, on2, off2) = Self::fr_resolve(desired, &items2, &unmanaged2);
+        if !m2.is_empty() || !c2.is_empty() || !on2.is_empty() || !off2.is_empty() {
+            return Err(ModsError::Invalid("Danh sách mod sau khi áp dụng không khớp.".into()));
+        }
+        Ok(off.iter().filter_map(|it| it.get("name").and_then(|x| x.as_str()).map(String::from)).collect())
+    }
+
+    /// `BS` — recover: re-import the deployed copy back into the library through
+    /// the standard import pipeline (single pak-set enforced, as in Electron).
+    pub fn recover(&self, folder: &str, name: &str) -> ModsResult<()> {
+        let h = self.deployed_root();
+        let dep = inside(&h, folder, name)?;
+        if !lexists(&dep) {
+            return Err(ModsError::Invalid(
+                "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.".into(),
+            ));
+        }
+        let files = collect_set(&dep)?;
+        if !vi_valid_set(&files) {
+            return Err(ModsError::Invalid(
+                "Thư mục này chứa nhiều bộ mod khác nhau. Hãy tách riêng rồi nhập từng bộ.".into(),
+            ));
+        }
+        // target must be free in both library and deployed tree (library side checked here)
+        let lib_target = inside(&self.library, folder, name)?;
+        if lexists(&lib_target) {
+            return Err(ModsError::Invalid(
+                "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.".into(),
+            ));
+        }
+        // copy the pak-set files (+preview handled by import pipeline semantics: strip .disabled)
+        let mut ops = Vec::new();
+        for f in &files {
+            let base = f.file_name().unwrap().to_string_lossy().replace(".disabled", "");
+            let sha = sha256_file(f).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+            ops.push(FsOp::CopyVerified {
+                from: f.clone(),
+                to: lib_target.join(&base),
+                sha256: sha,
+            });
+        }
+        run_tx(&self.run, &ops, json!({"recover": name}), json!({"kind": "recover", "name": name}))?;
+        Ok(())
+    }
+
 }
 
 fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) {

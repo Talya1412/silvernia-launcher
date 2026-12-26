@@ -1,0 +1,279 @@
+//! Wiring of the Everlight `sp:toolbox:mods` actions (loader / autoReload /
+//! hotReload / liveSync / liveKeys) — orchestration order translated from the
+//! tI dispatch in the 1.7.6.11 bundle (ti_dispatch.txt extraction):
+//!   autoReload: rememberAutoReload -> disable: nA() (liveSync off, hot off);
+//!               enable: loader present? wB full install; restore pref on error
+//!   liveSync:   requires hot enabled + payload intact -> kg with key save/restore
+//!   hotReload:  symlink/not-installed/integrity gates -> Aa / nA
+//!   loader:     enable: mkdir deployed dir + wB (+ hot state refresh);
+//!               disable: hot on -> nA first, then Ue(false)
+//!   liveKeys:   validate -> OM when enabled; damaged/update -> state error
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::mods::everlight as ev;
+use crate::mods::{ModsError, ModsResult};
+use super::engine::{err_envelope, mods_err, scan_list_payload, WriteEnv};
+use crate::mods::plan::GameLayout2;
+
+fn resources() -> ModsResult<ev::Resources> {
+    let base = crate::status::resources_dir()
+        .ok_or_else(|| ModsError::Invalid("resources dir unavailable".into()))?;
+    // dev layout: <exe>/resources with silver/ beneath; repo layout points
+    // SILVERNIA_RESOURCES at the resources root directly.
+    let root = if base.join("silver").join("mod-loader").is_dir() {
+        base.join("silver")
+    } else {
+        base
+    };
+    Ok(ev::Resources { root })
+}
+
+fn coded_err(e: &ModsError) -> Value {
+    mods_err(e)
+}
+
+// ---- per-game settings persistence (Electron `I` = YE settings store) ----
+
+fn mp_file(env: &WriteEnv) -> Option<PathBuf> {
+    let game = env.game.as_ref()?;
+    let dir = env.user_data.join("silver-mod-paths");
+    let key = game.root.to_string_lossy().to_lowercase().replace('/', "\\");
+    let hash = crate::status::sha256_bytes(key.as_bytes());
+    Some(dir.join(format!("{}.json", hash)))
+}
+
+pub fn remember_auto_reload(env: &WriteEnv, enabled: bool) {
+    if let Some(f) = mp_file(env) {
+        let path = PathBuf::from(format!("{}.auto-reload", f.to_string_lossy()));
+        let _ = std::fs::write(path, if enabled { "true" } else { "false" });
+    }
+}
+
+pub fn auto_reload_pref(env: &WriteEnv) -> bool {
+    if let Some(f) = mp_file(env) {
+        let path = PathBuf::from(format!("{}.auto-reload", f.to_string_lossy()));
+        if let Ok(s) = std::fs::read_to_string(&path) {
+            return s.trim() == "true";
+        }
+    }
+    true
+}
+
+pub fn remember_live_keys(env: &WriteEnv, keys: &Value) {
+    if let Some(f) = mp_file(env) {
+        let path = PathBuf::from(format!("{}.live-keys", f.to_string_lossy()));
+        if let Ok(s) = serde_json::to_string(keys) {
+            let _ = std::fs::write(path, s);
+        }
+    }
+}
+
+pub fn saved_live_keys(env: &WriteEnv) -> Option<Value> {
+    let f = mp_file(env)?;
+    let path = PathBuf::from(format!("{}.live-keys", f.to_string_lossy()));
+    let v = crate::readers::read_json_file(&path)?;
+    let toggle = v.get("toggle").and_then(|x| x.as_str())?;
+    let reload = v.get("reload").and_then(|x| x.as_str())?;
+    if toggle == reload {
+        return None;
+    }
+    Some(json!({"toggle": toggle, "reload": reload}))
+}
+
+/// `nA` — disable hot mode fully: liveSync off first (when AutoReload present),
+/// then Aa(false); re-enable liveSync when the hot toggle fails.
+fn hot_disable_full(env: &WriteEnv, layout: &GameLayout2, res: &ev::Resources) -> ModsResult<()> {
+    let bin = ev::bin_dir(&layout.root);
+    let run = env.tx_run(layout);
+    let ar = ev::autoreload_present(&bin);
+    if ar {
+        live_sync_apply(env, layout, res, false)?;
+    }
+    match ev::hot_toggle(&run, &layout.root, res, false) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            if ar {
+                let _ = live_sync_apply(env, layout, res, true);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// `T` — kg wrapper with live-key save/restore.
+fn live_sync_apply(env: &WriteEnv, layout: &GameLayout2, res: &ev::Resources, enable: bool) -> ModsResult<()> {
+    let bin = ev::bin_dir(&layout.root);
+    let run = env.tx_run(layout);
+    if !enable && ev::autoreload_present(&bin) {
+        if let Ok((toggle, reload, ashley)) = ev::live_keys_read(&bin) {
+            remember_live_keys(env, &json!({"toggle": toggle, "reload": reload, "ashleyReturn": ashley}));
+        }
+    }
+    ev::live_sync(&run, &layout.root, res, enable)?;
+    if enable {
+        if let Some(saved) = saved_live_keys(env) {
+            let t = saved.get("toggle").and_then(|x| x.as_str()).unwrap_or("F12");
+            let r = saved.get("reload").and_then(|x| x.as_str()).unwrap_or("F10");
+            let a = saved.get("ashleyReturn").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let ar = a.as_deref();
+            if ev::autoreload_state(&bin, res) == "enabled" {
+                let _ = ev::live_keys_write(&run, &bin, res, t, r, ar);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The action handler — returns Some(payload) when the action was handled here.
+pub fn everlight_action(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) -> Option<Value> {
+    if !matches!(action, "loader" | "autoReload" | "hotReload" | "liveSync" | "liveKeys") {
+        return None;
+    }
+    Some(dispatch(env, layout, action, args))
+}
+
+fn dispatch(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) -> Value {
+    let res = match resources() {
+        Ok(r) => r,
+        Err(e) => return mods_err(&e),
+    };
+    let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let bin = ev::bin_dir(&layout.root);
+    let result: ModsResult<()> = (|| {
+        match action {
+            "liveKeys" => {
+                let keys = args.get("keys").cloned().unwrap_or(json!({}));
+                let toggle = keys.get("toggle").and_then(|x| x.as_str()).unwrap_or("");
+                let reload = keys.get("reload").and_then(|x| x.as_str()).unwrap_or("");
+                let ashley_v = keys.get("ashleyReturn");
+                let ashley = match ashley_v {
+                    Some(Value::Bool(true)) => Some("ashley"),
+                    Some(Value::String(s)) if s == "local" => Some("local"),
+                    _ => None,
+                };
+                let state = ev::autoreload_state(&bin, &res);
+                if state == "enabled" {
+                    let run = env.tx_run(layout);
+                    ev::live_keys_write(&run, &bin, &res, toggle, reload, ashley)?;
+                } else {
+                    return Err(ModsError::Coded {
+                        code: "state".into(),
+                        zh: "请退出游戏后检查或更新自动重载组件。".into(),
+                        en: "Hãy thoát game rồi kiểm tra hoặc cập nhật tự động nạp nóng.".into(),
+                    });
+                }
+                remember_live_keys(env, &json!({"toggle": toggle, "reload": reload, "ashleyReturn": ashley_v}));
+                Ok(())
+            }
+            "autoReload" => {
+                let prev = auto_reload_pref(env);
+                remember_auto_reload(env, enabled);
+                let r = (|| {
+                    if !enabled && ev::hot_enabled(&layout.root)? {
+                        hot_disable_full(env, layout, &res)?;
+                    }
+                    if enabled {
+                        let run = env.tx_run(layout);
+                        // loader present? then full wB install
+                        if ev::manifest_state(&bin.join(ev::loader_folder(ev::autoreload_present(&bin)))).is_some()
+                            || ev::loader_deploy(&run, &layout.root, &res, true)?
+                        {
+                            ev::install_loader(&run, &layout.root, &res, true)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if r.is_err() {
+                    remember_auto_reload(env, prev);
+                }
+                r
+            }
+            "liveSync" => {
+                if enabled {
+                    let hot = ev::hot_enabled(&layout.root)?;
+                    if !hot {
+                        return Err(ModsError::Coded {
+                            code: "state".into(),
+                            zh: "请先开启外观热加载并检查组件。".into(),
+                            en: "Hãy bật mod ngoại hình trực tiếp và kiểm tra thành phần trước.".into(),
+                        });
+                    }
+                    ev::load_hot_payload(&res)?;
+                }
+                live_sync_apply(env, layout, &res, enabled)
+            }
+            "hotReload" => {
+                if enabled {
+                    // symlink gate
+                    let paks = ev::project_dir(&layout.root).join("Content").join("Paks");
+                    if crate::mods::is_reparse_point(&paks.join(ev::PAKS_AURORA)) {
+                        return Err(ModsError::Coded {
+                            code: "conflict".into(),
+                            zh: "热重载目录是外部链接，已保留链接和文件。请继续使用普通模式。".into(),
+                            en: "Thư mục nạp nóng là liên kết ngoài nên đã giữ nguyên. Hãy tiếp tục dùng chế độ thường.".into(),
+                        });
+                    }
+                    let run = env.tx_run(layout);
+                    if !ev::loader_deploy(&run, &layout.root, &res, true)? {
+                        return Err(ModsError::Coded {
+                            code: "not-installed".into(),
+                            zh: "请先开启「使用 Mod」。".into(),
+                            en: "Hãy bật Dùng mod trước.".into(),
+                        });
+                    }
+                    if !ev::verify_loader(&layout.root, &bin, &res) {
+                        return Err(ModsError::Coded {
+                            code: "integrity".into(),
+                            zh: "加载器不完整或需要更新，请从工具箱启动一次游戏，退出后重试。".into(),
+                            en: "Trình nạp mod chưa đủ hoặc đã cũ. Hãy mở game từ launcher một lần, thoát ra rồi thử lại.".into(),
+                        });
+                    }
+                    ev::hot_toggle(&run, &layout.root, &res, true)
+                } else {
+                    hot_disable_full(env, layout, &res)
+                }
+            }
+            "loader" => {
+                let run = env.tx_run(layout);
+                if enabled {
+                    // mkdir the deployed pak dir first (Electron does)
+                    let hot = ev::hot_enabled(&layout.root)?;
+                    let paks = ev::project_dir(&layout.root).join("Content").join("Paks");
+                    let dir = paks.join(if hot { ev::PAKS_AURORA } else { ev::PAKS_NORMAL });
+                    let _ = std::fs::create_dir_all(&dir);
+                    let pref = auto_reload_pref(env);
+                    ev::install_loader(&run, &layout.root, &res, pref)?;
+                    // K(): bundled Anti-Dither injection — failure is non-fatal
+                    // (Electron logs and continues).
+                    if let Ok(ti) = crate::writes::engine::ti_env_pub(env, layout) {
+                        let run2 = env.tx_run(layout);
+                        // failure is non-fatal in Electron (console.warn only)
+                        let _ = crate::mods::antidither::inject(&ti, &run2, &res);
+                    }
+                    Ok(())
+                } else {
+                    if ev::hot_enabled(&layout.root)? {
+                        hot_disable_full(env, layout, &res)?;
+                    }
+                    ev::loader_deploy(&run, &layout.root, &res, false).map(|_| ())
+                }
+            }
+            _ => Ok(()),
+        }
+    })();
+    match result {
+        Ok(()) => scan_list_payload(env),
+        Err(e) => coded_err(&e),
+    }
+}
+
+pub fn path_join_ascii(base: &Path, rel: &str) -> PathBuf {
+    let mut p = base.to_path_buf();
+    for part in rel.split('/') {
+        p = p.join(part);
+    }
+    p
+}

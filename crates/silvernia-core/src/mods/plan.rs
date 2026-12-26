@@ -180,7 +180,8 @@ pub fn plan(
             continue;
         }
         if unit.kind == UnitKind::SpfPlugin || unit.kind == UnitKind::SpfMod {
-            let spf_present = game.bin_dir.join("spf.asi").exists() || game.bin_dir.join("SPF.asi").exists();
+            // spec: mods need spf when it won't load — absent or disabled.
+            let spf_present = super::spf::detect(&game.bin_dir).enabled;
             if !spf_present && !needs.contains(&"spf".to_string()) {
                 needs.push("spf".into());
             }

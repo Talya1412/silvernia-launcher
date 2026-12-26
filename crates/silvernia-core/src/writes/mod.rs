@@ -4,6 +4,7 @@
 //! temp+rename write as Electron's _wsWriteJson.
 pub mod queue;
 pub mod engine;
+pub mod evwire;
 pub mod backup;
 pub mod shots;
 pub mod likes;
