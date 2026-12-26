@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ipc;
+mod writes_dispatch;
 mod webtabs;
 
 use tauri::Manager;
@@ -25,6 +26,46 @@ fn main() {
         ])
         .setup(|app| {
             ipc::init(app.handle());
+            // silver mod queue watcher (Electron `_wsEnsureQueueWatcher`): while the
+            // queue file is non-empty, poll every 2.5 s; once the game is no longer
+            // running flush it with reason "game-exit" and emit the applied summary.
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use std::sync::atomic::Ordering;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(2500));
+                        if silvernia_core::writes::queue::QUEUE_APPLYING.load(Ordering::SeqCst)
+                            || silvernia_core::writes::queue::QUEUE_RESTARTING.load(Ordering::SeqCst)
+                        {
+                            continue;
+                        }
+                        let user_data = ipc::user_data_dir();
+                        let ctx = silvernia_core::readers::Ctx {
+                            user_data: user_data.clone(),
+                            game: silvernia_core::game::resolve(&user_data),
+                        };
+                        let q = silvernia_core::writes::queue::read_queue(&ctx);
+                        if q.is_empty() {
+                            continue;
+                        }
+                        if silvernia_core::game::game_running() {
+                            continue;
+                        }
+                        silvernia_core::writes::queue::QUEUE_APPLYING.store(true, Ordering::SeqCst);
+                        let host = silvernia_core::host::select_host();
+                        let env = silvernia_core::writes::engine::WriteEnv::new(&ctx, host.as_ref());
+                        let summary = silvernia_core::writes::engine::flush_queue(&env, "game-exit");
+                        let applied = summary.get("applied").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let failed = summary.get("failed").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if applied > 0 || failed > 0 {
+                            use tauri::Emitter;
+                            let _ = handle.emit("silver:mod-queue-applied", &summary);
+                        }
+                        silvernia_core::writes::queue::QUEUE_APPLYING.store(false, Ordering::SeqCst);
+                    }
+                });
+            }
             app.manage(webtabs::WebTabs(std::sync::Mutex::new(std::collections::HashMap::new())));
             webtabs::setup_close_cleanup(app);
             let (work_w, work_h, work_x, work_y, scale) = app

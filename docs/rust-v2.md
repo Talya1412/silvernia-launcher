@@ -51,6 +51,54 @@ crash injection (before/after tree hash equality incl. empty dirs), crash-during
 idempotency, force-disable recycle-bin preservation, and per-item regression tests.
 
 
+## Write harness (stage 2 method)
+
+`tools/contract/write.cjs`: per scenario — copy the write fixture twice, invoke the
+channel in the Electron test instance on copy1 and the Tauri app on copy2 over CDP,
+then compare normalized return value, emitted events and the full tree diff of
+profile+game+library (ignoring only declared volatile noise). Host seam
+(`crates/silvernia-core/src/host.rs`): every side effect outside the fixture
+(dialogs, spawn incl. PowerShell stdout capture, registry, shortcuts, recycle bin,
+quit, network) goes through the injectable `Host` trait; testing builds use the
+recording fake.
+
+Current status: **24/24 original scenarios MATCH** (both return and events and tree):
+apply-restart, backup-create, backup-delete, bulk-disable, extra-delete, extra-toggle,
+meta-set-hidden, meta-set-note, nexus-key, queue-flush, queue-remove-clearall,
+queue-remove-one, rename-basic, rename-notfound, set-priority, shots-delete,
+toggle-already-enabled, toggle-disable, toggle-enable, toggle-invalid, toggle-notfound,
+uninstall-enabled, uninstall-notfound, ws-dismiss. Small-channel scenarios:
+mod-preview found/notfound MATCH; error-path scenarios for mod-shortcut/pick-sources/
+pick-library added.
+
+Harness normalization notes (all narrow, documented in write.cjs):
+- copy roots (incl. JSON-escaped `\` doubled-backslash variants), epoch ms, ISO
+  timestamps, queue/extra/backup ids, snapshot folder names, `enc:` DPAPI ciphertext
+  (non-deterministic IV even across two Electron runs), and the library-path sha256
+  digests (`<L>` — preimage is the lowercase resolved library path) are scrubbed.
+- 64-hex filenames in silver-mod-paths are path-normalized to `<H>`.
+
+Key Electron semantics the port reproduces (verified byte-exact through the harness):
+- `silver-mod-paths` files: `ZA` writer = JSON.stringify(x, null, 4) + trailing CRLF,
+  tmp+rename; `.enabled` item keys sorted, written only when the sorted set changed;
+  item key = sha256 of lowercase `JSON.stringify([name, stem])`; order-file name =
+  sha256 of lowercase `JSON.stringify([resolve(game), resolve(lib)])`; remember()
+  rebuilds the enabled set per the exclusive/toggle rules and rewrites the order file
+  for toggle/preset/archive/folder/files/delete/recover/relocate.
+- workshop-installed.json object deletion preserves insertion order (serde_json
+  preserve_order `shift_remove`, not the default swap-remove).
+- error envelopes use the Electron shapes/codes (`io` for duplicate-enable and
+  missing-mod, Vietnamese text in both slots where Electron does that).
+- apply-restart: taskkill + 15 s wait through the host seam, flush with reason
+  `apply-restart`, then the relaunch attempt. Deviation: the launcher validation
+  chain (Ni/app.conf.dat metadata, Ks region/platform match, Rh scan) is part of
+  fast-launch (P4); no launcher validates without it, so the summary carries the
+  exact Electron invalid-path launchErr instead of a real relaunch.
+- queue watcher: implemented in the app shell — 2.5 s poll, flush with reason
+  `game-exit` once the game exits, emits `silver:mod-queue-applied` when anything
+  was applied or failed; QUEUE_APPLYING/QUEUE_RESTARTING guard flags shared with
+  the channel paths (flush sets APPLYING for its own duration, as `_wsFlushQueue`).
+
 ## Channel status
 
 Registry total: 71 channels — Ported: 63, Pending: 3. Comparer (freshly recorded goldens, 2026 regression pass): state A OK=43 DIFF=2, state B OK=43 DIFF=2, state C see below — the 2 diffs in each are the proven-inherent live-network workshop drift (item counts/notice) and the workshop-detail modulus-cache miss.

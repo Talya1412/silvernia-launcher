@@ -1,0 +1,225 @@
+use super::*;
+use crate::mods::tx::NoTxFault;
+use crate::mods::{Clock, GameRunning};
+
+struct FakeRunning(bool);
+impl GameRunning for FakeRunning {
+    fn running(&self) -> bool {
+        self.0
+    }
+}
+struct FakeClock(u64);
+impl Clock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        self.0
+    }
+}
+struct FakeTrash;
+impl crate::mods::tx::TrashBin for FakeTrash {
+    fn trash(&self, path: &Path) -> ModsResult<()> {
+        let bin = path.parent().unwrap().join(".fake-trash");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = path.file_name().unwrap();
+        std::fs::rename(path, bin.join(name)).map_err(|e| ModsError::Io(e.to_string()))
+    }
+}
+
+fn base_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "sln-ti-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos()
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+struct Fixture {
+    base: PathBuf,
+    game_root: PathBuf,
+    library: PathBuf,
+    ud: PathBuf,
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let base = base_dir(tag);
+    let game_root = base.join("game");
+    let paks = game_root.join("SilverPalace").join("Content").join("Paks");
+    std::fs::create_dir_all(&paks).unwrap();
+    std::fs::create_dir_all(game_root.join("SilverPalace").join("Binaries").join("Win64")).unwrap();
+    std::fs::write(game_root.join("SilverPalaceClient.exe"), b"x").unwrap();
+    let library = base.join("game.ToolboxMods");
+    std::fs::create_dir_all(&library).unwrap();
+    let ud = base.join("ud");
+    std::fs::create_dir_all(&ud).unwrap();
+    Fixture { base, game_root, library, ud }
+}
+
+fn add_lib_mod(fx: &Fixture, name: &str, stem: &str, pure: bool) {
+    let dir = fx.library.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{}.pak", stem)), format!("pak-{}", stem)).unwrap();
+    if !pure {
+        std::fs::write(dir.join(format!("{}.ucas", stem)), format!("ucas-{}", stem)).unwrap();
+        std::fs::write(dir.join(format!("{}.utoc", stem)), format!("utoc-{}", stem)).unwrap();
+    }
+}
+
+fn txrun<'a>(fx: &'a Fixture, running: &'a FakeRunning, clock: &'a FakeClock, trash: &'a FakeTrash) -> TxRun<'a> {
+    TxRun {
+        user_data: &fx.ud,
+        backup_volume_root: &fx.base,
+        game_running: running,
+        clock,
+        trash,
+        fault: &NoTxFault,
+    }
+}
+
+fn deployed(fx: &Fixture, hot: bool) -> PathBuf {
+    fx.game_root.join("SilverPalace").join("Content").join("Paks").join(if hot { PAKS_AURORA } else { PAKS_NORMAL })
+}
+
+fn env_for<'a>(fx: &Fixture, run: TxRun<'a>) -> TiEnv<'a> {
+    TiEnv::new(&fx.game_root, fx.library.clone(), run).unwrap()
+}
+
+fn setup(fx: &Fixture) -> (FakeRunning, FakeClock, FakeTrash) {
+    (FakeRunning(false), FakeClock(1), FakeTrash)
+}
+
+#[test]
+fn enable_normal_copies_pak_set() {
+    let fx = fixture("en1");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    let dep = deployed(&fx, false).join("Alpha");
+    for ext in ["pak", "ucas", "utoc"] {
+        assert!(dep.join(format!("Alpha_10_P.{}", ext)).exists(), "missing {}", ext);
+    }
+    assert_eq!(std::fs::read(dep.join("Alpha_10_P.pak")).unwrap(), b"pak-Alpha_10_P");
+    assert!(fx.library.join("Alpha").join("Alpha_10_P.pak").exists());
+    assert!(!fx.game_root.join(format!(".sp-enable-{}-Alpha", std::process::id())).exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn enable_pure_pak_goes_to_splocal() {
+    let fx = fixture("en2");
+    add_lib_mod(&fx, "Beta", "Beta_99_P", true);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Beta", None).unwrap();
+    let sp = fx
+        .game_root
+        .join("SilverPalace")
+        .join("Mods")
+        .join("SpLocalContent")
+        .join("Content")
+        .join("Paks")
+        .join("WindowsClient")
+        .join("Beta_99_P.pak");
+    assert!(sp.exists(), "pure pak in SpLocalContent");
+    assert!(fx.game_root.join("SilverPalace").join("Mods").join("SpLocalContent").join("SpLocalContent.uplugin").exists());
+    assert!(!deployed(&fx, false).join("Beta").exists(), "not in deployed root");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn disable_normal_removes_deployed() {
+    let fx = fixture("dis1");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    env.disable_or_delete("Alpha", false).unwrap();
+    assert!(!deployed(&fx, false).join("Alpha").exists());
+    assert!(fx.library.join("Alpha").exists(), "library copy kept on disable");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn disable_hot_renames_to_disabled() {
+    let fx = fixture("dis2");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    std::fs::write(fx.game_root.join(HOT_RELOAD_MARK), HOT_RELOAD_RECORD).unwrap();
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    assert!(env.hot());
+    env.enable("Alpha", None).unwrap();
+    let dep = deployed(&fx, true).join("Alpha");
+    assert!(dep.join("Alpha_10_P.pak").exists(), "enabled in aurora dir when hot");
+    env.disable_or_delete("Alpha", false).unwrap();
+    assert!(!dep.join("Alpha_10_P.pak").exists());
+    assert!(dep.join("Alpha_10_P.pak.disabled").exists(), "renamed, not removed");
+    env.enable("Alpha", None).unwrap();
+    assert!(dep.join("Alpha_10_P.pak").exists());
+    assert!(!dep.join("Alpha_10_P.pak.disabled").exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn delete_trashes_library_and_removes_deployed() {
+    let fx = fixture("del1");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    env.disable_or_delete("Alpha", true).unwrap();
+    assert!(!fx.library.join("Alpha").exists(), "library trashed");
+    assert!(fx.library.join(".fake-trash").join("Alpha").exists(), "in bin");
+    assert!(!deployed(&fx, false).join("Alpha").exists(), "deployed removed");
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn disable_refuses_changed_copy() {
+    let fx = fixture("dis3");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    std::fs::write(deployed(&fx, false).join("Alpha").join("Alpha_10_P.pak"), b"tampered").unwrap();
+    let res = env.disable_or_delete("Alpha", false);
+    assert!(res.is_err(), "changed copy refuses: {:?}", res);
+    assert!(deployed(&fx, false).join("Alpha").exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn move_folder_moves_both_copies() {
+    let fx = fixture("mv1");
+    add_lib_mod(&fx, "Alpha", "Alpha_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    env.move_folder("Alpha", "outfits").unwrap();
+    assert!(fx.library.join("outfits").join("Alpha").join("Alpha_10_P.pak").exists());
+    assert!(deployed(&fx, false).join("outfits").join("Alpha").join("Alpha_10_P.pak").exists());
+    assert!(!fx.library.join("Alpha").exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn stem_clash_blocks_enable() {
+    let fx = fixture("clash1");
+    add_lib_mod(&fx, "Alpha", "Shared_10_P", false);
+    add_lib_mod(&fx, "Beta", "Shared_10_P", false);
+    let (running, clock, trash) = setup(&fx);
+    let run = txrun(&fx, &running, &clock, &trash);
+    let env = env_for(&fx, run);
+    env.enable("Alpha", None).unwrap();
+    let res = env.enable("Beta", None);
+    assert!(res.is_err(), "same-stem enabled mod blocks: {:?}", res);
+    let _ = std::fs::remove_dir_all(&fx.base);
+}

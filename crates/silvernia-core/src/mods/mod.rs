@@ -8,6 +8,9 @@ pub mod loadouts;
 pub mod plan;
 pub mod queue;
 pub mod tx;
+pub mod modpaths;
+pub mod ti;
+pub mod tiops;
 pub mod units;
 pub mod updates;
 

@@ -5,13 +5,15 @@ edition = "2021"
 description = "Silvernia core library: game detection, status, config, workshop, diagnostics, mods engine"
 
 [dependencies]
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
 ureq = { version = "3", features = ["json"] }
 ed25519-dalek = { version = "2", features = ["pkcs8"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 sevenz-rust = "0.6"
 sha2 = "0.10"
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 unicode-normalization = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

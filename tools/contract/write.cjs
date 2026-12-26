@@ -1,0 +1,601 @@
+// Differential write-test harness (V2_STAGE2 Method).
+// Copies the fixture twice, runs one write call in the Electron test instance
+// (copy 1) and the Tauri app (copy 2), then compares:
+//   (a) the normalized return value
+//   (b) events emitted during the call
+//   (c) the full tree diff (path/sha256/deletions) of profile+game+library,
+//       ignoring journal/receipt folders (.silvernia-tx, silver/mods-v2)
+// usage:
+//   node write.cjs <scenario.json> [--keep]
+// scenario json:
+//   { "name": "...", "channel": "silver:workshop-toggle", "args": {...},
+//     "repeat": 1, "gameRunning": false,
+//     "fixtureProfile": "<abs>", "fixtureGame": "<abs path of fakegame parent>",
+//     "electronExe": "<abs>", "tauriExe": "<abs>", "workDir": "<abs>" }
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, execSync } = require('child_process');
+const http = require('http');
+
+const KEEP = process.argv.includes('--keep');
+const scenarioPath = process.argv[2];
+if (!scenarioPath) {
+  console.error('usage: node write.cjs <scenario.json> [--keep]');
+  process.exit(2);
+}
+const SC = JSON.parse(fs.readFileSync(scenarioPath, 'utf8'));
+
+const playwrightPath = path.join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');
+const { chromium } = require(playwrightPath);
+
+function log(...a) {
+  console.log('[write]', ...a);
+}
+
+function rimraf(p) {
+  fs.rmSync(p, { recursive: true, force: true });
+}
+
+function copyDir(src, dst) {
+  fs.cpSync(src, dst, { recursive: true, verbatimSymlinks: false });
+}
+
+function sha256File(p) {
+  return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+}
+
+// hash with content normalization for utf-8 text: timestamps/copy-paths/ids inside
+// json/ini/cfg/txt files legitimately differ between runs (different times, copy roots);
+// binary files are hashed raw.
+function sha256FileNorm(p, copyRoot) {
+  const buf = fs.readFileSync(p);
+  let text = null;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    return sha256File(p);
+  }
+  const norm = normalize(text, copyRoot);
+  return crypto.createHash('sha256').update(norm, 'utf8').digest('hex');
+}
+
+// walk a tree -> map relPath(lower, '/'-separated) -> {sha, size}
+function treeMap(root, ignore) {
+  const out = new Map();
+  const walk = (dir, rel) => {
+    let ents;
+    try {
+      ents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      const full = path.join(dir, e.name);
+      const r = rel ? rel + '/' + e.name : e.name;
+      const rlow = r.toLowerCase();
+      if (ignore.some((ig) => rlow.includes(ig))) continue;
+      if (e.isDirectory()) {
+        walk(full, r);
+      } else if (e.isFile()) {
+        let sha = '';
+        try {
+          sha = sha256FileNorm(full, root);
+        } catch {
+          sha = '<unreadable>';
+        }
+        const rnorm = normalize(rlow, root).replace(/\b[0-9a-f]{64}\b/g, '<H>');
+        out.set(rnorm, { sha, size: fs.statSync(full).size, rel: r });
+      }
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+function treeDiff(map1, map2) {
+  const diffs = [];
+  for (const [k, v1] of map1) {
+    const v2 = map2.get(k);
+    if (!v2) {
+      diffs.push({ kind: 'only-in-electron', path: v1.rel });
+    } else if (v1.sha !== v2.sha) {
+      diffs.push({ kind: 'content-diff', path: v1.rel, sha1: v1.sha.slice(0, 12), sha2: v2.sha.slice(0, 12) });
+    }
+  }
+  for (const [k, v2] of map2) {
+    if (!map1.has(k)) diffs.push({ kind: 'only-in-tauri', path: v2.rel });
+  }
+  return diffs;
+}
+
+// sha256 digests that depend on the copy path: the ".enabled" file stores
+// sha256(resolved-library-path-lowercase) as its "library" field, so equal
+// behavior still yields different bytes per copy. scrub exactly these.
+function libDigests(copyRoot) {
+  const out = [];
+  try {
+    const gp = path.join(copyRoot, 'game');
+    const gameSub = fs.readdirSync(gp).find((d) => fs.existsSync(path.join(gp, d, 'SilverPalace'))) || 'Silver Palace';
+    const lib = path.join(copyRoot, 'game', gameSub + '.ToolboxMods');
+    // Electron preimage verified empirically: the whole resolved path lowercased
+    // (drive letter included), backslash separators.
+    const res = lib.replace(/\//g, '\\').replace(/[\\/]+$/, '').toLowerCase();
+    out.push(crypto.createHash('sha256').update(Buffer.from(res)).digest('hex'));
+  } catch {}
+  return out;
+}
+
+// normalize a json value for comparison: scrub copy roots, timestamps, ids
+function normalize(v, copyRoot) {
+  if (typeof v === 'string') {
+    let s = v;
+    for (const root of [copyRoot, copyRoot.toLowerCase(), copyRoot.replace(/\\/g, '/'), copyRoot.replace(/\\/g, '\\\\'), copyRoot.toLowerCase().replace(/\\/g, '\\\\')]) {
+      s = s.split(root).join('<C>');
+    }
+    for (const dig of libDigests(copyRoot)) {
+      s = s.split(dig).join('<L>');
+    }
+    s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g, '<TS>');
+    s = s.replace(/mq-[0-9a-z]+-[0-9a-z]{4}/g, '<QID>');
+    s = s.replace(/ex-[0-9a-z]+-[0-9a-z]{4}/g, '<EXID>');
+    s = s.replace(/backup-\d{8}-\d{6}(-\d+)?/g, '<BKID>');
+    s = s.replace(/\b1[6-9]\d{11}\b/g, '<MS>');
+    // safeStorage encryption is non-deterministic (fresh IV per write) - even two
+    // Electron runs never produce equal bytes; scrub ciphertext, keep the enc: prefix.
+    s = s.replace(/enc:[A-Za-z0-9+/=]+/g, 'enc:<ENC>');
+    return s;
+  }
+  if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) o[k] = normalize(x, copyRoot);
+    return o;
+  }
+  return v;
+}
+
+
+function ignoreListFiltered() {
+  let list = ignoreListForPre();
+  for (const u of (SC.unignore || [])) {
+    list = list.filter((x) => x !== u);
+  }
+  return list;
+}
+
+function ignoreListForPre() {
+  return ['.silvernia-tx', 'mods-v2', 'hostlog.jsonl',
+    'webview', 'ebwebview', 'cache', 'code cache', 'gpucache', 'dawngraphitecache',
+    'dawnwebgpuholder', 'shadercache', 'blob_storage', 'local storage', 'session storage',
+    'sessions', 'site engagement', 'shared_proto_db', 'network', 'crashpad', 'partitions',
+    'shared dictionary', 'sharedstorage', 'dips', 'devtoolsactiveport', 'local state',
+    'preferences', 'shared_db',
+    '/logs/', 'auto-repair.log', 'toolbox.log',
+    // lockfile: electron single-instance lock, timing-dependent runtime artifact.
+    // workshop-seen.json: refreshed by the startup workshop sync job (P4 scope,
+    // not a write-op output); declared volatile for this stage.
+    'lockfile', 'workshop-seen.json',
+    'agent-bridge.json'];
+}
+
+function cdpConnect(port) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + 15000;
+    const attempt = () => {
+      http
+        .get(`http://127.0.0.1:${port}/json/list`, (res) => {
+          let data = '';
+          res.on('data', (c) => (data += c));
+          res.on('end', async () => {
+            try {
+              const list = JSON.parse(data);
+              const page = list.find((t) => t.type === 'page');
+              if (!page) throw new Error('no page');
+              const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+              const ctx = browser.contexts()[0];
+              const pages = ctx.pages();
+              resolve({ browser, page: pages[0] });
+            } catch (e) {
+              if (Date.now() < deadline) setTimeout(attempt, 500);
+              else reject(e);
+            }
+          });
+        })
+        .on('error', () => {
+          if (Date.now() < deadline) setTimeout(attempt, 500);
+          else reject(new Error('cdp connect failed'));
+        });
+    };
+    attempt();
+  });
+}
+
+function killByPort(name, port) {
+  try {
+    execSync(
+      `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -like '${name}*' -and $_.CommandLine -like '*${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"`,
+      { stdio: 'ignore', shell: true }
+    );
+  } catch {}
+}
+
+async function main() {
+  const work = SC.workDir;
+  const c1 = path.join(work, 'copy1');
+  const c2 = path.join(work, 'copy2');
+  rimraf(work);
+  fs.mkdirSync(work, { recursive: true });
+
+  // layout per copy: <copy>/profile, <copy>/game/ (the fakegame parent dir,
+  // which itself holds "Silver Palace" and "Silver Palace.ToolboxMods")
+  for (const [copy, tag] of [
+    [c1, 'copy1'],
+    [c2, 'copy2'],
+  ]) {
+    fs.mkdirSync(copy, { recursive: true });
+    copyDir(SC.fixtureProfile, path.join(copy, 'profile'));
+    copyDir(SC.fixtureGame, path.join(copy, 'game'));
+    // rewrite every json file under profile that references the fixture game
+    // path, so both apps operate on the copy only (config.json, silver/config.json, ...)
+    const oldGameParent = SC.fixtureGame.replace(/\//g, '\\').toLowerCase();
+    const newGameParent = path.join(copy, 'game').toLowerCase();
+    const rewriteJsonPaths = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fp = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (!/webview|cache|storage|partitions|network|blob/i.test(e.name)) rewriteJsonPaths(fp);
+          continue;
+        }
+        if (!/\.json$/i.test(e.name)) continue;
+        let txt;
+        try {
+          txt = fs.readFileSync(fp, 'utf8');
+        } catch {
+          continue;
+        }
+        // variants: raw backslashes, json-escaped backslashes, forward slashes;
+        // case-insensitive because config stores the original casing. the json
+        // form doubles every backslash, so a plain substring gate cannot see it.
+        const rxEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escBs = (s) => s.replace(/\\/g, '\\\\');
+        let out = txt.replace(new RegExp(rxEsc(escBs(oldGameParent)), 'gi'), escBs(newGameParent));
+        out = out.replace(new RegExp(rxEsc(oldGameParent), 'gi'), newGameParent);
+        const fwOld = oldGameParent.replace(/\\/g, '/');
+        const fwNew = newGameParent.replace(/\\/g, '/');
+        out = out.replace(new RegExp(rxEsc(fwOld), 'gi'), fwNew);
+        if (out !== txt) fs.writeFileSync(fp, out);
+      }
+    };
+    rewriteJsonPaths(path.join(copy, 'profile'));
+    // also remap the lowercased keys of the games map in both config files
+    for (const cfgName of ['config.json', path.join('silver', 'config.json')]) {
+      const cfgPath = path.join(copy, 'profile', cfgName);
+      if (!fs.existsSync(cfgPath)) continue;
+      try {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        if (!cfg.games) continue;
+        const games = {};
+        for (const [k, v] of Object.entries(cfg.games)) {
+          games[k.toLowerCase().split(oldGameParent).join(newGameParent)] = v;
+        }
+        cfg.games = games;
+        fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+      } catch {}
+    }
+    // scenario-seeded files: {profile:[{rel,text|base64}], game:[...]} -- game rels are
+    // relative to the game root "<copy>/game/<gamefolder>" resolved via config key.
+    const seedRoot = (rel, val, rootDir) => {
+      const fp = path.join(rootDir, rel);
+      fs.mkdirSync(path.dirname(fp), { recursive: true });
+      if (val.base64) fs.writeFileSync(fp, Buffer.from(val.base64, 'base64'));
+      else fs.writeFileSync(fp, val.text || '', 'utf8');
+    };
+    for (const sf of (SC.seedProfile || [])) seedRoot(sf.rel, sf, path.join(copy, 'profile'));
+    for (const sf of (SC.seedGame || [])) {
+      // game root = the single "<copy>/game/<something>" dir holding SilverPalace
+      const gp = path.join(copy, 'game');
+      const sub = fs.readdirSync(gp).find((d) => fs.existsSync(path.join(gp, d, 'SilverPalace')));
+      seedRoot(sf.rel, sf, path.join(gp, sub || ''));
+    }
+    log(tag, 'prepared');
+  }
+
+  const report = { name: SC.name, channel: SC.channel, args: SC.args, sides: {} };
+
+  // launch both apps
+  const electronExe = SC.electronExe;
+  const tauriExe = SC.tauriExe;
+  killByPort('SilverniaLauncher', 9333);
+  killByPort('silvernia', 9444);
+  await new Promise((r) => setTimeout(r, 800));
+
+  const fakeproc = SC.fakeprocExe;
+  let fake1 = null;
+  if (SC.gameRunning && fakeproc) {
+    fake1 = spawn(fakeproc, [], { detached: true, stdio: 'ignore', windowsHide: true });
+    fake1.unref();
+  }
+
+  const env1 = { ...process.env };
+  delete env1.ELECTRON_RUN_AS_NODE;
+  env1.AZUR_USERDATA = path.join(c1, 'profile');
+  env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
+  const p1 = spawn(electronExe, ['--remote-debugging-port=9333'], { env: env1, detached: true, stdio: 'ignore' });
+  p1.unref();
+
+  const env2 = { ...process.env };
+  env2.AZUR_USERDATA = path.join(c2, 'profile');
+  env2.SLN_HOST_LOG = path.join(c2, 'hostlog.jsonl');
+  env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
+  env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9444';
+  env2.SP_TEST_OFFLINE = SC.offlineFlag || '';
+  const p2 = spawn(tauriExe, ['--remote-debugging-port=9444'], { env: env2, detached: true, stdio: 'ignore' });
+  p2.unref();
+
+  log('both launched, connecting CDP');
+  const [side1, side2] = await Promise.all([cdpConnect(9333), cdpConnect(9444)]);
+
+  const resolveArgs = (args, copyRoot) => {
+    // resolve harness placeholders against the side's own copy so both sides
+    // can use stable logical references to dynamic fixture state.
+    const rj = (rel) => {
+      try { return JSON.parse(fs.readFileSync(path.join(copyRoot, 'profile', rel), 'utf8')); } catch { return null; }
+    };
+    const resolveOne = (v) => {
+      if (typeof v !== 'string') return v;
+      if (v === '__firstQueueId__') { const q = rj('silver-mod-queue.json') || []; return q[0] && q[0].id || ''; }
+      if (v === '__firstExtraId__') { const l = rj('silver-extra-mods.json') || []; return l[0] && l[0].id || ''; }
+      if (v === '__firstBackupId__') {
+        const sd = path.join(copyRoot, 'profile', 'snapshots');
+        try { return fs.readdirSync(sd).filter((d) => d.startsWith('backup-')).sort()[0] || ''; } catch { return ''; }
+      }
+      return v;
+    };
+    if (typeof args === 'string') return resolveOne(args);
+    if (Array.isArray(args)) return args.map(resolveOne);
+    if (args && typeof args === 'object') { const o = {}; for (const [k, v] of Object.entries(args)) o[k] = resolveOne(v); return o; }
+    return args;
+  };
+
+  const invoke = async (page, port, copyRoot) => {
+    const effArgs = resolveArgs(SC.args, copyRoot);
+    // capture events: hook the preload event surface before invoking
+    await page.evaluate(() => {
+      window.__spEvents = [];
+      try {
+        const api = window.silver || window.spApi || window.azur;
+        if (api && typeof api.onModQueueApplied === "function") {
+          api.onModQueueApplied((payload) => window.__spEvents.push({ channel: "silver:mod-queue-applied", payload }));
+        }
+        if (api && typeof api.onModsChanged === "function") {
+          api.onModsChanged((payload) => window.__spEvents.push({ channel: "sp:toolbox:on-mods-changed", payload }));
+        }
+      } catch (e) {}
+      if (window.__TAURI__ && window.__TAURI__.event) {
+        for (const ch of ['silver:mod-queue-applied', 'sp:toolbox:on-mods-changed']) {
+          window.__TAURI__.event.listen(ch, (ev) => window.__spEvents.push({ channel: ch, payload: ev.payload }));
+        }
+      }
+    });
+    const result = await page.evaluate(
+      async ({ channel, args, repeat }) => {
+        const invokeOne = async () => {
+          // channel -> preload method on window.silver / window.toolbox.
+          // both apps expose the same preload surface (the v2 shim is 1:1),
+          // so this exercises exactly the path the UI uses.
+          const MAP = {
+            "silver:workshop-toggle": ["silver", "workshopToggle"],
+            "silver:workshop-uninstall": ["silver", "workshopUninstall"],
+            "silver:workshop-open": ["silver", "workshopOpen"],
+            "silver:workshop-dismiss": ["silver", "dismissWorkshop"],
+            "silver:workshop-nexus-key": ["silver", "workshopNexusKey"],
+            "silver:workshop-install": ["silver", "workshopInstall"],
+            "silver:mod-set-priority": ["silver", "modSetPriority"],
+            "silver:mod-rename": ["silver", "modRename"],
+            "silver:mod-bulk-action": ["silver", "modBulkAction"],
+            "silver:mod-meta-set": ["silver", "modMetaSet"],
+            "silver:mod-queue-remove": ["silver", "modQueueRemove"],
+            "silver:mod-queue-flush": ["silver", "modQueueFlush"],
+            "silver:mod-queue-apply-restart": ["silver", "modQueueApplyRestart"],
+            "silver:extra-mods-toggle": ["silver", "extraModsToggle"],
+            "silver:extra-mods-delete": ["silver", "extraModsDelete"],
+            "silver:extra-mods-import": ["silver", "extraModsImport"],
+            "silver:screenshots-delete": ["silver", "screenshotsDelete"],
+            "silver:screenshots-open-dir": ["silver", "screenshotsOpenDir"],
+            "silver:screenshot-set-cover": ["silver", "screenshotSetCover"],
+            "silver:backup-create": ["silver", "backupCreate"],
+            "silver:backup-restore": ["silver", "backupRestore"],
+            "silver:backup-delete": ["silver", "backupDelete"],
+            "silver:backup-open-dir": ["silver", "backupOpenDir"],
+            "sp:toolbox:mods": ["silver", "mods"],
+            "mods:workshop-toggle-like": ["toolbox", "modWorkshopToggleLike"]
+          };
+          const entry = MAP[channel];
+          if (!entry) throw new Error("no method mapping for " + channel);
+          const fn = window[entry[0]] && window[entry[0]][entry[1]];
+          if (typeof fn !== "function") throw new Error("method missing: " + entry[0] + "." + entry[1]);
+          return fn(args);
+        };
+        const outs = [];
+        for (let i = 0; i < (repeat || 1); i++) {
+          try {
+            outs.push({ ok: true, value: await invokeOne() });
+          } catch (e) {
+            outs.push({ ok: false, error: String((e && e.message) || e) });
+          }
+        }
+        return outs;
+      },
+      { channel: SC.channel, args: effArgs, repeat: SC.repeat || 1 }
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    const events = await page.evaluate(() => window.__spEvents || []);
+    return { result, events };
+  };
+
+  // pre-invocations (setup writes whose results are not part of the measured diff)
+  const runPre = async (page, copyRoot) => {
+    for (const pre of (SC.pre || [])) {
+      const preArgs = resolveArgs(pre.args, copyRoot);
+      await page.evaluate(async ({ channel, args }) => {
+        const MAP = {
+          "silver:workshop-toggle": ["silver", "workshopToggle"],
+          "silver:workshop-uninstall": ["silver", "workshopUninstall"],
+          "silver:backup-create": ["silver", "backupCreate"],
+          "silver:backup-restore": ["silver", "backupRestore"],
+          "silver:backup-delete": ["silver", "backupDelete"],
+          "silver:mod-meta-set": ["silver", "modMetaSet"],
+          "silver:mod-rename": ["silver", "modRename"],
+          "silver:mod-bulk-action": ["silver", "modBulkAction"],
+          "silver:mod-set-priority": ["silver", "modSetPriority"],
+          "silver:extra-mods-toggle": ["silver", "extraModsToggle"],
+          "silver:extra-mods-delete": ["silver", "extraModsDelete"],
+          "silver:mod-queue-remove": ["silver", "modQueueRemove"],
+          "silver:mod-queue-flush": ["silver", "modQueueFlush"]
+        };
+        const e2 = MAP[channel];
+        if (!e2) throw new Error('pre: no mapping ' + channel);
+        return window[e2[0]][e2[1]](args);
+      }, { channel: pre.channel, args: preArgs });
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  };
+  log('pre-invoking setup writes');
+  await runPre(side1.page, c1);
+  await runPre(side2.page, c2);
+  await new Promise((r) => setTimeout(r, 1000));
+
+  // snapshot the pre-invoke trees (after app startup settles)
+  await new Promise((r) => setTimeout(r, 1500));
+  const preIgnore = ignoreListFiltered();
+  report.sides.electron = { treeBefore: treeMap(c1, preIgnore) };
+  report.sides.tauri = { treeBefore: treeMap(c2, preIgnore) };
+  log('invoking in electron (copy1)');
+  const r1 = await invoke(side1.page, 9333, c1);
+  report.sides.electron = { ...r1, treeBefore: report.sides.electron.treeBefore };
+  log('invoking in tauri (copy2)');
+  const r2 = await invoke(side2.page, 9444, c2);
+  report.sides.tauri = { ...r2, treeBefore: report.sides.tauri.treeBefore };
+
+  // shut both down before tree diff (flush writes)
+  killByPort('SilverniaLauncher', 9333);
+  killByPort('silvernia', 9444);
+  try {
+    await side1.browser.close();
+  } catch {}
+  try {
+    await side2.browser.close();
+  } catch {}
+  if (fake1) {
+    try {
+      execSync('powershell -NoProfile -Command "Get-Process SilverPalaceClient-Win64-Shipping -ErrorAction SilentlyContinue | Stop-Process -Force"', { stdio: 'ignore' });
+    } catch {}
+  }
+  await new Promise((r) => setTimeout(r, 1500));
+
+  // (a) compare normalized return values
+  const normE = normalize(report.sides.electron.result, c1);
+  const normT = normalize(report.sides.tauri.result, c2);
+  const returnEqual = JSON.stringify(normE) === JSON.stringify(normT);
+  // (b) compare events
+  const evE = normalize(report.sides.electron.events, c1);
+  const evT = normalize(report.sides.tauri.events, c2);
+  const eventsEqual = JSON.stringify(evE) === JSON.stringify(evT);
+  // (c) tree diff of write-caused changes only:
+  //   for each side, the change-set = files created/modified/deleted by the invoke.
+  //   sets of changed paths must match; content of changed files is compared
+  //   after normalization (paths + timestamps scrubbed), so volatile-but-identical
+  //   rewrites pass while genuinely different bytes fail.
+  const changedSet = (before, after) => {
+    const out = new Map();
+    for (const [k, v] of after) {
+      const b = before.get(k);
+      if (!b || b.sha !== v.sha) out.set(k, { kind: b ? 'modified' : 'created', sha: v.sha, rel: v.rel });
+    }
+    for (const [k, v] of before) {
+      if (!after.has(k)) out.set(k, { kind: 'deleted', sha: '', rel: v.rel });
+    }
+    return out;
+  };
+  const postIgnore = ignoreListFiltered();
+  const map1 = treeMap(c1, postIgnore);
+  const map2 = treeMap(c2, postIgnore);
+  const cs1 = changedSet(report.sides.electron.treeBefore, map1);
+  const cs2 = changedSet(report.sides.tauri.treeBefore, map2);
+  const diffs = [];
+  for (const [k, v1] of cs1) {
+    const v2 = cs2.get(k);
+    if (!v2) diffs.push({ kind: 'change-only-in-electron', path: v1.rel, change: v1.kind });
+    else if (v1.kind !== v2.kind) diffs.push({ kind: 'change-kind-diff', path: v1.rel, e: v1.kind, t: v2.kind });
+    else if (v1.sha !== v2.sha && v1.kind !== 'deleted') {
+      // content differs -- compare normalized text for json/text-like files
+      const p1 = require('path').join(c1, v1.rel);
+      const p2 = require('path').join(c2, v2.rel);
+      let tdiff = null;
+      try {
+        const raw1 = fs.readFileSync(p1);
+        const raw2 = fs.readFileSync(p2);
+        const isText = (b) => !b.slice(0, 8000).includes(0);
+        if (isText(raw1) && isText(raw2)) {
+          const n1 = normalize(raw1.toString('utf8'), c1);
+          const n2 = normalize(raw2.toString('utf8'), c2);
+          if (n1 === n2) tdiff = 'normalized-equal';
+        }
+      } catch {}
+      if (tdiff === 'normalized-equal') continue;
+      const dbg = {};
+      try {
+        const raw1 = fs.readFileSync(p1);
+        const raw2 = fs.readFileSync(p2);
+        if (!raw1.slice(0, 8000).includes(0) && !raw2.slice(0, 8000).includes(0)) {
+          const n1 = normalize(raw1.toString('utf8'), c1);
+          const n2 = normalize(raw2.toString('utf8'), c2);
+          let pos = -1;
+          for (let i = 0; i < Math.min(n1.length, n2.length); i++) {
+            if (n1[i] !== n2[i]) { pos = i; break; }
+          }
+          dbg.normFirstDiff = pos;
+          dbg.normLen = [n1.length, n2.length];
+          dbg.n1snip = n1.slice(Math.max(0, pos - 40), pos + 90);
+          dbg.n2snip = n2.slice(Math.max(0, pos - 40), pos + 90);
+        }
+      } catch {}
+      diffs.push({ kind: 'content-diff', path: v1.rel, sha1: v1.sha.slice(0, 12), sha2: v2.sha.slice(0, 12), ...dbg });
+    }
+  }
+  for (const [k, v2] of cs2) {
+    if (!cs1.has(k)) diffs.push({ kind: 'change-only-in-tauri', path: v2.rel, change: v2.kind });
+  }
+
+  report.compare = {
+    returnEqual,
+    eventsEqual,
+    treeDiffCount: diffs.length,
+    treeDiffs: diffs.slice(0, 80),
+    normElectron: normE,
+    normTauri: normT,
+    eventsElectron: evE,
+    eventsTauri: evT,
+  };
+  const verdict = returnEqual && eventsEqual && diffs.length === 0 ? 'MATCH' : 'DIFF';
+  report.verdict = verdict;
+  const outPath = path.join(work, 'write-report.json');
+  fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
+  console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} report=${outPath}`);
+  if (!KEEP) {
+    // keep the report, drop the copies
+    const rep = fs.readFileSync(outPath, 'utf8');
+    const keepDir = path.join(process.env.TEMP || '.', 'sln-write-reports');
+    fs.mkdirSync(keepDir, { recursive: true });
+    fs.writeFileSync(path.join(keepDir, `${SC.name || 'scenario'}-report.json`), rep);
+    rimraf(work);
+    console.log(`WRITE-HARNESS cleanup done (report copied to ${keepDir})`);
+  }
+  process.exit(verdict === 'MATCH' ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error('WRITE-HARNESS-ERROR', e);
+  process.exit(2);
+});

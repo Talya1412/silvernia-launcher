@@ -83,6 +83,11 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
+
+pub fn encrypt_base64(data: &[u8]) -> Option<String> {
+    encrypt_bytes(data).map(|v| b64_encode(&v))
+}
+
 pub fn available() -> bool {
     if !cfg!(target_os = "windows") {
         return false;

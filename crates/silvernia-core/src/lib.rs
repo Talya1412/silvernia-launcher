@@ -26,6 +26,8 @@ pub mod smartdetect;
 pub mod shots;
 
 pub mod mods;
+pub mod host;
+pub mod writes;
 
 pub mod syncextra;
 

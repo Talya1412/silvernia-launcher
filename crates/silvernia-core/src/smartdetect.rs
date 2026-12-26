@@ -286,3 +286,63 @@ pub fn smart_detect(user_data: &Path) -> Value {
     let arr: Vec<Value> = results.iter().map(|c| to_json(c)).collect();
     json!({"best": best, "candidates": arr})
 }
+
+/// `sp:toolbox:detect` — Electron handler merge: base `core.detect()` results
+/// first, then smart-detect candidates not already present (dedup by lowercase
+/// dir). Base detect validates remembered paths (config gameExe + current game)
+/// and in Electron additionally scans launcher system sources via `Th`; here the
+/// smart scan covers those same sources (registry/config/running processes), so
+/// base contributes the validated remembered entries and smart contributes the
+/// system-wide scan.
+pub fn toolbox_detect(user_data: &Path, remembered: &[String]) -> Value {
+    let mut merged: Vec<Value> = vec![];
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rem in remembered {
+        if rem.is_empty() {
+            continue;
+        }
+        let exe = PathBuf::from(rem);
+        if !exe.is_file() {
+            continue;
+        }
+        // remembered entries may be either the launcher exe or the client exe;
+        // dir is the game root (parent of SilverPalaceClient.exe) or the
+        // Silver Palace folder containing the client.
+        let dir = if exe.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some("silverpalaceclient.exe".into()) {
+            exe.parent().map(|p| p.to_path_buf())
+        } else {
+            exe.parent().map(|p| p.join("Silver Palace"))
+        };
+        let Some(dir) = dir else { continue };
+        if !dir.is_dir() {
+            continue;
+        }
+        let key = dir.to_string_lossy().to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.insert(key);
+        merged.push(json!({
+            "exe": exe.to_string_lossy().replace('/', "\\"),
+            "dir": dir.to_string_lossy().replace('/', "\\"),
+            "source": {"zh": "已记住的位置", "en": "Vị trí đã lưu"},
+        }));
+    }
+    let extra = smart_detect(user_data);
+    for c in extra.get("candidates").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let k = c.get("dir").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        if k.is_empty() || seen.contains(&k) {
+            continue;
+        }
+        seen.insert(k);
+        merged.push(json!({
+            "exe": c.get("gameExe"),
+            "dir": c.get("dir"),
+            "source": c.get("source"),
+            "launcher": c.get("launcherExe"),
+            "region": "global",
+            "channel": "official",
+        }));
+    }
+    json!(merged)
+}

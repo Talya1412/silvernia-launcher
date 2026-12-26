@@ -1,0 +1,267 @@
+//! Port of the Electron `tI` mod-action engine (1.7.6.11) onto the
+//! transactional engine. On-disk results match Electron exactly:
+//!  - enable hardlinks/copies the pak set into Content/Paks/<AuroraMods|
+//!    SilverPalaceMods>/<folder>/<name> via a temp dir + atomic rename;
+//!    pure-pak mods instead hardlink into Mods/SpLocalContent.
+//!  - disable in hot-reload (Everlight) mode renames the .pak to .pak.disabled;
+//!    otherwise the deployed copy is removed.
+//!  - delete moves the library copy to the recycle bin and removes deployed.
+//! All filesystem mutations go through run_tx. Inode identity hardlinks are
+//! observably equivalent to verified copies for every check Electron performs
+//! (sha256 fallback), so CopyVerified is used; declared difference.
+use super::tx::{run_tx, FsOp, TxRun};
+use super::{ModsError, ModsResult};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+pub const PAKS_NORMAL: &str = "SilverPalaceMods";
+pub const PAKS_AURORA: &str = "AuroraMods";
+pub const HOT_RELOAD_MARK: &str = ".sp-hot-reload";
+pub const HOT_RELOAD_RECORD: &str = "Silver Palace Toolbox / Aurora 2.4.0";
+pub const BILI_STARTUP_STEM: &str = "Z_LuaAppOld_21474835_P";
+pub const PREVIEW_RE: &str = r"(?i)^preview_SP\.(png|jpe?g|webp|gif|bmp)$";
+pub const PAK_EXTS: [&str; 3] = [".pak", ".ucas", ".utoc"];
+
+pub fn is_preview_name(n: &str) -> bool {
+    let low = n.to_lowercase();
+    if !low.starts_with("preview_sp.") {
+        return false;
+    }
+    matches!(
+        low.rsplit('.').next().unwrap_or(""),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    )
+}
+
+pub fn is_bili_startup(stem: &str) -> bool {
+    stem.eq_ignore_ascii_case(BILI_STARTUP_STEM)
+}
+
+/// `vi`: a valid pak set — 1..=3 files, unique extensions incl .pak,
+/// all in one dir sharing one lowercase stem.
+pub fn vi_valid_set(files: &[PathBuf]) -> bool {
+    if files.is_empty() || files.len() > 3 {
+        return false;
+    }
+    let mut exts = std::collections::HashSet::new();
+    let mut stems = std::collections::HashSet::new();
+    for f in files {
+        let ext = format!(".{}", f.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default());
+        if !PAK_EXTS.contains(&ext.as_str()) {
+            return false;
+        }
+        if !exts.insert(ext) {
+            return false;
+        }
+        let dir = f.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let stem = f.file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        stems.insert(format!("{}/{}", dir.to_string_lossy(), stem));
+    }
+    exts.contains(".pak") && stems.len() == 1
+}
+
+/// `We`: collect pak-set files directly inside a dir; symlinks are rejected.
+pub fn collect_set(dir: &Path) -> ModsResult<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return Ok(out),
+    };
+    for ent in rd.flatten() {
+        let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
+        if ft.is_symlink() {
+            return Err(ModsError::Invalid("Mod không được chứa liên kết tượng trưng (symlink).".into()));
+        }
+        if ft.is_file() {
+            let name = ent.file_name().to_string_lossy().to_lowercase();
+            let ext = format!(".{}", name.rsplit('.').next().unwrap_or(""));
+            if PAK_EXTS.contains(&ext.as_str()) {
+                out.push(ent.path());
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+pub fn sha256_file(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let md = f.metadata().ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    if std::io::copy(&mut f, &mut h).is_err() {
+        return None;
+    }
+    Some(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// `gA`: real directory (not symlink/junction)
+pub fn is_real_dir(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => m.is_dir() && !m.file_type().is_symlink() && !is_reparse(p),
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_reparse(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => m.file_attributes() & 0x400 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_reparse(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// `AA`: exists (lstat)
+pub fn lexists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// `yi(libfiles, deployed_dir, incl_sidecar_json, disabled_suffix)`:
+/// deployed dir contents are exactly the library files — count matches and
+/// every library file has a same-name deployed counterpart with equal sha256.
+/// (Electron fast-paths on dev/ino hardlink identity then falls back to sha256;
+/// the sha256 check alone is equivalent for content equality.)
+pub fn deployed_matches(lib_files: &[PathBuf], deployed: &Path, incl_sidecar: bool, disabled_suffix: bool) -> bool {
+    if lib_files.is_empty() || !is_real_dir(deployed) {
+        return false;
+    }
+    let ents: Vec<_> = match std::fs::read_dir(deployed) {
+        Ok(rd) => rd.flatten().collect(),
+        Err(_) => return false,
+    };
+    if ents.iter().any(|e| !e.file_type().map(|t| t.is_file()).unwrap_or(false)) {
+        return false;
+    }
+    let mut expect: Vec<(String, String)> = Vec::new(); // (deployed-file-name lowercase, sha)
+    for f in lib_files {
+        let sha = match sha256_file(f) {
+            Some(s) => s,
+            None => return false,
+        };
+        let base = f.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let suffix = disabled_suffix && base.ends_with(".pak");
+        expect.push((if suffix { format!("{}.disabled", base) } else { base }, sha));
+    }
+    if incl_sidecar {
+        // tags.json / .qaqm-dx12-pak.json sidecars in the library dir join the set
+        if let Some(libdir) = lib_files[0].parent() {
+            for e in ents.iter() {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                if n == ".qaqm-dx12-pak.json" || n == "tags.json" {
+                    let side = libdir.join(&n);
+                    match sha256_file(&side) {
+                        Some(sha) => expect.push((n, sha)),
+                        None => return false,
+                    }
+                }
+            }
+        }
+    }
+    if ents.len() != expect.len() {
+        return false;
+    }
+    for (name, sha) in &expect {
+        let fp = deployed.join(name);
+        if !fp.is_file() {
+            return false;
+        }
+        match sha256_file(&fp) {
+            Some(s) if &s == sha => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub struct TiGame {
+    pub root: PathBuf,
+    pub bin_dir: PathBuf,
+    pub project_dir: PathBuf,
+}
+
+impl TiGame {
+    pub fn new(root: &Path) -> Self {
+        let project_dir = root.join("SilverPalace");
+        let bin_dir = project_dir.join("Binaries").join("Win64");
+        TiGame { root: root.to_path_buf(), bin_dir, project_dir }
+    }
+    pub fn paks(&self) -> PathBuf {
+        self.project_dir.join("Content").join("Paks")
+    }
+    /// `Ye`: hot-reload mode active — the marker file exists with the exact record content
+    pub fn hot_reload(&self) -> ModsResult<bool> {
+        let mark = self.root.join(HOT_RELOAD_MARK);
+        if !lexists(&mark) {
+            return Ok(false);
+        }
+        let content = std::fs::read(&mark).unwrap_or_default();
+        if content != HOT_RELOAD_RECORD.as_bytes() {
+            return Err(ModsError::Invalid(format!("Unrecognized hot reload record. Check {}", mark.display())));
+        }
+        Ok(true)
+    }
+    pub fn deployed_root(&self, hot: bool) -> PathBuf {
+        self.paks().join(if hot { PAKS_AURORA } else { PAKS_NORMAL })
+    }
+
+    /// `_I`: AuroraMods is an external symlink (legacy migration state)
+    pub fn aurora_is_link(&self) -> bool {
+        let p = self.paks().join(PAKS_AURORA);
+        std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink() || is_reparse(&p)).unwrap_or(false)
+    }
+    pub fn sp_local_paks(&self) -> PathBuf {
+        self.project_dir.join("Mods").join("SpLocalContent").join("Content").join("Paks").join("WindowsClient")
+    }
+    pub fn sp_local_plugin(&self) -> PathBuf {
+        self.project_dir.join("Mods").join("SpLocalContent").join("SpLocalContent.uplugin")
+    }
+}
+
+pub const SP_LOCAL_PLUGIN_JSON: &str = "{\"FileVersion\":3,\"Version\":1,\"VersionName\":\"1.0\",\"FriendlyName\":\"SpLocalContent\",\"Category\":\"Mod\",\"CanContainContent\":true,\"EnabledByDefault\":true}";
+
+/// mod path within library or deployed root: [folder/]name — port of Electron J()
+pub fn inside(root: &Path, folder: &str, name: &str) -> ModsResult<PathBuf> {
+    for seg in name.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
+        }
+    }
+    if !folder.is_empty() {
+        for seg in folder.split(['/', '\\']) {
+            if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+                return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
+            }
+        }
+    }
+    let base = if folder.is_empty() { root.to_path_buf() } else { root.join(folder) };
+    let joined = base.join(name);
+    let rootlow = root.to_string_lossy().to_lowercase();
+    let jlow = joined.to_string_lossy().to_lowercase();
+    if !(jlow == rootlow || jlow.starts_with(&format!("{}{}", rootlow, std::path::MAIN_SEPARATOR))) {
+        return Err(ModsError::Invalid("Đường dẫn tệp vượt ra ngoài thư mục được quản lý.".into()));
+    }
+    Ok(joined)
+}
+
+/// `_spIsPurePak`
+pub fn is_pure_pak(files: &[PathBuf]) -> bool {
+    files.len() == 1 && files[0].extension().map(|x| x.to_string_lossy().eq_ignore_ascii_case("pak")).unwrap_or(false)
+}
+
+/// `_spPureMatch`: the pure pak in SpLocalContent is the same content
+pub fn pure_match(game: &TiGame, src: &Path) -> bool {
+    let dst = game.sp_local_paks().join(src.file_name().map(|x| x.to_os_string()).unwrap_or_default());
+    match (sha256_file(src), sha256_file(&dst)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
