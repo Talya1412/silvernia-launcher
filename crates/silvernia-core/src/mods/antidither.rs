@@ -68,6 +68,9 @@ pub fn inject(ti: &TiEnv, run: &TxRun, resources: &Resources) -> ModsResult<bool
 }
 
 fn write_marker(marker: &Path) {
+    if super::has_reparse_ancestor_or_target(marker) {
+        return;
+    }
     // wx semantics: never overwrite an existing marker
     if super::ti::lexists(marker) {
         return;

@@ -380,18 +380,13 @@ pub fn app_update_prefs_get(ctx: &Ctx) -> Value {
 pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
     let silver = ctx.silver_dir();
     let logs_dir = silver.join("logs");
-    if crate::mods::is_reparse_point(&ctx.user_data)
-        || crate::mods::is_reparse_point(&silver)
-        || crate::mods::is_reparse_point(&logs_dir)
-    {
+    let log = logs_dir.join("toolbox.log");
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
         return;
     }
-    let log = logs_dir.join("toolbox.log");
     let _ = std::fs::create_dir_all(&logs_dir);
-    if let Ok(md) = std::fs::symlink_metadata(&log) {
-        if md.file_type().is_symlink() || crate::mods::is_reparse_point(&log) {
-            return;
-        }
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
+        return;
     }
     let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut lines = vec![];
@@ -435,6 +430,9 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
 ", ts, l));
     }
     use std::io::Write;
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
+        return;
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
         let _ = f.write_all(out.as_bytes());
     }

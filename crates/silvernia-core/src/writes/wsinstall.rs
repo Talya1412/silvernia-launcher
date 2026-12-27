@@ -284,11 +284,15 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
                 .map(|x| x.to_string_lossy().eq_ignore_ascii_case("pak"))
                 .unwrap_or(false);
             let (src, raw_dir) = if is_raw_pak {
-                let rd = std::env::temp_dir().join(format!("sp-rawpak-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000));
+                static RAWPAK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = RAWPAK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let rd = std::env::temp_dir().join(format!("sp-rawpak-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), seq));
                 let sub = rd.join(archive_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
-                let _ = std::fs::create_dir_all(&sub);
                 let dst = sub.join(archive_path.file_name().unwrap());
-                let _ = std::fs::copy(&archive_path, &dst);
+                if !crate::mods::has_reparse_ancestor_or_target(&archive_path) && !crate::mods::has_reparse_ancestor_or_target(&dst) {
+                    let _ = std::fs::create_dir_all(&sub);
+                    let _ = std::fs::copy(&archive_path, &dst);
+                }
                 (sub, Some(rd))
             } else {
                 (archive_path.clone(), None)

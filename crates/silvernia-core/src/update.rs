@@ -526,7 +526,7 @@ pub fn app_update_apply_with(
     let Ok(md) = std::fs::symlink_metadata(fp_path) else {
         return Err("No downloaded update binary found.".into());
     };
-    if md.file_type().is_symlink() || crate::mods::is_reparse_point(fp_path) || !md.is_file() {
+    if md.file_type().is_symlink() || crate::mods::has_reparse_ancestor_or_target(fp_path) || !md.is_file() {
         return Err("No downloaded update binary found.".into());
     }
     let _ = std::fs::create_dir_all(stage);

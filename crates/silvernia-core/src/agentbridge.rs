@@ -318,6 +318,14 @@ fn key_encrypted(fp: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+fn write_user_json_safe(user_data: &std::path::Path, filename: &str, state: &Value) -> std::io::Result<()> {
+    let fp = user_data.join(filename);
+    if crate::mods::has_reparse_ancestor_or_target(&fp) {
+        return Err(std::io::Error::other("refusing to write json through symlink or reparse point"));
+    }
+    crate::writes::engine::atomic_write(&fp, serde_json::to_string_pretty(state).unwrap_or_default().as_bytes())
+}
+
 pub fn start(ctx: Ctx) {
     if !prefs_enabled(&ctx) {
         if let Ok(mut g) = slot().lock() {
@@ -360,7 +368,7 @@ pub fn start(ctx: Ctx) {
         "startedAt": started_at,
     });
     let _ = std::fs::create_dir_all(ctx.user_data.as_path());
-    let _ = std::fs::write(ctx.user_data.join("agent-bridge.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
+    let _ = write_user_json_safe(ctx.user_data.as_path(), "agent-bridge.json", &state);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             if stop.load(Ordering::SeqCst) {
@@ -427,7 +435,10 @@ pub fn stop(ctx: &Ctx) {
     if port > 0 {
         let _ = TcpStream::connect(("127.0.0.1", port));
     }
-    let _ = std::fs::remove_file(ctx.user_data.join("agent-bridge.json"));
+    let fp = ctx.user_data.join("agent-bridge.json");
+    if !crate::mods::has_reparse_ancestor_or_target(&fp) {
+        let _ = std::fs::remove_file(&fp);
+    }
 }
 
 /// silver:agent-bridge-set-enabled — writes `{enabled}` into silvernia-agent.json,

@@ -218,6 +218,9 @@ pub fn apply_with_registry(
     static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let uniq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let staging = std::env::temp_dir().join(format!("sln-stage-{}-{}-{}", clock_now, std::process::id(), uniq));
+    if super::has_reparse_ancestor_or_target(&staging) {
+        return Err(ModsError::Unsafe("refusing to stage into reparse point".into()));
+    }
     std::fs::create_dir_all(&staging)?;
     struct StageGuard(PathBuf);
     impl Drop for StageGuard {

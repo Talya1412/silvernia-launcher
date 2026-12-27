@@ -184,7 +184,7 @@ fn user_dir(ctx: &Ctx) -> std::path::PathBuf {
 fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     const MAX_DEPTH: usize = 32;
     const MAX_ENTRIES: usize = 20_000;
-    if crate::mods::is_reparse_point(dir) {
+    if crate::mods::has_reparse_ancestor_or_target(dir) {
         return vec![];
     }
     let mut out = vec![];

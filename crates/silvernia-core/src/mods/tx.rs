@@ -157,6 +157,9 @@ pub fn backup_root_for(backup_volume_root: &Path, txid: &str) -> PathBuf {
 }
 
 fn append_line(path: &Path, line: &Value) -> ModsResult<()> {
+    if super::has_reparse_ancestor_or_target(path) {
+        return Err(ModsError::Unsafe(format!("refusing to write journal through reparse point: {}", path.display())));
+    }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     use std::io::Write;
     writeln!(f, "{}", serde_json::to_string(line).unwrap_or_default())?;
@@ -227,7 +230,7 @@ fn verify_tree_equal(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 fn walkdir(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     const MAX_DEPTH: usize = 64;
-    if super::is_reparse_point(root) {
+    if super::has_reparse_ancestor_or_target(root) {
         return Err(std::io::Error::other(format!("reparse point rejected: {}", root.display())));
     }
     let mut out = vec![];
@@ -563,8 +566,11 @@ fn execute_ops(run: &TxRun, journal_path: &Path, backup_root: &Path, ops: &[FsOp
 
 pub fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
     const MAX_DEPTH: usize = 64;
-    if super::is_reparse_point(src) {
+    if super::has_reparse_ancestor_or_target(src) {
         return Err(ModsError::Unsafe(format!("refusing to copy reparse point: {}", src.display())));
+    }
+    if super::has_reparse_ancestor_or_target(dst) {
+        return Err(ModsError::Unsafe(format!("refusing to copy into reparse point: {}", dst.display())));
     }
     // never copy a tree into itself or its own descendant (backup-root misplacement
     // would otherwise recurse until the stack or disk dies)

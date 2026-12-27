@@ -337,7 +337,7 @@ pub fn adopt(game: &GameLayout2, user_data: &Path) -> Value {
 
 fn copy_dir(src: &Path, dst: &Path) -> ModsResult<()> {
     const MAX_DEPTH: usize = 64;
-    if super::is_reparse_point(src) {
+    if super::has_reparse_ancestor_or_target(src) {
         return Err(ModsError::Unsafe(format!("symlink in dir: {}", src.display())));
     }
     // refuse to write into or through a symlink/junction: walk the FULL ancestor

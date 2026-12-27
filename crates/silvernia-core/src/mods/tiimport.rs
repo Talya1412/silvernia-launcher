@@ -97,7 +97,7 @@ fn collect_sets_in_dir(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
 fn walk_sets(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
     const MAX_DEPTH: usize = 32;
     const MAX_ENTRIES: usize = 20_000;
-    if super::is_reparse_point(dir) {
+    if super::has_reparse_ancestor_or_target(dir) {
         return Err(ModsError::Invalid(format!(
             "Mod có chứa liên kết tượng trưng (symlink): {}",
             dir.display()

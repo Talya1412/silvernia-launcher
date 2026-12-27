@@ -343,7 +343,10 @@ impl Host for RecordingHost {
 pub struct RealHost;
 
 fn validate_open_url(url: &str) -> HostResult<()> {
-    if url.is_empty() || url.chars().any(|c| c.is_control()) {
+    if url.is_empty()
+        || url.len() > 2048
+        || url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '<' | '>' | '`'))
+    {
         return Err(HostError::Failed("invalid url".into()));
     }
     let lower = url.to_ascii_lowercase();

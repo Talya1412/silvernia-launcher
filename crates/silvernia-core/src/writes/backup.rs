@@ -303,7 +303,13 @@ pub fn backup_delete(ctx: &Ctx, args: &Value) -> Value {
     if !id_ok(id) {
         return super::err_vi("Mã bản sao lưu không hợp lệ.");
     }
-    let _ = crate::mods::tx::safe_remove_entry(&backup_root(ctx).join(id));
+    let target = backup_root(ctx).join(id);
+    // Never follow junctions/symlinks here: a crafted snapshot directory pointing
+    // outside the backup root would turn delete into an arbitrary directory wipe.
+    if crate::mods::has_reparse_ancestor_or_target(&target) {
+        return super::err_vi("Mã bản sao lưu không hợp lệ.");
+    }
+    let _ = crate::mods::tx::safe_remove_entry(&target);
     json!({ "ok": true, "items": list(ctx) })
 }
 

@@ -55,6 +55,25 @@ fn is_reparse_point(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Refuse to write through a symlink/junction anywhere along `p`'s ancestor
+/// chain (inclusive): a planted reparse point in any parent — even several
+/// levels up, or one whose target already contains the intermediate dirs —
+/// must not redirect extraction outside the intended cache directory.
+fn reject_reparse_chain(p: &Path) -> Result<(), String> {
+    let mut cur = Some(p);
+    while let Some(c) = cur {
+        if is_reparse_point(c)
+            || fs::symlink_metadata(c)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+        {
+            return Err(format!("reparse point rejected in path: {}", p.display()));
+        }
+        cur = c.parent();
+    }
+    Ok(())
+}
+
 fn unpack_entry_guarded<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     out_dir: &Path,
@@ -90,6 +109,7 @@ fn unpack_entry_guarded<R: Read>(
         return Ok(());
     }
     let dest = out_dir.join(&rel);
+    reject_reparse_chain(&dest)?;
     if et.is_dir() {
         fs::create_dir_all(&dest).map_err(|e| format!("tar mkdir failed: {}", e))?;
         return Ok(());
@@ -459,6 +479,18 @@ fn main() {
             show_error(&format!("Failed to extract Silvernia Launcher: {}", e));
             std::process::exit(1);
         }
+    }
+
+    // Refuse to launch through a symlink/junction anywhere along the cache or
+    // executable ancestor chain: a planted reparse point must not redirect the
+    // extraction cache or substitute the launched binary.
+    if reject_reparse_chain(&cache_root).is_err()
+        || reject_reparse_chain(&cache_dir).is_err()
+        || reject_reparse_chain(&ready_flag).is_err()
+        || reject_reparse_chain(&target_exe).is_err()
+    {
+        show_error("Refusing to launch through a symlink or junction cache directory.");
+        std::process::exit(1);
     }
 
     let pass_args: Vec<String> = std::env::args().skip(1).collect();

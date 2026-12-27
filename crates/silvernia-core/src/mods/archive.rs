@@ -144,7 +144,11 @@ fn sevenz_exe() -> Option<PathBuf> {
         res.join("bin").join("7z.exe"),
     ]
     .into_iter()
-    .find(|cand| cand.is_file())
+    .find(|cand| {
+        std::fs::symlink_metadata(cand)
+            .map(|m| !m.file_type().is_symlink() && !super::has_reparse_ancestor_or_target(cand) && m.is_file())
+            .unwrap_or(false)
+    })
 }
 
 fn list_rar(path: &Path) -> ModsResult<Listing> {
@@ -199,6 +203,9 @@ fn list_rar(path: &Path) -> ModsResult<Listing> {
 }
 
 pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
+    if super::has_reparse_ancestor_or_target(dir) {
+        return Err(ModsError::Unsafe(format!("symlink or reparse point in folder: {}", dir.display())));
+    }
     let mut entries = vec![];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -412,6 +419,9 @@ fn extract_rar_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!("sln-rar-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&tmp);
+    if super::has_reparse_ancestor_or_target(&tmp) {
+        return Err(ModsError::Unsafe("refusing to extract into reparse point".into()));
+    }
     std::fs::create_dir_all(&tmp)?;
     struct TmpClean(std::path::PathBuf);
     impl Drop for TmpClean {

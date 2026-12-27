@@ -1303,7 +1303,7 @@ pub fn install_loader(run: &TxRun, root: &Path, res: &Resources, auto_reload: bo
     if !hot {
         let paks = project_dir(root).join("Content").join("Paks");
         let aurora = paks.join(PAKS_AURORA);
-        if super::is_reparse_point(&aurora) {
+        if super::has_reparse_ancestor_or_target(&aurora) {
             return Err(coded(
                 "conflict",
                 "热重载目录是外部链接，已保留链接和文件。可在「Mod 启动与设置」中关闭热重载，使用普通模式。",

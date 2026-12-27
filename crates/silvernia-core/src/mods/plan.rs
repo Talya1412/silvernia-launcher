@@ -429,7 +429,12 @@ pub fn finalize_plan_conflicts_with_package(
         let ext = pf.dest.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
         if ext == "utoc" || ext == "pak" {
             if let Some(fname) = pf.dest.file_name() {
-                let _ = std::fs::copy(&stage, staged_mod_dir.join(fname));
+                let staged_dst = staged_mod_dir.join(fname);
+                if !super::has_reparse_ancestor_or_target(&stage)
+                    && !super::has_reparse_ancestor_or_target(&staged_dst)
+                {
+                    let _ = std::fs::copy(&stage, &staged_dst);
+                }
             }
             let is_utoc = ext == "utoc";
             let prefer = match &staged_stem {

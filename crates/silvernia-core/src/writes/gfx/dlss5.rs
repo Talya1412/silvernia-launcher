@@ -194,6 +194,9 @@ pub fn be(src: &Path, dst: &Path, expect: Option<&str>) -> PR<()> {
         if ta(&tmp) != want {
             return Err(P::new("integrity", "复制后校验失败，未写入。", "Kiểm tra toàn vẹn tệp thất bại nên chưa ghi dữ liệu."));
         }
+        if crate::mods::has_reparse_ancestor_or_target(dst) {
+            return Err(P::new("io", "目标路径包含符号链接，已拒绝写入。", "Refusing to write through symlink/reparse point."));
+        }
         std::fs::rename(&tmp, dst).map_err(|e| io_p("rename", dst, &e))?;
         Ok(())
     })();
@@ -217,7 +220,18 @@ pub fn ma(p: &Path, text: &str) -> PR<()> {
     ensure_parent(p)?;
     let tmp = tmp_sibling(p);
     let result = (|| -> PR<()> {
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| io_p("write", p, &e))?;
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| io_p("write", p, &e))?;
+            f.write_all(text.as_bytes()).map_err(|e| io_p("write", p, &e))?;
+        }
+        if crate::mods::has_reparse_ancestor_or_target(p) {
+            return Err(P::new("io", "目标路径包含符号链接，已拒绝写入。", "Refusing to write through symlink/reparse point."));
+        }
         std::fs::rename(&tmp, p).map_err(|e| io_p("rename", p, &e))?;
         Ok(())
     })();
@@ -232,7 +246,18 @@ pub fn ma_bytes(p: &Path, bytes: &[u8]) -> PR<()> {
     ensure_parent(p)?;
     let tmp = tmp_sibling(p);
     let result = (|| -> PR<()> {
-        std::fs::write(&tmp, bytes).map_err(|e| io_p("write", p, &e))?;
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| io_p("write", p, &e))?;
+            f.write_all(bytes).map_err(|e| io_p("write", p, &e))?;
+        }
+        if crate::mods::has_reparse_ancestor_or_target(p) {
+            return Err(P::new("io", "目标路径包含符号链接，已拒绝写入。", "Refusing to write through symlink/reparse point."));
+        }
         std::fs::rename(&tmp, p).map_err(|e| io_p("rename", p, &e))?;
         Ok(())
     })();

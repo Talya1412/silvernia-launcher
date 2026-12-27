@@ -108,6 +108,18 @@ struct StartBtnCache {
     ry: f64,
 }
 
+fn has_reparse_in_chain(p: &Path) -> bool {
+    let mut cur = Some(p);
+    while let Some(c) = cur {
+        let is_sym = fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        if is_sym || crate::config::is_reparse_point_cfg(c) {
+            return true;
+        }
+        cur = c.parent();
+    }
+    false
+}
+
 fn btn_cache_path() -> std::path::PathBuf {
     app_data_dir().join("start_btn_cache.json")
 }
@@ -1054,10 +1066,7 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
 
     let start = Instant::now();
     let mut log = |msg: &str| {
-        if crate::config::is_reparse_point_cfg(&log_dir) || crate::config::is_reparse_point_cfg(&log_path) {
-            return;
-        }
-        if fs::symlink_metadata(&log_path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        if has_reparse_in_chain(&log_path) {
             return;
         }
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
@@ -1102,12 +1111,14 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
 
     // Clean stale UE backup logs while official Launcher is initializing (zero critical-path delay)
     let ue_logs = game_dir.join("SilverPalace").join("Saved").join("Logs");
-    if let Ok(rd) = fs::read_dir(&ue_logs) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
-                if n.contains("-backup-") && n.ends_with(".log") {
-                    let _ = fs::remove_file(p);
+    if !has_reparse_in_chain(&ue_logs) {
+        if let Ok(rd) = fs::read_dir(&ue_logs) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                    if n.contains("-backup-") && n.ends_with(".log") {
+                        let _ = fs::remove_file(p);
+                    }
                 }
             }
         }
