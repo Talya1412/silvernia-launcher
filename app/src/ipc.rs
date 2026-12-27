@@ -429,6 +429,12 @@ fn open_external(raw: &str, host: &dyn silvernia_core::host::Host) -> Value {
     if raw.len() > 2000 {
         return invalid_input(text_preview::bounded(raw, 40));
     }
+    // Reject control/whitespace and quote/angle/backtick injection before parsing:
+    // rundll32 FileProtocolHandler and any downstream shell/html embedding must
+    // only ever see a clean canonical URL.
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`')) {
+        return invalid_input(text_preview::bounded(raw, 40));
+    }
     let parsed = match url::Url::parse(raw) {
         Ok(u) => u,
         Err(_) => return invalid_input(raw),
@@ -502,6 +508,11 @@ fn open_link_key(key: &str, host: &dyn silvernia_core::host::Host) -> Value {
 }
 
 fn open_web_url(url: &str, host: &dyn silvernia_core::host::Host) -> Value {
+    if url.len() > 2048
+        || url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
+        return invalid_input(text_preview::bounded(url, 40));
+    }
     let parsed = match url::Url::parse(url) {
         Ok(u) => u,
         Err(_) => return invalid_input(url),

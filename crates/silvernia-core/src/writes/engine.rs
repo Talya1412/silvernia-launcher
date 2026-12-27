@@ -1672,7 +1672,7 @@ fn trash_store_dir(env: &WriteEnv, id: &str) {
         return;
     }
     let root = extra_mods_dir(&env.user_data);
-    if crate::mods::is_reparse_point(&root) {
+    if crate::mods::has_reparse_ancestor_or_target(&root) {
         return;
     }
     let dir = root.join(id);

@@ -11,11 +11,38 @@ pub struct WebTabEntry {
 
 pub struct WebTabs(pub Mutex<HashMap<String, WebTabEntry>>);
 
+/// Cap on simultaneous child webviews: each one is a full WebView2 process
+/// tree, so an uncapped renderer could exhaust memory/handles by creating
+/// thousands of `webtab-N` ids through the compromised-renderer IPC surface.
+const MAX_WEBTABS: usize = 8;
+
+/// Webview ids become Tauri window/webview labels. Restrict to a conservative
+/// alphabet and reserve the main window's own label so a renderer can neither
+/// target the main window nor inject label-control characters.
+fn validate_webtab_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || id.eq_ignore_ascii_case("main")
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("invalid webtab id".into());
+    }
+    Ok(())
+}
+
 fn emit(app: &tauri::AppHandle, id: &str, kind: &str, url: &str) {
     let _ = app.emit("webtab-event", serde_json::json!({"id": id, "kind": kind, "url": url}));
 }
 
 pub fn host_allowed(url_str: &str) -> bool {
+    // Reject oversize, control/whitespace and quote/angle/backtick injection
+    // before parsing (backslash can smuggle the authority past a naive suffix
+    // check; quotes/angles break out of downstream shell/html embedding).
+    if url_str.len() > 2048
+        || url_str.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
+        return false;
+    }
     let parsed = match url::Url::parse(url_str) {
         Ok(u) => u,
         Err(_) => return false,
@@ -31,6 +58,11 @@ pub fn host_allowed(url_str: &str) -> bool {
 }
 
 pub fn host_oauth(url_str: &str) -> bool {
+    if url_str.len() > 2048
+        || url_str.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
+        return false;
+    }
     let parsed = match url::Url::parse(url_str) {
         Ok(u) => u,
         Err(_) => return false,
@@ -48,6 +80,12 @@ pub fn host_oauth(url_str: &str) -> bool {
 }
 
 fn open_in_browser_with(url: &str, host: &dyn silvernia_core::host::Host) {
+    if url.is_empty()
+        || url.len() > 2048
+        || url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
+        return;
+    }
     if url.starts_with("https://") || url.starts_with("http://") {
         let _ = host.open_url(url);
     }
@@ -65,10 +103,14 @@ fn data_dir() -> std::path::PathBuf {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
+    validate_webtab_id(&id)?;
     let state = app.state::<WebTabs>();
     if state.0.lock().unwrap().contains_key(&id) {
         webtab_bounds(app.clone(), id, x, y, w, h, visible).await?;
         return Ok(());
+    }
+    if state.0.lock().unwrap().len() >= MAX_WEBTABS {
+        return Err("too many webtabs".into());
     }
     if !host_allowed(&url) {
         return Err("blocked host".into());
