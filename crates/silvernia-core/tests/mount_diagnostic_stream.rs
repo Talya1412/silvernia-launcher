@@ -2,7 +2,7 @@
 //! All inputs are generated here. No mount, install, game, shell or GUI calls.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 struct Watching;
 static WATCH: AtomicBool = AtomicBool::new(false);
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
@@ -26,17 +26,23 @@ unsafe impl GlobalAlloc for Watching {
 }
 #[global_allocator]
 static A: Watching = Watching;
-#[test]
-fn ordinary_mount_records_after_an_oversized_noise_line_are_read_without_a_full_file_allocation() {
+fn unique_dir(tag: &str) -> std::path::PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "sln-mount-diagnostic-{}-{}",
+        "sln-mount-diagnostic-{tag}-{}-{nanos}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&dir).unwrap();
+    dir
+}
+#[test]
+fn ordinary_mount_records_after_an_oversized_noise_line_are_read_without_a_full_file_allocation() {
+    let dir = unique_dir("stream");
     let mut log = std::fs::File::create(dir.join("sp_pak_mount.log")).unwrap();
     let noise = [b'x'; 8192];
     for _ in 0..512 {
@@ -63,8 +69,7 @@ fn ordinary_mount_records_after_an_oversized_noise_line_are_read_without_a_full_
 }
 #[test]
 fn streamed_and_reference_parsers_match_on_ordinary_mixed_records() {
-    let dir = std::env::temp_dir().join(format!("sln-mount-diagnostic-cmp-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = unique_dir("cmp");
     let text="OK already mounted: aa.pak order=1\r\nMount(auto) D:/Mods/BB.pak -> FAILED\nMount(auto) D:/Mods/bb.pak -> OK\nMount(auto) D:/Mods/cc.pak -> FAILED\nsummary: found_mods=9\r\nsummary: found_mods=2";
     std::fs::write(dir.join("sp_pak_mount.log"), text).unwrap();
     let expected = silvernia_core::deploy::parse_mount_log(text);
@@ -78,11 +83,7 @@ fn streamed_and_reference_parsers_match_on_ordinary_mixed_records() {
 
 #[test]
 fn invalid_utf8_in_an_ordinary_record_preserves_the_prior_empty_fallback() {
-    let dir = std::env::temp_dir().join(format!(
-        "sln-mount-diagnostic-invalid-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = unique_dir("invalid");
     std::fs::write(
         dir.join("sp_pak_mount.log"),
         b"summary: found_mods=2\n\xff\n",
@@ -98,9 +99,7 @@ fn invalid_utf8_in_an_ordinary_record_preserves_the_prior_empty_fallback() {
 #[test]
 fn snapshot_accepts_a_record_at_the_limit_and_skips_the_next_oversized_record_whole() {
     const LIMIT: usize = 256 * 1024;
-    let dir =
-        std::env::temp_dir().join(format!("sln-mount-diagnostic-bound-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = unique_dir("bound");
     let path = dir.join("sp_pak_mount.log");
     let mut log = std::fs::File::create(&path).unwrap();
     for (size, tail) in [

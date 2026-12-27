@@ -1,9 +1,20 @@
 use silvernia_core::writes::gfx::mfg6x::*;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn repro_install_files() {
-    let tmp = std::env::temp_dir().join(format!("mfgrepro-{}", std::process::id()));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "mfgrepro-{}-{}-{}",
+        std::process::id(),
+        nanos,
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let root = tmp.join("game").join("Silver Palace");
     let bin = root.join("SilverPalace").join("Binaries").join("Win64");
     std::fs::create_dir_all(&bin).unwrap();

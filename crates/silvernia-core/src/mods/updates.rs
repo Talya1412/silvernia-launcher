@@ -41,19 +41,33 @@ impl Fetcher for UreqFetcher {
 pub const ALLOWED_HOSTS: [&str; 4] = ["modulus.top", "gamebanana.com", "nexusmods.com", "dl.modulus.top"];
 
 pub fn host_allowed(url: &str) -> bool {
-    let lower = url.to_lowercase();
-    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
-    let host = lower
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("");
+    let lower = url.to_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    // userinfo (`user@host`) makes the real host the part after `@` — reject
+    // outright so `modulus.top@evil.com` cannot pass as an allowed host.
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("");
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
     ALLOWED_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{}", h)))
 }
 
@@ -139,18 +153,55 @@ pub fn check_updates(user_data: &Path) -> Value {
 // 2-version store: <userData>/silver/mods-v2/versions/<modKey>/<version>/ holds
 // the downloaded archive of each version, so update rollback reinstalls the
 // previous one.
+/// Validate a remote-controlled value used as ONE filesystem segment
+/// (mod key or version tag). Rejects traversal, separators, reserved device
+/// names, trailing dots/spaces and control characters through sanitize_rel.
+fn safe_segment(s: &str, label: &str) -> ModsResult<()> {
+    if s.is_empty() || s.contains(['/', '\\']) || super::sanitize_rel(s).is_err() {
+        return Err(super::ModsError::Invalid(format!("invalid {}: {}", label, s)));
+    }
+    Ok(())
+}
+
+/// Extract a single safe filename from a download URL, falling back to
+/// `fallback` if the tail segment is empty, contains separators, or fails
+/// `sanitize_rel` (traversal, reserved Windows device names, trailing dots/spaces, etc.).
+pub(crate) fn safe_download_filename(url: &str, fallback: &str) -> String {
+    let no_query = url.split(['?', '#']).next().unwrap_or("");
+    let cand = no_query.rsplit(['/', '\\']).next().unwrap_or("");
+    if !cand.is_empty() && !cand.contains(['/', '\\']) && super::sanitize_rel(cand).is_ok() {
+        cand.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
 pub fn versions_dir(user_data: &Path, mod_key: &str) -> PathBuf {
     user_data.join("silver").join("mods-v2").join("versions").join(mod_key)
 }
 
 pub fn store_version(user_data: &Path, mod_key: &str, version: &str, archive: &Path) -> ModsResult<PathBuf> {
+    safe_segment(mod_key, "mod_key")?;
+    safe_segment(version, "version")?;
     let dir = versions_dir(user_data, mod_key).join(version);
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(archive.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "archive.bin".into()));
     std::fs::copy(archive, &target)?;
     // keep at most 2 versions: current + previous
     let mut versions: Vec<PathBuf> = std::fs::read_dir(versions_dir(user_data, mod_key))
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    // only real directories: never prune through a symlink/junction,
+                    // or remove_dir_all would delete the target outside the store.
+                    std::fs::symlink_metadata(p)
+                        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                        .unwrap_or(false)
+                        && !super::is_reparse_point(p)
+                })
+                .collect()
+        })
         .unwrap_or_default();
     versions.sort();
     while versions.len() > 2 {
@@ -163,11 +214,20 @@ pub fn store_version(user_data: &Path, mod_key: &str, version: &str, archive: &P
 }
 
 pub fn previous_version(user_data: &Path, mod_key: &str, current: &str) -> Option<PathBuf> {
+    if safe_segment(mod_key, "mod_key").is_err() {
+        return None;
+    }
     let dir = versions_dir(user_data, mod_key);
     let mut versions: Vec<String> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().is_dir())
+                .filter(|e| {
+                    let p = e.path();
+                    std::fs::symlink_metadata(&p)
+                        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                        .unwrap_or(false)
+                        && !super::is_reparse_point(&p)
+                })
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect()
         })
@@ -217,20 +277,30 @@ pub fn download_update_with(user_data: &Path, mod_key: &str, fetcher: &dyn Fetch
         .to_string();
     let size = v["size"].as_u64().or_else(|| v["data"]["size"].as_u64()).unwrap_or(0);
     let sha = v["sha256"].as_str().or_else(|| v["data"]["sha256"].as_str()).map(String::from);
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let staging = std::env::temp_dir().join(format!(
-        "sln-upd-{}-{}",
+        "sln-upd-{}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000,
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let fname = dl_url.rsplit('/').next().unwrap_or("update.bin").split('?').next().unwrap_or("update.bin").to_string();
-    let dst = staging.join(if fname.is_empty() { "update.bin".to_string() } else { fname });
+    let fname = safe_download_filename(&dl_url, "update.bin");
+    let dst = staging.join(&fname);
     let _ = std::fs::create_dir_all(&staging);
+    // RAII: any early `?` return below (download failure, hash mismatch, unsafe
+    // store path) still removes the staging dir — no orphaned temp copies.
+    struct StagingGuard(PathBuf);
+    impl Drop for StagingGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _staging_guard = StagingGuard(staging.clone());
     let mut opts = crate::net::DownloadOpts::new(&dl_url, &dst);
     opts.expected_size = size;
     opts.expected_sha256 = sha;
     crate::net::download(&opts).map_err(super::ModsError::Io)?;
     let stored = store_version(user_data, mod_key, &latest, &dst)?;
-    let _ = std::fs::remove_dir_all(&staging);
     Ok(json!({
         "modKey": mod_key,
         "version": latest,
@@ -339,5 +409,78 @@ mod tests {
         assert_eq!(l1["checked"], json!(false));
 
         let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn store_version_and_previous_version_reject_traversal_and_skip_junctions() {
+        let ud = crate::testutil::unique_dir("updates-sec");
+        std::fs::create_dir_all(&ud).unwrap();
+        let arc = ud.join("mod.zip");
+        std::fs::write(&arc, b"zipdata").unwrap();
+
+        // traversal / reserved / separator segments rejected before touching disk
+        assert!(matches!(store_version(&ud, "../evil", "1.0", &arc), Err(crate::mods::ModsError::Invalid(_))), "mod_key traversal");
+        assert!(matches!(store_version(&ud, "mk1", "../../evil", &arc), Err(crate::mods::ModsError::Invalid(_))), "version traversal");
+        assert!(matches!(store_version(&ud, "mk1", "CON", &arc), Err(crate::mods::ModsError::Invalid(_))), "reserved device");
+        assert!(matches!(store_version(&ud, "mk1", "a/b", &arc), Err(crate::mods::ModsError::Invalid(_))), "separator");
+        assert!(previous_version(&ud, "../evil", "1.0").is_none(), "previous traversal -> None");
+        assert!(!ud.join("evil").exists(), "no escape dir created");
+
+        // junction protection during prune
+        let outside = ud.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        store_version(&ud, "mk1", "1.1", &arc).unwrap();
+        store_version(&ud, "mk1", "1.2", &arc).unwrap();
+        let junc = versions_dir(&ud, "mk1").join("0.0");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping junction sub-check: {}", String::from_utf8_lossy(&st.stderr));
+        } else {
+            // storing a third version triggers pruning of the oldest entries; the
+            // junction "0.0" sorts first but must never be followed or deleted.
+            store_version(&ud, "mk1", "1.3", &arc).unwrap();
+            assert!(outside.join("keep.txt").is_file(), "junction target content must survive pruning");
+            let _ = std::fs::remove_dir(&junc);
+        }
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn host_allowed_rejects_userinfo_backslash_and_safe_download_filename_sanitizes() {
+        // userinfo smuggling: the real host is after '@' — must not match allowlist
+        assert!(!host_allowed("https://modulus.top@evil.com/a.zip"), "userinfo before evil host");
+        assert!(!host_allowed("https://evil.com@modulus.top/a.zip"), "userinfo before allowed host");
+        // backslash smuggling in either direction must be rejected
+        assert!(!host_allowed("https://evil.com\\modulus.top/a.zip"), "backslash smuggle before allowed host");
+        assert!(!host_allowed("https://modulus.top\\evil.com/a.zip"), "backslash smuggle after allowed host");
+        // control / whitespace rejected
+        assert!(!host_allowed("https://modulus.top/a\nb"), "newline in url");
+        // legitimate hosts still pass
+        assert!(host_allowed("https://modulus.top/api/1"), "apex allowed");
+        assert!(host_allowed("https://files.gamebanana.com/x/y.zip"), "subdomain allowed");
+
+        // safe_download_filename: normal tail preserved
+        assert_eq!(
+            safe_download_filename("https://dl.modulus.top/files/mod_v2.zip?token=1#frag", "update.bin"),
+            "mod_v2.zip"
+        );
+        // traversal / reserved / trailing-dot tails fall back
+        assert_eq!(safe_download_filename("https://dl.modulus.top/..", "update.bin"), "update.bin");
+        assert_eq!(safe_download_filename("https://dl.modulus.top/CON?x=1", "update.bin"), "update.bin");
+        assert_eq!(safe_download_filename("https://dl.modulus.top/bad.", "update.bin"), "update.bin");
+        // backslash-separated tail: last segment extracted and validated
+        assert_eq!(
+            safe_download_filename("https://dl.modulus.top/foo/..\\..\\evil.dll", "update.bin"),
+            "evil.dll"
+        );
+        // empty tail falls back
+        assert_eq!(safe_download_filename("https://dl.modulus.top/", "update.bin"), "update.bin");
     }
 }

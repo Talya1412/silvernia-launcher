@@ -3,17 +3,20 @@ use silvernia_core::writes::gfx::feedback;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Local(PathBuf);
 impl Local {
     fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let p = std::env::temp_dir().join(format!(
-            "sln-fb-scope-{tag}-{}-{suffix}",
-            std::process::id()
+            "sln-fb-scope-{tag}-{}-{suffix}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&p).unwrap();
         Self(p)

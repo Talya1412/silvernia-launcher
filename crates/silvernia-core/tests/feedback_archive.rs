@@ -2,17 +2,20 @@ use serde_json::{json, Value};
 use silvernia_core::writes::gfx::feedback;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let p = std::env::temp_dir().join(format!(
-            "silvernia-fb-status-{label}-{}-{t}",
-            std::process::id()
+            "silvernia-fb-status-{label}-{}-{t}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&p).unwrap();
         Self(p)

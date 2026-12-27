@@ -52,7 +52,7 @@ pub fn sanitize_name(t: &str) -> String {
         last_us = c == '_';
         collapsed.push(c);
     }
-    let mut trimmed = collapsed.trim_end_matches('.').to_string();
+    let trimmed = collapsed.trim_end_matches('.').to_string();
     // electron: replace(/\s+/g," ") — collapse whitespace runs
     let mut ws = String::new();
     let mut last_ws = false;
@@ -67,11 +67,14 @@ pub fn sanitize_name(t: &str) -> String {
             last_ws = false;
         }
     }
-    trimmed = ws.chars().take(60).collect::<String>().trim().to_string();
-    if trimmed.is_empty() {
+    let truncated: String = ws.chars().take(60).collect();
+    let final_name = truncated.trim().trim_end_matches('.');
+    if final_name.is_empty() {
         "Preset".to_string()
+    } else if crate::mods::sanitize_rel(final_name).is_err() {
+        format!("preset_{}", final_name)
     } else {
-        trimmed
+        final_name.to_string()
     }
 }
 
@@ -203,7 +206,7 @@ pub fn resolve_by_id(ctx: &PresetOpsCtx, id: &str) -> PR<(Value, PathBuf, &'stat
     }
     let prefix = &id[..pos];
     let rest = &id[pos + 1..];
-    if rest.is_empty() || rest.contains('/') || rest.contains('\\') {
+    if rest.is_empty() || rest.contains('/') || rest.contains('\\') || crate::mods::sanitize_rel(rest).is_err() {
         return Err(P::new("invalid-path", "无效的预设文件名。", "Tên tệp cấu hình không hợp lệ."));
     }
     if prefix == "builtin" {
@@ -645,4 +648,38 @@ pub fn open_folder(ctx: &PresetOpsCtx, which: &str) -> PR<Value> {
         })
         .map_err(|e| P::new("io", format!("无法打开文件夹：{}", e), format!("Không mở được thư mục: {}", e)))?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_name_and_resolve_by_id_reject_reserved_and_traversal() {
+        assert_eq!(sanitize_name("CON"), "preset_CON");
+        assert_eq!(sanitize_name("nul"), "preset_nul");
+        assert_eq!(sanitize_name("COM1.test"), "preset_COM1.test");
+        assert_eq!(sanitize_name("Normal Preset"), "Normal Preset");
+
+        let base = crate::testutil::unique_dir("presetops-traversal");
+        let paths = super::super::orch::GfxPaths::for_user_data(&base);
+        let host = crate::host::RecordingHost::new();
+        let filters = FilterOpsCtx {
+            paths: &paths,
+            host: &host,
+            game_bin_dir: None,
+            game_running: false,
+        };
+        let ctx = PresetOpsCtx {
+            filters: &filters,
+            user_dir: base.join("user"),
+            shared_dir: base.join("shared"),
+            engine: None,
+            max_multiplier: 4,
+        };
+        assert!(resolve_by_id(&ctx, "full/..").is_err());
+        assert!(resolve_by_id(&ctx, "dlss5/CON").is_err());
+        assert!(resolve_by_id(&ctx, "shared/bad\x01.ini").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

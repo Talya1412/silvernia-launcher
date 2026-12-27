@@ -242,7 +242,7 @@ pub fn smart_detect(user_data: &Path) -> Value {
         }
         if let Ok(rd) = std::fs::read_dir(&drive) {
             for ent in rd.flatten() {
-                if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if !ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) || crate::mods::is_reparse_point(&ent.path()) {
                     continue;
                 }
                 let name = ent.file_name().to_string_lossy().to_string();
@@ -254,7 +254,7 @@ pub fn smart_detect(user_data: &Path) -> Value {
                     add_cand(&mut cands, &p1.to_string_lossy(), "drive-scan", 45);
                     if let Ok(rd2) = std::fs::read_dir(&p1) {
                         for e2 in rd2.flatten() {
-                            if !e2.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                            if !e2.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) || crate::mods::is_reparse_point(&e2.path()) {
                                 continue;
                             }
                             let n2 = e2.file_name().to_string_lossy().to_string();
@@ -345,4 +345,118 @@ pub fn toolbox_detect(user_data: &Path, remembered: &[String]) -> Value {
         }));
     }
     json!(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_valid_game_dir(root: &Path) -> PathBuf {
+        let game = root.join("Silver Palace");
+        let win64 = game.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&win64).unwrap();
+        std::fs::write(win64.join("SilverPalaceClient-Win64-Shipping.exe"), b"x").unwrap();
+        game
+    }
+
+    #[test]
+    fn norm_dir_strips_quotes_slashes_and_unwraps_exe_paths() {
+        // too short after trimming -> None
+        assert!(norm_dir("C:\\").is_none());
+        assert!(norm_dir("ab").is_none());
+        // quotes and trailing slashes stripped
+        assert_eq!(
+            norm_dir("\"C:\\Games\\Silver Palace\\\""),
+            Some(PathBuf::from("C:\\Games\\Silver Palace"))
+        );
+        // direct client exe unwraps to its parent dir
+        assert_eq!(
+            norm_dir("C:\\Games\\Silver Palace\\SilverPalaceClient.exe"),
+            Some(PathBuf::from("C:\\Games\\Silver Palace"))
+        );
+        // shipping exe inside Binaries\\Win64 unwraps three levels to the game root
+        assert_eq!(
+            norm_dir("C:\\Games\\Silver Palace\\SilverPalace\\Binaries\\Win64\\SilverPalaceClient-Win64-Shipping.exe"),
+            Some(PathBuf::from("C:\\Games\\Silver Palace"))
+        );
+    }
+
+    #[test]
+    fn is_valid_game_dir_and_find_launcher_exe_probe_disk_layout() {
+        let ud = crate::testutil::unique_dir("sd-layout");
+        let game_dir = ud.join("Silver Palace");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        // empty dir is not a valid game dir and has no launcher
+        assert!(!is_valid_game_dir(&game_dir));
+        assert!(find_launcher_exe(&game_dir).is_none());
+        // shipping exe makes it valid
+        let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&win64).unwrap();
+        std::fs::write(win64.join("SilverPalaceClient-Win64-Shipping.exe"), b"x").unwrap();
+        assert!(is_valid_game_dir(&game_dir));
+        // launcher inside the game dir is found
+        std::fs::write(game_dir.join("Launcher.exe"), b"x").unwrap();
+        assert_eq!(find_launcher_exe(&game_dir), Some(game_dir.join("Launcher.exe")));
+        // launcher in the parent takes priority (checked first)
+        std::fs::write(ud.join("Launcher.exe"), b"x").unwrap();
+        assert_eq!(find_launcher_exe(&game_dir), Some(ud.join("Launcher.exe")));
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn add_cand_scores_bonuses_selects_exe_and_deduplicates_case_insensitively() {
+        let ud = crate::testutil::unique_dir("sd-addcand");
+        let mut cands: HashMap<String, Cand> = HashMap::new();
+
+        // invalid dir is ignored entirely
+        let bogus = ud.join("nothing-here");
+        add_cand(&mut cands, &bogus.to_string_lossy(), "s0", 50);
+        assert!(cands.is_empty());
+
+        // valid dir with only the shipping exe: score == bonus, no extras
+        let root_a = ud.join("a");
+        std::fs::create_dir_all(&root_a).unwrap();
+        let game_a = make_valid_game_dir(&root_a);
+        add_cand(&mut cands, &game_a.to_string_lossy(), "s1", 50);
+        assert_eq!(cands.len(), 1);
+        let key_a = game_a.to_string_lossy().to_lowercase();
+        {
+            let c = &cands[&key_a];
+            assert_eq!(c.score, 50);
+            assert_eq!(c.source, "s1");
+            assert!(c.game_exe.ends_with("SilverPalaceClient-Win64-Shipping.exe"));
+            assert!(c.launcher_exe.is_none());
+        }
+
+        // case-insensitive dedupe: lower bonus does not overwrite
+        let upper_a = game_a.to_string_lossy().to_uppercase();
+        add_cand(&mut cands, &upper_a, "low", 40);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[&key_a].score, 50);
+        assert_eq!(cands[&key_a].source, "s1");
+
+        // higher bonus overwrites score and source
+        add_cand(&mut cands, &upper_a, "high", 90);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[&key_a].score, 90);
+        assert_eq!(cands[&key_a].source, "high");
+
+        // second valid dir with all extras: launcher(+20) + client exe(+15) + reshade(+5) + vimod(+5)
+        let root_b = ud.join("b");
+        std::fs::create_dir_all(&root_b).unwrap();
+        let game_b = make_valid_game_dir(&root_b);
+        std::fs::write(game_b.join("SilverPalaceClient.exe"), b"x").unwrap();
+        std::fs::write(root_b.join("Launcher.exe"), b"x").unwrap();
+        let win64_b = game_b.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::write(win64_b.join("d3d12.dll"), b"x").unwrap();
+        std::fs::write(win64_b.join("xinput1_4.dll"), b"x").unwrap();
+        add_cand(&mut cands, &game_b.to_string_lossy(), "s2", 50);
+        assert_eq!(cands.len(), 2);
+        let key_b = game_b.to_string_lossy().to_lowercase();
+        let cb = &cands[&key_b];
+        assert_eq!(cb.score, 95);
+        assert!(cb.game_exe.ends_with("SilverPalaceClient.exe"));
+        assert!(cb.launcher_exe.is_some());
+        let _ = std::fs::remove_dir_all(&ud);
+    }
 }

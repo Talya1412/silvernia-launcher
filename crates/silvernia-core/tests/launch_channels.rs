@@ -8,6 +8,7 @@ use silvernia_core::writes::engine::WriteEnv;
 use silvernia_core::writes::gfx::{dlss5::P, orch::GfxPaths, settings};
 use silvernia_core::writes::launch::{self, LaunchCtx};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct FakeRunning(bool);
 impl GameRunning for FakeRunning {
@@ -17,11 +18,18 @@ impl GameRunning for FakeRunning {
 }
 
 fn unique_dir(tag: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("sln-launch-{}-{}-{}", tag, std::process::id(), nanos));
+    let dir = std::env::temp_dir().join(format!(
+        "sln-launch-{}-{}-{}-{}",
+        tag,
+        std::process::id(),
+        nanos,
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

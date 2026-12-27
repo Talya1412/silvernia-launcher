@@ -6,7 +6,7 @@
 //! `spf.ini`, `state.ini`, `game_profile.user.ini` — are never deleted, not on
 //! removal, not on update. Everything mutating goes through run_tx.
 
-use super::ti::{lexists, sha256_file};
+use super::ti::{is_reparse, lexists, sha256_file};
 use super::tx::{run_tx, FsOp, TxRun};
 use super::{ModsError, ModsResult};
 use serde_json::json;
@@ -153,10 +153,12 @@ pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> 
         }
         ops.push(FsOp::CopyVerified { from: source.to_path_buf(), to: target, sha256: sha });
     } else if ext == "zip" {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let tmp = std::env::temp_dir().join(format!(
-            "sln-spf-{}-{}",
+            "sln-spf-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&tmp).map_err(|e| ModsError::Io(e.to_string()))?;
         // RAII: any early `?` return below still removes the extraction dir.
@@ -187,17 +189,20 @@ pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> 
         // locate SPF.asi + _SPF dir at any depth
         let mut asi: Option<PathBuf> = None;
         let mut spf_root: Option<PathBuf> = None;
-        let mut stack = vec![tmp.clone()];
-        while let Some(d) = stack.pop() {
+        const MAX_DEPTH: usize = 32;
+        let mut stack = vec![(tmp.clone(), 0usize)];
+        while let Some((d, depth)) = stack.pop() {
             if let Ok(rd) = std::fs::read_dir(&d) {
                 for ent in rd.flatten() {
                     let p = ent.path();
                     let n = ent.file_name().to_string_lossy().to_lowercase();
-                    if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
+                    if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) && !is_reparse(&p) {
                         if n == "_spf" && spf_root.is_none() {
                             spf_root = Some(p.clone());
                         }
-                        stack.push(p);
+                        if depth < MAX_DEPTH {
+                            stack.push((p, depth + 1));
+                        }
                     } else if n == "spf.asi" && asi.is_none() {
                         asi = Some(p);
                     }
@@ -217,14 +222,24 @@ pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> 
         }
         if let Some(sr) = &spf_root {
             let dst_root = spf_data_dir(game_root);
-            let mut stack = vec![sr.clone()];
-            while let Some(d) = stack.pop() {
+            const MAX_DEPTH: usize = 32;
+            let mut stack = vec![(sr.clone(), 0usize)];
+            while let Some((d, depth)) = stack.pop() {
                 if let Ok(rd) = std::fs::read_dir(&d) {
                     for ent in rd.flatten() {
                         let p = ent.path();
-                        let rel = p.strip_prefix(sr).unwrap();
-                        if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
-                            stack.push(p);
+                        let Ok(rel) = p.strip_prefix(sr) else { continue };
+                        let ft_dir = ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false);
+                        if ft_dir && !is_reparse(&p) {
+                            if depth < MAX_DEPTH {
+                                stack.push((p, depth + 1));
+                            }
+                            continue;
+                        }
+                        if ft_dir {
+                            continue;
+                        }
+                        if ent.file_type().map(|t| t.is_symlink()).unwrap_or(false) || is_reparse(&p) {
                             continue;
                         }
                         let fname = ent.file_name().to_string_lossy().to_string();
@@ -341,13 +356,42 @@ pub fn remove_data_dir(run: &TxRun, game_root: &Path) -> ModsResult<()> {
 }
 
 fn collect(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
-                collect(&ent.path(), files, dirs);
-                dirs.push(ent.path());
-            } else {
-                files.push(ent.path());
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if is_reparse(dir) {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let p = ent.path();
+                let ft = match ent.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                // never follow a junction/symlink and never enqueue one (or the
+                // files beneath it) for deletion: a crafted _SPF tree must not
+                // redirect remove_dir_all outside the game directory.
+                if ft.is_symlink() || is_reparse(&p) {
+                    continue;
+                }
+                if ft.is_dir() {
+                    dirs.push(p.clone());
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
+                    files.push(p);
+                }
             }
         }
     }
@@ -467,6 +511,40 @@ mod tests {
         let r = install(&run, &bin, &game, &zp);
         assert!(matches!(r, Err(ModsError::Unsafe(_))), "zip-slip rel must be rejected: {:?}", r);
         assert!(!asi_deploy_path(&bin).exists(), "nothing deployed on rejection");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_does_not_traverse_windows_junction_in_spf_data_dir() {
+        let (base, bin, run, _, _, _) = setup("junc-rm");
+        let game = base.join("game");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        let data = spf_data_dir(&game);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("spf.ini"), b"[user]").unwrap();
+        std::fs::write(data.join("logic.lua"), b"x").unwrap();
+        let junc = data.join("ext_junc");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+
+        remove(&run, &bin, &game).unwrap();
+
+        assert!(outside.join("keep.txt").is_file(), "junction target content must be untouched");
+        assert!(data.join("spf.ini").is_file(), "user file survives removal");
+        assert!(!data.join("logic.lua").exists(), "non-user file removed");
+
+        let _ = std::fs::remove_dir(&junc);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

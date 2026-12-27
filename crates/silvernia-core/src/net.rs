@@ -49,7 +49,7 @@ fn host_allowed(url: &str) -> Result<String, String> {
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .ok_or_else(|| format!("Download URL must be http(s): {}", url))?;
-    let auth_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     if authority.is_empty() || authority.contains('@') {
         return Err(format!("Download URL has invalid authority: {}", url));
@@ -182,6 +182,8 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) SilverniaLauncher/1.7.6.11")
+        .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .into()
 }
@@ -241,6 +243,33 @@ fn cleanup_parts(dst: &Path) {
     let _ = fs::remove_file(meta_path(dst));
 }
 
+/// Resolve a redirect Location header against the current URL.
+/// Only absolute http(s) URLs, protocol-relative, and root-relative paths
+/// are accepted; everything else is blocked.
+fn resolve_redirect_url(current: &str, location: &str) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("redirect-blocked: invalid redirect location".into());
+    }
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return Ok(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        let scheme = current.split("://").next().unwrap_or("https");
+        return Ok(format!("{}:{}", scheme, loc));
+    }
+    if loc.starts_with('/') {
+        let Some(pos) = current.find("://") else {
+            return Err("redirect-blocked: invalid current URL".into());
+        };
+        let rest = &current[pos + 3..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let origin = &current[..pos + 3 + end];
+        return Ok(format!("{}{}", origin, loc));
+    }
+    Err(format!("redirect-blocked: unsupported redirect location: {}", loc))
+}
+
 /// One HTTP attempt. Ok((bytes written this attempt, etag)) or Err.
 fn attempt(
     opts: &DownloadOpts,
@@ -249,19 +278,46 @@ fn attempt(
     etag: Option<&str>,
 ) -> Result<(u64, Option<String>), String> {
     let part = part_path(&opts.dst);
-    let mut req = agent.get(&opts.url);
-    for (k, v) in &opts.extra_headers {
-        req = req.header(k, v);
-    }
-    if have > 0 {
-        req = req.header("Range", &format!("bytes={}-", have));
-        if let Some(tag) = etag {
-            if !tag.is_empty() {
-                req = req.header("If-Range", tag);
+    let initial_host = host_allowed(&opts.url)?;
+    let mut cur_url = opts.url.clone();
+    let mut cur_host = initial_host.clone();
+    let mut resp = None;
+    for hop in 0..=8u8 {
+        let mut req = agent.get(&cur_url);
+        if cur_host == initial_host {
+            for (k, v) in &opts.extra_headers {
+                req = req.header(k, v);
             }
         }
+        if have > 0 {
+            req = req.header("Range", &format!("bytes={}-", have));
+            if let Some(tag) = etag {
+                if !tag.is_empty() {
+                    req = req.header("If-Range", tag);
+                }
+            }
+        }
+        let r = req.call().map_err(|e| e.to_string())?;
+        let st = r.status().as_u16();
+        if matches!(st, 301 | 302 | 303 | 307 | 308) {
+            if hop == 8 {
+                return Err("redirect-blocked: too many redirects".into());
+            }
+            let loc = r
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("HTTP {} without Location header", st))?;
+            let next_url = resolve_redirect_url(&cur_url, loc)?;
+            let next_host = host_allowed(&next_url).map_err(|e| format!("redirect-blocked: {}", e))?;
+            cur_url = next_url;
+            cur_host = next_host;
+            continue;
+        }
+        resp = Some(r);
+        break;
     }
-    let resp = req.call().map_err(|e| e.to_string())?;
+    let resp = resp.ok_or_else(|| "redirect-blocked: too many redirects".to_string())?;
     let status = resp.status().as_u16();
     if have > 0 && status == 200 {
         return Err("restart-full".into());
@@ -408,7 +464,7 @@ pub fn download(opts: &DownloadOpts) -> Result<u64, String> {
                 if e == "cancelled" {
                     return Err("cancelled".into());
                 }
-                if e.starts_with("size-exceeded:") {
+                if e.starts_with("size-exceeded:") || e.starts_with("redirect-blocked:") {
                     return Err(e);
                 }
                 if tries >= max_tries {
@@ -486,6 +542,9 @@ mod tests {
         assert!(host_allowed("http://gamebanana.com/x.zip").is_err());
         assert!(host_allowed("https://evil.com/x.zip").is_err());
         assert!(host_allowed("ftp://gamebanana.com/x").is_err());
+        assert!(host_allowed("https://gamebanana.com\\evil.com/a.zip").is_err());
+        assert!(host_allowed("https://evil.com\\gamebanana.com/a.zip").is_err());
+        assert!(host_allowed("https://gamebanana.com@evil.com/a.zip").is_err());
     }
 
 
@@ -684,5 +743,74 @@ mod tests {
         assert!(!dst.exists(), "no final file");
         assert!(!part_path(&dst).exists(), "no .part left behind");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_blocks_redirect_to_disallowed_host_and_follows_allowed_redirect() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("SILVERNIA_DL_EXTRA_HOSTS", "127.0.0.1");
+
+        // Part A: redirect to disallowed host must be blocked
+        {
+            use std::io::{Read as R, Write as W};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let _h = std::thread::spawn(move || {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    let resp = b"HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/payload.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = s.write_all(resp);
+                }
+            });
+            let (dir, _) = test_env();
+            let dst = dir.join("blocked.bin");
+            let opts = DownloadOpts::new(format!("http://127.0.0.1:{}/start.bin", port), &dst);
+            let err = download(&opts).unwrap_err();
+            assert!(err.contains("redirect-blocked"), "expected redirect-blocked, got: {}", err);
+            assert!(!dst.exists(), "no final file on blocked redirect");
+            assert!(!part_path(&dst).exists(), "no .part on blocked redirect");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Part B: root-relative redirect to same host must be followed
+        {
+            use std::io::{Read as R, Write as W};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let body: Vec<u8> = vec![b'Z'; 128];
+            let body2 = body.clone();
+            let _h = std::thread::spawn(move || {
+                let mut count = 0;
+                for stream in listener.incoming() {
+                    let Ok(mut s) = stream else { break };
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    count += 1;
+                    if count == 1 {
+                        // redirect to /final.bin
+                        let resp = b"HTTP/1.1 302 Found\r\nLocation: /final.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = s.write_all(resp);
+                    } else {
+                        // serve the actual body
+                        assert!(req.contains("/final.bin"), "expected /final.bin request, got: {}", req.lines().next().unwrap_or(""));
+                        let mut out = Vec::new();
+                        out.extend_from_slice(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body2.len()).as_bytes());
+                        out.extend_from_slice(&body2);
+                        let _ = s.write_all(&out);
+                        break;
+                    }
+                }
+            });
+            let (dir, _) = test_env();
+            let dst = dir.join("followed.bin");
+            let mut opts = DownloadOpts::new(format!("http://127.0.0.1:{}/go", port), &dst);
+            opts.expected_size = 128;
+            let got = download(&opts).unwrap();
+            assert_eq!(got, 128);
+            assert_eq!(std::fs::read(&dst).unwrap(), vec![b'Z'; 128]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

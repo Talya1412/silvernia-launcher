@@ -5,16 +5,21 @@ use silvernia_core::writes::gfx::feedback::{self, FeedbackResult};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let tick = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("fb-integrity-{tag}-{}-{tick}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "fb-integrity-{tag}-{}-{tick}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

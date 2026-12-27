@@ -389,6 +389,9 @@ fn base36_time() -> String {
 fn walk_xfiles(root: &Path) -> Vec<XFile> {
     const MAX_DEPTH: usize = 32;
     const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(root) {
+        return vec![];
+    }
     let mut out = vec![];
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut visited = 0usize;
@@ -412,6 +415,9 @@ fn walk_xfiles(root: &Path) -> Vec<XFile> {
                     continue;
                 }
                 let p = e.path();
+                if crate::mods::is_reparse_point(&p) {
+                    continue;
+                }
                 if ft.is_dir() {
                     if depth < MAX_DEPTH {
                         stack.push((p, depth + 1));

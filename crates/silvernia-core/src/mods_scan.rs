@@ -181,7 +181,7 @@ pub fn vi_valid(files: &[PathBuf]) -> bool {
 
 pub fn is_real_dir(p: &Path) -> bool {
     match std::fs::symlink_metadata(p) {
-        Ok(m) => m.is_dir() && !m.file_type().is_symlink(),
+        Ok(m) => m.is_dir() && !m.file_type().is_symlink() && !crate::mods::is_reparse_point(p),
         Err(_) => false,
     }
 }
@@ -196,7 +196,7 @@ pub fn valid_folder_name(t: &str) -> bool {
     if t.starts_with('.') || t.ends_with('.') || t.ends_with(' ') {
         return false;
     }
-    !t.chars().any(|c| "\\/:*?\"<>|".contains(c))
+    !t.chars().any(|c| "\\/:*?\"<>|".contains(c)) && crate::mods::sanitize_rel(t).is_ok()
 }
 
 pub fn walk_library(lib: &Path) -> Vec<(String, String, Vec<PathBuf>)> {
@@ -795,5 +795,43 @@ mod tests {
         let refs: Vec<&ModItem> = vec![&a, &b];
         let out = compute_conflicts(&refs);
         assert_eq!(out["groups"].as_array().unwrap().len(), 0, "modactor/assetregistry must not conflict");
+    }
+
+    #[test]
+    fn is_real_dir_rejects_windows_junction_and_valid_folder_name_rejects_reserved() {
+        // valid_folder_name
+        assert!(valid_folder_name(""));
+        assert!(valid_folder_name("Outfits"));
+        assert!(valid_folder_name("My Group"));
+        assert!(!valid_folder_name("CON"));
+        assert!(!valid_folder_name("nul"));
+        assert!(!valid_folder_name("COM1"));
+        assert!(!valid_folder_name("bad\x01name"));
+        assert!(!valid_folder_name(".."));
+
+        // is_real_dir junction test (graceful skip if mklink unavailable)
+        let base = tmpdir("junction");
+        let outside = base.join("real_target");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(is_real_dir(&outside), "real dir must be accepted");
+
+        let junc = base.join("junc_link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junc.to_str().unwrap(), outside.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match status {
+            Ok(s) if s.success() && junc.exists() => {
+                assert!(!is_real_dir(&junc), "junction must be rejected");
+                // cleanup: remove junction BEFORE removing target
+                let _ = std::fs::remove_dir(&junc);
+            }
+            _ => {
+                // graceful skip: mklink not available or failed
+                eprintln!("skipping junction test: mklink unavailable");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

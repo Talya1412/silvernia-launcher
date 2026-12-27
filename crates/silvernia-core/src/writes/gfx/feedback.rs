@@ -152,18 +152,42 @@ fn newest_files(dir: &Path, limit: usize, pred: impl Fn(&str) -> bool) -> Vec<Pa
 }
 
 /// recursive file walk of `root` returning (mtime, path, rel-forward-slash).
+/// Bounded and junction-safe: symlinks/junctions are never followed, so a
+/// crafted logs tree cannot loop the walk or pull in files from outside it.
 fn walk_files(root: &Path) -> Vec<(u128, PathBuf, String)> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(root) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match ent.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
                 let name = ent.file_name().to_string_lossy().to_string();
                 let rel = if prefix.is_empty() { name.clone() } else { format!("{}/{}", prefix, name) };
                 let p = ent.path();
-                if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    stack.push((p, rel));
-                } else if ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                if ft.is_symlink() || crate::mods::is_reparse_point(&p) {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, rel, depth + 1));
+                    }
+                } else if ft.is_file() {
                     out.push((mtime_of(&p), p, rel));
                 }
             }
@@ -572,5 +596,47 @@ mod tests {
         assert!(archived.iter().all(|(_, rel)| rel.starts_with("archived-logs/")), "archive prefix");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn walk_files_skips_windows_junction_cycles_and_external_targets() {
+        let dir = crate::testutil::unique_dir("feedback-walk-junc");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("app.log"), b"app").unwrap();
+        std::fs::write(outside.join("secret.log"), b"s").unwrap();
+
+        let ext = root.join("ext");
+        let loop_junc = root.join("loop_back");
+        let mut made = true;
+        for (link, target) in [(&ext, &outside), (&loop_junc, &root)] {
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .expect("mklink spawn");
+            if !link.exists() {
+                eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+                made = false;
+                break;
+            }
+        }
+        if !made {
+            let _ = std::fs::remove_dir(&ext);
+            let _ = std::fs::remove_dir(&loop_junc);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let found = walk_files(&root);
+        assert_eq!(found.len(), 1, "only real file found: {:?}", found);
+        assert_eq!(found[0].2, "app.log");
+
+        let _ = std::fs::remove_dir(&loop_junc);
+        let _ = std::fs::remove_dir(&ext);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

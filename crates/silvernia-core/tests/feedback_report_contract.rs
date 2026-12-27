@@ -3,18 +3,21 @@ use silvernia_core::writes::gfx::feedback::{self, MAX_FILE_BYTES};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let p = std::env::temp_dir().join(format!(
-            "sln-feedback-contract-{label}-{}-{now}",
-            std::process::id()
+            "sln-feedback-contract-{label}-{}-{now}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&p).unwrap();
         Self(p)

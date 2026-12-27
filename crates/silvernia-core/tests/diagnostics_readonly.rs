@@ -94,13 +94,16 @@ fn integral_json_float_fg_mode_is_equivalent_to_integer() {
 
 #[test]
 fn missing_real_setting_in_synthetic_ini_is_unknown() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
-        "silvernia-diagnostics-{}-{}",
+        "silvernia-diagnostics-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&root).unwrap();
     struct Fixture(std::path::PathBuf);

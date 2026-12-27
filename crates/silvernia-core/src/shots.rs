@@ -47,7 +47,9 @@ fn mime_for(ext: &str) -> &'static str {
 }
 
 fn is_real_dir(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false)
+    std::fs::symlink_metadata(p)
+        .map(|m| m.is_dir() && !m.file_type().is_symlink() && !crate::mods::is_reparse_point(p))
+        .unwrap_or(false)
 }
 
 fn b64(data: &[u8]) -> String {
@@ -130,13 +132,18 @@ pub fn latest_screenshot(ctx: &Ctx) -> Value {
                 if !re_img.is_match(&name) {
                     continue;
                 }
-                if let Ok(st) = ent.metadata() {
-                    if st.is_file() && st.len() <= 40 * 1048576 {
+                let ep = ent.path();
+                if let Ok(st) = std::fs::symlink_metadata(&ep) {
+                    if !st.file_type().is_symlink()
+                        && !crate::mods::is_reparse_point(&ep)
+                        && st.is_file()
+                        && st.len() <= 40 * 1048576
+                    {
                         if let Ok(mt) = st.modified() {
                             if let Ok(d) = mt.duration_since(std::time::UNIX_EPOCH) {
                                 let ms = d.as_millis() as u64;
                                 if best.as_ref().map(|(_, t)| ms > *t).unwrap_or(true) {
-                                    best = Some((ent.path(), ms));
+                                    best = Some((ep, ms));
                                 }
                             }
                         }
@@ -225,11 +232,21 @@ pub fn screenshot_thumb(ctx: &Ctx, name: &str) -> Value {
         None => return bad,
     };
     let base = Path::new(name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    if base.is_empty() || base != name || !regex::Regex::new(r"(?i)\.(png|jpe?g|webp)$").unwrap().is_match(&base) {
+    if base.is_empty()
+        || base != name
+        || crate::mods::sanitize_rel(&base).is_err()
+        || !regex::Regex::new(r"(?i)\.(png|jpe?g|webp)$").unwrap().is_match(&base)
+    {
         return bad;
     }
     let (bin_dir, _, _) = ua_layout(Path::new(&game.root));
     let fp = bin_dir.join(&base);
+    let Ok(st) = std::fs::symlink_metadata(&fp) else {
+        return bad;
+    };
+    if st.file_type().is_symlink() || crate::mods::is_reparse_point(&fp) || !st.is_file() {
+        return bad;
+    }
     let jpeg = std::fs::File::open(&fp).ok().and_then(|file| {
         let meta = file.metadata().ok()?;
         if !meta.is_file() {
@@ -356,5 +373,48 @@ mod thumbnail_budget_tests {
             }
         }
         assert!(thumbnail_decoder_jpeg(MetadataOnly, image::Limits::default()).is_none());
+    }
+
+    #[test]
+    fn shots_reject_windows_junction_and_reserved_thumb_names() {
+        let ud = crate::testutil::unique_dir("shots-hardening");
+        let root = ud.join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = Ctx {
+            user_data: ud.clone(),
+            game: Some(crate::game::GameLayout {
+                root: root.clone(),
+                exe: root.join("SilverPalaceClient.exe"),
+                bin_dir: root.join("SilverPalace").join("Binaries").join("Win64"),
+                launcher: None,
+            }),
+        };
+
+        // reserved device names rejected
+        assert_eq!(screenshot_thumb(&ctx, "CON.png")["ok"], false);
+        assert_eq!(screenshot_thumb(&ctx, "NUL.jpg")["ok"], false);
+
+        // is_real_dir accepts a genuine directory
+        let outside = ud.join("real_target");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(is_real_dir(&outside), "real dir must be accepted");
+
+        // junction test with graceful skip
+        let junc = ud.join("junc_link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junc.to_str().unwrap(), outside.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match status {
+            Ok(s) if s.success() && junc.exists() => {
+                assert!(!is_real_dir(&junc), "junction must be rejected");
+                let _ = std::fs::remove_dir(&junc);
+            }
+            _ => {
+                eprintln!("skipping junction test: mklink unavailable");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&ud);
     }
 }

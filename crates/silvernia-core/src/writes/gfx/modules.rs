@@ -653,7 +653,12 @@ pub fn resolve_offer_url(base: &str, path: &str) -> PR<String> {
     let uu = urlsplit(&joined);
     match (bu, uu) {
         (Some((_bscheme, bhost)), Some((uscheme, uhost))) => {
-            let loopback = uhost.starts_with("127.0.0.1") || uhost == "localhost" || uhost.starts_with("[::1]");
+            let loopback = uhost == "127.0.0.1"
+                || uhost.starts_with("127.0.0.1:")
+                || uhost == "localhost"
+                || uhost.starts_with("localhost:")
+                || uhost == "[::1]"
+                || uhost.starts_with("[::1]:");
             if uscheme != "https" && !loopback {
                 return Err(va());
             }
@@ -667,11 +672,14 @@ pub fn resolve_offer_url(base: &str, path: &str) -> PR<String> {
 }
 
 fn urlsplit(u: &str) -> Option<(String, String)> {
+    if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
     let pos = u.find("://")?;
     let scheme = u[..pos].to_lowercase();
     let rest = &u[pos + 3..];
     let host = rest.split(['/', '?', '#']).next()?.to_lowercase();
-    if host.is_empty() {
+    if host.is_empty() || host.contains('@') || host.contains('\\') {
         return None;
     }
     Some((scheme, host))
@@ -746,5 +754,25 @@ mod tests {
         );
         assert_eq!(urlsplit("no-scheme"), None);
         assert_eq!(urlsplit("https:///only-path"), None);
+    }
+
+    #[test]
+    fn resolve_offer_url_rejects_loopback_prefix_userinfo_and_backslash_smuggling() {
+        let base = "https://updates.silvernia.example/v1/";
+        // loopback prefix bypasses must be rejected (not https, not same host)
+        assert!(resolve_offer_url(base, "http://127.0.0.1.evil.com/").is_err());
+        assert!(resolve_offer_url(base, "http://[::1].evil.com/").is_err());
+        // userinfo smuggling must be rejected at urlsplit level
+        assert!(resolve_offer_url(base, "https://updates.silvernia.example@evil.com/").is_err());
+        // backslash smuggling in either direction must be rejected at urlsplit level
+        assert!(resolve_offer_url(base, "https://evil.com\\updates.silvernia.example/").is_err());
+        assert!(resolve_offer_url(base, "https://updates.silvernia.example\\evil.com/").is_err());
+        assert!(resolve_offer_url(base, "http://127.0.0.1\\evil.com/").is_err());
+        // relative paths still resolve against base
+        let rel = resolve_offer_url(base, "modules/a.sppack").unwrap();
+        assert!(rel.starts_with("https://updates.silvernia.example/"));
+        // genuine loopback with port is accepted
+        let lb = resolve_offer_url(base, "http://127.0.0.1:8080/a.sppack").unwrap();
+        assert!(lb.starts_with("http://127.0.0.1:8080/"));
     }
 }

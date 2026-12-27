@@ -46,29 +46,42 @@ pub fn semver_cmp(a: &str, b: &str) -> i64 {
 }
 
 fn http_get(url: &str, version: &str) -> Result<String, String> {
+    const MAX_BODY: u64 = 4 * 1024 * 1024;
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .new_agent();
-    let mut resp = agent
+    let resp = agent
         .get(url)
         .header("User-Agent", &format!("SilverPalaceToolbox/{}", version))
         .call()
         .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {}", status));
+    }
     let len: u64 = resp
         .headers()
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if len > 4 * 1024 * 1024 {
+    if len > MAX_BODY {
         return Err("too large".into());
     }
-    let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    if body.len() > 4 * 1024 * 1024 {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_BODY + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_BODY {
         return Err("too large".into());
     }
-    Ok(body)
+    String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
 fn verify_envelope(text: &str) -> Result<String, String> {
@@ -325,10 +338,21 @@ pub fn installed_modules(ctx: &Ctx) -> Vec<InstalledModule> {
                 if !name.starts_with(&stem) || !(name.ends_with(".sppack") || name.ends_with(".azpack")) {
                     continue;
                 }
+                let ep = ent.path();
+                let Ok(md) = std::fs::symlink_metadata(&ep) else {
+                    continue;
+                };
+                if md.file_type().is_symlink() || crate::mods::is_reparse_point(&ep) || !md.is_file() {
+                    continue;
+                }
                 let mut version = String::new();
-                if let Ok(bytes) = std::fs::read(ent.path()) {
-                    if let Some(v) = pack_header_version(&bytes) {
-                        version = v;
+                if let Ok(f) = std::fs::File::open(&ep) {
+                    use std::io::Read;
+                    let mut buf = Vec::with_capacity(4096);
+                    if f.take(4096).read_to_end(&mut buf).is_ok() {
+                        if let Some(v) = pack_header_version(&buf) {
+                            version = v;
+                        }
                     }
                 }
                 let cand = InstalledModule { id: id.to_string(), version };
@@ -488,4 +512,53 @@ pub fn filters_check(ctx: &Ctx, version: &str, sp: bool) -> Value {
         o.insert("changes".into(), c.clone());
     }
     Value::Object(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_get_enforces_streaming_cap_and_blocks_redirects() {
+        use std::io::{Read as R, Write as W};
+
+        // Part A: streaming cap without Content-Length
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let _h = std::thread::spawn(move || {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                    // write 5 MiB of 'A' in 64 KiB chunks, ignoring errors as client disconnects
+                    let chunk = vec![b'A'; 65536];
+                    for _ in 0..80 {
+                        if s.write_all(&chunk).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            let r = http_get(&format!("http://127.0.0.1:{}/big.json", port), "1.0.0");
+            assert!(r.is_err(), "must reject oversized body");
+            assert_eq!(r.unwrap_err(), "too large");
+        }
+
+        // Part B: redirect refused
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let _h = std::thread::spawn(move || {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/catalog.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            });
+            let r = http_get(&format!("http://127.0.0.1:{}/redir", port), "1.0.0");
+            assert!(r.is_err(), "must reject redirect");
+            assert_eq!(r.unwrap_err(), "HTTP 302");
+        }
+    }
 }

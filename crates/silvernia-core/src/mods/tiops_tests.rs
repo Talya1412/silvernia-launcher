@@ -313,3 +313,53 @@ fn recover_reimports_deployed_copy() {
     assert!(fx.library.join("Alpha").join("alpha_P.utoc").is_file());
     let _ = std::fs::remove_dir_all(&fx.base);
 }
+
+#[test]
+fn collect_all_files_and_dirs_skip_windows_junction_cycles() {
+    let dir = crate::testutil::unique_dir("tiops-collect-junc");
+    let root = dir.join("root");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(root.join("sub").join("a.pak"), b"a").unwrap();
+    std::fs::write(outside.join("secret.pak"), b"s").unwrap();
+
+    let ext = root.join("ext");
+    let loop_junc = root.join("sub").join("loop_back");
+    let mut made = true;
+    for (link, target) in [(&ext, &outside), (&loop_junc, &root)] {
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("mklink spawn");
+        if !link.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            made = false;
+            break;
+        }
+    }
+    if !made {
+        let _ = std::fs::remove_dir(&ext);
+        let _ = std::fs::remove_dir(&loop_junc);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let mut files = vec![];
+    collect_all_files(&root, &mut files);
+    assert_eq!(files.len(), 1, "only real file collected: {:?}", files);
+    assert!(files[0].ends_with("a.pak"));
+    assert!(!files.iter().any(|p| p.ends_with("secret.pak")), "no external escape");
+
+    let mut dirs = vec![];
+    collect_all_dirs(&root, &mut dirs);
+    assert!(!dirs.iter().any(|d| d.ends_with("ext") || d.ends_with("loop_back")), "junctions never enqueued: {:?}", dirs);
+    assert_eq!(dirs.last(), Some(&root), "root is last (post-order)");
+    assert!(dirs.iter().any(|d| d.ends_with("sub")), "real subdir present");
+
+    let _ = std::fs::remove_dir(&loop_junc);
+    let _ = std::fs::remove_dir(&ext);
+    let _ = std::fs::remove_dir_all(&dir);
+}

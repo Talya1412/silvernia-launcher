@@ -2,19 +2,22 @@
 use serde_json::Value;
 use silvernia_core::readers::{event_log, Ctx};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture {
     root: PathBuf,
 }
 impl Fixture {
     fn new(bytes: &[u8]) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "silvernia-event-parse-{}-{}",
+            "silvernia-event-parse-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir_all(root.join("silver/logs")).unwrap();

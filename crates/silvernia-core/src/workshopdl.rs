@@ -908,6 +908,8 @@ pub fn sanitize_filename(name: &str) -> String {
     let final_s = limited.trim().trim_end_matches('.');
     if final_s.is_empty() {
         "SilverPalaceMod".to_string()
+    } else if crate::mods::sanitize_rel(final_s).is_err() {
+        format!("mod_{}", final_s)
     } else {
         final_s.to_string()
     }
@@ -2016,5 +2018,14 @@ mod tests {
             collection: String::new(),
         })
         .starts_with("v4|"));
+    }
+
+    #[test]
+    fn sanitize_filename_guards_reserved_device_names() {
+        assert_eq!(sanitize_filename("CON"), "mod_CON");
+        assert_eq!(sanitize_filename("nul"), "mod_nul");
+        assert_eq!(sanitize_filename("COM1.skin"), "mod_COM1.skin");
+        assert_eq!(sanitize_filename("   ...  "), "SilverPalaceMod");
+        assert_eq!(sanitize_filename("Normal Mod v2"), "Normal Mod v2");
     }
 }

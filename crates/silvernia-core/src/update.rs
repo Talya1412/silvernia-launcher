@@ -21,16 +21,109 @@ fn allowed_host(host: &str) -> bool {
     matches!(host, "api.github.com" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com")
 }
 
-fn assert_https_host(raw: &str) -> Result<String, String> {
-    let lower = raw.to_lowercase();
-    if !lower.starts_with("https://") {
-        return Err("Blocked non-HTTPS update URL.".into());
+fn parse_authority_host(rest: &str) -> Result<String, String> {
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Blocked invalid update URL authority.".into());
     }
-    let host = lower.trim_start_matches("https://").split('/').next().unwrap_or("").split(':').next().unwrap_or("").to_string();
+    let host = if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Blocked invalid update URL port.".into());
+        }
+        h.to_ascii_lowercase()
+    } else {
+        authority.to_ascii_lowercase()
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return Err(format!("Blocked untrusted update host: {}", host));
+    }
+    Ok(host)
+}
+
+fn assert_https_host(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Blocked invalid update URL.".into());
+    }
+    let rest = raw
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .map(|_| &raw[8..])
+        .ok_or_else(|| "Blocked non-HTTPS update URL.".to_string())?;
+    let host = parse_authority_host(rest)?;
     if !allowed_host(&host) {
         return Err(format!("Blocked untrusted update host: {}", host));
     }
     Ok(raw.to_string())
+}
+
+fn resolve_update_redirect(current: &str, location: &str) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Blocked invalid redirect location.".into());
+    }
+    if loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://")
+        || loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://")
+    {
+        return Ok(loc.to_string());
+    }
+    if loc.starts_with("//") {
+        let scheme = current.split("://").next().unwrap_or("https");
+        return Ok(format!("{}:{}", scheme, loc));
+    }
+    if loc.starts_with('/') {
+        let Some(pos) = current.find("://") else {
+            return Err("Blocked invalid redirect base URL.".into());
+        };
+        let rest = &current[pos + 3..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let origin = &current[..pos + 3 + end];
+        return Ok(format!("{}{}", origin, loc));
+    }
+    Err(format!("Blocked unsupported redirect location: {}", loc))
+}
+
+fn get_with_validated_redirects(
+    url: &str,
+    timeout_ms: u64,
+    accept: Option<&str>,
+    allow_loopback: bool,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut cur = assert_https_host_with(url, allow_loopback)?;
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(timeout_ms)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    for hop in 0..=8u8 {
+        let mut req = agent.get(&cur).header("User-Agent", &ua());
+        if let Some(a) = accept {
+            req = req.header("Accept", a);
+        }
+        let resp = req.call().map_err(|e| e.to_string())?;
+        let st = resp.status().as_u16();
+        if matches!(st, 301 | 302 | 303 | 307 | 308) {
+            if hop == 8 {
+                return Err("Blocked too many update redirects.".into());
+            }
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("Update HTTP {} without Location header", st))?;
+            let next = resolve_update_redirect(&cur, loc)?;
+            cur = assert_https_host_with(&next, allow_loopback)?;
+            continue;
+        }
+        return Ok(resp);
+    }
+    Err("Blocked too many update redirects.".into())
 }
 
 fn ua() -> String {
@@ -38,32 +131,42 @@ fn ua() -> String {
 }
 
 fn fetch_json(url: &str, timeout_ms: u64) -> Result<Value, String> {
-    let safe = assert_https_host(url)?;
-    let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(timeout_ms))).build().new_agent();
-    let mut resp = agent
-        .get(&safe)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", &ua())
-        .call()
-        .map_err(|e| e.to_string())?;
-    if resp.status() != 200 {
-        return Err(format!("GitHub API HTTP {}", resp.status()));
+    const MAX_JSON: u64 = 2 * 1024 * 1024;
+    let resp = get_with_validated_redirects(url, timeout_ms, Some("application/vnd.github+json"), false)?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Err(format!("GitHub API HTTP {}", status));
     }
-    resp.body_mut().read_json::<Value>().map_err(|e| e.to_string())
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_JSON + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_JSON {
+        return Err("GitHub API response too large.".into());
+    }
+    serde_json::from_slice::<Value>(&buf).map_err(|e| e.to_string())
 }
 
 fn fetch_text(url: &str, timeout_ms: u64) -> String {
-    let safe = match assert_https_host(url) {
-        Ok(s) => s,
-        Err(_) => return String::new(),
+    const MAX_TEXT: u64 = 65536;
+    let Ok(resp) = get_with_validated_redirects(url, timeout_ms, None, false) else {
+        return String::new();
     };
-    let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(timeout_ms))).build().new_agent();
-    let Ok(mut resp) = agent.get(&safe).header("User-Agent", &ua()).call() else { return String::new() };
-    if resp.status() != 200 {
+    if resp.status().as_u16() != 200 {
         return String::new();
     }
-    let Ok(txt) = resp.body_mut().read_to_string() else { return String::new() };
-    if txt.len() <= 65536 { txt } else { String::new() }
+    use std::io::Read;
+    let mut buf = Vec::new();
+    if resp.into_body().into_reader().take(MAX_TEXT + 1).read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    if buf.len() as u64 > MAX_TEXT {
+        return String::new();
+    }
+    String::from_utf8(buf).unwrap_or_default()
 }
 
 fn cmp_ver(a: &str, b: &str) -> i64 {
@@ -208,9 +311,15 @@ pub fn stage_dir() -> std::path::PathBuf {
 /// `_suAssertHttpsHost` plus a loopback relaxation used ONLY by tests.
 fn assert_https_host_with(raw: &str, allow_loopback: bool) -> Result<String, String> {
     if allow_loopback {
-        let lower = raw.to_lowercase();
-        if lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost") {
-            return Ok(raw.to_string());
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("Blocked invalid update URL.".into());
+        }
+        if let Some(rest) = raw.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")).map(|_| &raw[7..]) {
+            let host = parse_authority_host(rest)?;
+            if host == "127.0.0.1" || host == "localhost" {
+                return Ok(raw.to_string());
+            }
+            return Err(format!("Blocked untrusted update host: {}", host));
         }
     }
     assert_https_host(raw)
@@ -250,21 +359,7 @@ pub fn app_update_download_with(
     };
 
     let result = (|| -> Result<Value, String> {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_millis(300_000)))
-            .build()
-            .new_agent();
-        let mut resp = agent
-            .get(&url)
-            .header("User-Agent", &ua())
-            .call()
-            .map_err(|e| {
-                if let ureq::Error::StatusCode(code) = e {
-                    format!("Download HTTP {}", code)
-                } else {
-                    e.to_string()
-                }
-            })?;
+        let mut resp = get_with_validated_redirects(&url, 300_000, None, allow_loopback)?;
         if resp.status().as_u16() != 200 {
             return Err(format!("Download HTTP {}", resp.status().as_u16()));
         }
@@ -283,14 +378,15 @@ pub fn app_update_download_with(
         let mut reader = resp.body_mut().as_reader();
         let mut buf = [0u8; 65536];
         let mut got: u64 = 0;
-        let mut first_two: Option<[u8; 2]> = None;
+        let mut mz: Vec<u8> = Vec::with_capacity(2);
         loop {
             let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
-            if first_two.is_none() && n >= 2 {
-                first_two = Some([buf[0], buf[1]]);
+            if mz.len() < 2 {
+                let take = (2 - mz.len()).min(n);
+                mz.extend_from_slice(&buf[..take]);
             }
             got += n as u64;
             if got > 500 * 1024 * 1024 {
@@ -312,7 +408,7 @@ pub fn app_update_download_with(
             let _ = std::fs::remove_file(&part);
             return Err("Downloaded update file is unexpectedly small.".into());
         }
-        if first_two != Some([0x4d, 0x5a]) {
+        if mz.as_slice() != b"MZ" {
             let _ = std::fs::remove_file(&part);
             return Err("Downloaded file is not a valid Windows executable (MZ).".into());
         }
@@ -336,6 +432,9 @@ pub fn app_update_download_with(
             "verified": !expected_sha.is_empty(),
         }))
     })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
     result
 }
 
@@ -383,13 +482,30 @@ pub fn app_update_apply_with(
     host: &dyn crate::host::Host,
     quit_delay_ms: Option<u64>,
 ) -> Result<Value, String> {
-    if fp.is_empty() || !std::path::Path::new(fp).is_file() {
+    if fp.is_empty() || fp.chars().any(|c| c.is_control()) {
+        return Err("No downloaded update binary found.".into());
+    }
+    let fp_path = std::path::Path::new(fp);
+    let Ok(md) = std::fs::symlink_metadata(fp_path) else {
+        return Err("No downloaded update binary found.".into());
+    };
+    if md.file_type().is_symlink() || crate::mods::is_reparse_point(fp_path) || !md.is_file() {
         return Err("No downloaded update binary found.".into());
     }
     let _ = std::fs::create_dir_all(stage);
     let script_path = stage.join("apply-update.ps1");
     let cur_pid = std::process::id();
-    let esc = fp.replace('\'', "''");
+    let mut esc = String::with_capacity(fp.len());
+    for c in fp.chars() {
+        match c {
+            '\'' => esc.push_str("''"),
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                use std::fmt::Write as _;
+                let _ = write!(esc, "'+[char]0x{:04x}+'", c as u32);
+            }
+            _ => esc.push(c),
+        }
+    }
     let ps = format!(
         "Start-Sleep -Milliseconds 600\nfor ($i=0; $i -lt 40; $i++) {{ if (-not (Get-Process -Id {} -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 250 }}\nStart-Process -FilePath '{}'\n",
         cur_pid, esc
@@ -558,6 +674,81 @@ mod tests {
         assert_eq!(rec[0].args["wait"], false);
         assert_eq!(rec[1].op, "quit");
         assert_eq!(rec[1].args["exit_code"], 0);
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn assert_https_host_rejects_userinfo_backslash_and_loopback_prefix_smuggling() {
+        for url in [
+            "https://github.com:443@evil.com/a.exe",
+            "https://github.com@evil.com/a.exe",
+            "https://github.com\\evil.com/a.exe",
+            "https://evil.com\\github.com/a.exe",
+            "https://evil.com?x=github.com",
+            "https://github.com:badport/a.exe",
+            "https://github.com\n/a.exe",
+        ] {
+            assert!(assert_https_host(url).is_err(), "accepted {}", url.escape_debug());
+        }
+        for url in [
+            "http://127.0.0.1.evil.com/a.exe",
+            "http://localhost.evil.com/a.exe",
+            "http://127.0.0.1@evil.com/a.exe",
+            "http://127.0.0.1\\evil.com/a.exe",
+        ] {
+            assert!(assert_https_host_with(url, true).is_err(), "loopback relaxation accepted {}", url.escape_debug());
+        }
+        assert!(assert_https_host_with("http://127.0.0.1:8080/a.exe", true).is_ok());
+        assert!(assert_https_host_with("http://localhost/a.exe", true).is_ok());
+    }
+
+    #[test]
+    fn app_update_download_blocks_untrusted_redirect_and_apply_escapes_unicode_quotes() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let ud = crate::testutil::unique_dir("upd-redir-apply");
+        let stage = ud.join("stage");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 4096];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/SilverniaLauncher-2.0.0.exe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/dl", port);
+        let result = app_update_download_with(
+            &json!({
+                "available": true,
+                "downloadUrl": url,
+                "assetName": "SilverniaLauncher-2.0.0.exe",
+                "latestVersion": "2.0.0"
+            }),
+            &stage,
+            1,
+            true,
+            |_| {},
+        );
+        let err = result.unwrap_err();
+        assert!(err.contains("untrusted"), "unexpected error: {}", err);
+        assert!(!stage.join("SilverniaLauncher-2.0.0.exe.part").exists());
+
+        let host = crate::host::RecordingHost::new();
+        assert!(app_update_apply_with("C:\\bad\npath.exe", &stage, &host, Some(0)).is_err());
+
+        let sub = ud.join("O\u{2019}Brien");
+        std::fs::create_dir_all(&sub).unwrap();
+        let exe = sub.join("SilverniaLauncher-2.2.0.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let fp = exe.to_string_lossy().to_string();
+        app_update_apply_with(&fp, &stage, &host, Some(0)).unwrap();
+        let script = std::fs::read_to_string(stage.join("apply-update.ps1")).unwrap();
+        assert!(script.contains("'+[char]0x2019+'"), "script missing unicode quote escape: {}", script);
         let _ = std::fs::remove_dir_all(&ud);
     }
 }

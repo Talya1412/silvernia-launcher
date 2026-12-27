@@ -3,15 +3,21 @@ use silvernia_core::game::GameLayout;
 use silvernia_core::readers::{freecam_config, Ctx};
 use silvernia_core::writes::gfx::orch::{GfxPaths, MsConfig};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("freecam-read-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "freecam-read-{}-{n}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }

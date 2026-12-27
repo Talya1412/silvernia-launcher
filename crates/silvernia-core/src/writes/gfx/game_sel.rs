@@ -262,13 +262,19 @@ pub fn ng(input: &str) -> Option<PathBuf> {
         candidates.push(a.clone());
         if let Ok(rd) = std::fs::read_dir(&a) {
             for e in rd.flatten() {
-                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    candidates.push(e.path());
+                let ep = e.path();
+                if e.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
+                    && !crate::mods::is_reparse_point(&ep)
+                {
+                    candidates.push(ep.clone());
                     if e.file_name().to_string_lossy().to_lowercase() == "game" {
-                        if let Ok(rd2) = std::fs::read_dir(e.path()) {
+                        if let Ok(rd2) = std::fs::read_dir(&ep) {
                             for e2 in rd2.flatten() {
-                                if e2.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                                    candidates.push(e2.path());
+                                let ep2 = e2.path();
+                                if e2.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
+                                    && !crate::mods::is_reparse_point(&ep2)
+                                {
+                                    candidates.push(ep2);
                                 }
                             }
                         }

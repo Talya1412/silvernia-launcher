@@ -177,15 +177,24 @@ fn walk_mod_dir(dir: &Path, depth: u32, out: &mut (Vec<PathBuf>, Vec<PathBuf>, V
     if depth > 3 || !dir.exists() {
         return;
     }
+    if crate::mods::is_reparse_point(dir) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let entries: Vec<_> = rd.flatten().collect();
     let mut file_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut files: Vec<String> = vec![];
     for e in &entries {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        // never follow symlinks/junctions: a crafted mods tree must not loop the
+        // scan or pull in files from outside the game directory.
+        if ft.is_symlink() || crate::mods::is_reparse_point(&p) {
+            continue;
+        }
+        if ft.is_dir() {
             walk_mod_dir(&p, depth + 1, out);
-        } else if p.is_file() {
+        } else if ft.is_file() {
             let n = e.file_name().to_string_lossy().to_string();
             file_set.insert(n.to_lowercase());
             files.push(n);
@@ -228,17 +237,27 @@ fn shader_cache_dirs() -> Vec<PathBuf> {
     ]
 }
 
+static SHADER_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
 fn walk_shader_dir(dir: &Path, depth: u32, max_depth: u32, bytes: &mut u64, max_file: &mut u64, files: &mut u64) {
     if depth > max_depth || !dir.exists() {
         return;
     }
+    if crate::mods::is_reparse_point(dir) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let re = regex::Regex::new(r"(?i)\.(dxcache|dxcache-wal|dxcache-shm|nvph|parc|bin)$").unwrap();
+    let re = SHADER_RE.get_or_init(|| regex::Regex::new(r"(?i)\.(dxcache|dxcache-wal|dxcache-shm|nvph|parc|bin)$").unwrap());
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(ft) = e.file_type() else { continue };
+        // skip symlinks/junctions so the scan cannot loop or escape the tree
+        if ft.is_symlink() || crate::mods::is_reparse_point(&p) {
+            continue;
+        }
+        if ft.is_dir() {
             walk_shader_dir(&p, depth + 1, max_depth, bytes, max_file, files);
-        } else if p.is_file() && re.is_match(&e.file_name().to_string_lossy()) {
+        } else if ft.is_file() && re.is_match(&e.file_name().to_string_lossy()) {
             if let Ok(meta) = std::fs::metadata(&p) {
                 *bytes += meta.len();
                 if meta.len() > *max_file {
@@ -2413,5 +2432,47 @@ mod export_tests {
             assert_eq!(content, json!({"version": "2.0.0", "exportedAt": timestamp, "report": report}));
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn walk_mod_dir_and_walk_shader_dir_skip_windows_junctions() {
+        let dir = crate::testutil::unique_dir("repair-walk-junc");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("empty.pak"), b"").unwrap();
+        std::fs::write(outside.join("ext_empty.pak"), b"").unwrap();
+        std::fs::write(root.join("a.dxcache"), b"1234").unwrap();
+        std::fs::write(outside.join("ext.dxcache"), vec![0u8; 100]).unwrap();
+
+        let junc = root.join("junc");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        // walk_mod_dir: only the real zero-byte pak, never the junctioned one
+        let mut out = (vec![], vec![], vec![]);
+        walk_mod_dir(&root, 0, &mut out);
+        assert_eq!(out.2.len(), 1, "only real empty.pak reported: {:?}", out.2);
+        assert!(out.2[0].ends_with("empty.pak"));
+        assert!(!out.2.iter().any(|p| p.ends_with("ext_empty.pak")), "no external escape");
+
+        // walk_shader_dir: only the real 4-byte dxcache counted
+        let (mut bytes, mut max_f, mut files) = (0u64, 0u64, 0u64);
+        walk_shader_dir(&root, 0, 3, &mut bytes, &mut max_f, &mut files);
+        assert_eq!(files, 1, "only real dxcache counted");
+        assert_eq!(bytes, 4, "external 100-byte file excluded");
+
+        let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

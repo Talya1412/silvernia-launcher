@@ -117,13 +117,35 @@ fn iq(name: &str) -> String {
 }
 
 fn readdir_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        match ent.file_type() {
-            Ok(t) if t.is_dir() => readdir_recursive(&p, out),
-            Ok(t) if t.is_file() => out.push(p),
-            _ => {}
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(dir) {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for ent in rd.flatten() {
+            visited += 1;
+            if visited > MAX_ENTRIES {
+                break;
+            }
+            let p = ent.path();
+            let Ok(ft) = ent.file_type() else { continue };
+            if ft.is_symlink() || crate::mods::is_reparse_point(&p) {
+                continue;
+            }
+            if ft.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((p, depth + 1));
+                }
+            } else if ft.is_file() {
+                out.push(p);
+            }
         }
     }
 }
@@ -157,20 +179,46 @@ pub fn je_restore(filters_dir: &Path, name: &str, manifest: &mut Value) -> PR<()
 
 /// `VI` — prune empty directories bottom-up; never removes the filters root
 /// itself (`!t.endsWith(FA)`).
+/// Depth-bounded and junction-safe: a symlink/junction is never descended into
+/// and never deleted, treating its presence as non-empty content.
 pub fn vi(dir: &Path, filters_root: &Path) -> bool {
-    if !dir.is_dir() {
+    vi_depth(dir, filters_root, 0)
+}
+
+fn vi_depth(dir: &Path, filters_root: &Path, depth: usize) -> bool {
+    const MAX_DEPTH: usize = 32;
+    if depth >= MAX_DEPTH {
         return false;
     }
+    let Ok(md) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if md.file_type().is_symlink() || crate::mods::is_reparse_point(dir) || !md.is_dir() {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
     let mut all_empty = true;
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            let p = ent.path();
-            let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            if is_dir && vi(&p, filters_root) {
-                // pruned
-            } else {
+    for ent in rd.flatten() {
+        let ft = match ent.file_type() {
+            Ok(t) => t,
+            Err(_) => {
+                all_empty = false;
+                continue;
+            }
+        };
+        let ep = ent.path();
+        if ft.is_symlink() || crate::mods::is_reparse_point(&ep) {
+            all_empty = false;
+            continue;
+        }
+        if ft.is_dir() {
+            if !vi_depth(&ep, filters_root, depth + 1) {
                 all_empty = false;
             }
+        } else {
+            all_empty = false;
         }
     }
     if all_empty && dir != filters_root {
@@ -1125,4 +1173,50 @@ pub fn scan_user_files(root: &Path) -> UserFiles {
         }
     }
     UserFiles { root: root.to_path_buf(), files }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vi_skips_windows_junctions_and_respects_depth_cap() {
+        let dir = crate::testutil::unique_dir("gfx-filters-vi");
+        let root = dir.join("filters");
+        let outside = dir.join("outside");
+        let empty_sub = root.join("empty_sub");
+        let junc_holder = root.join("holder");
+        std::fs::create_dir_all(&empty_sub).unwrap();
+        std::fs::create_dir_all(&junc_holder).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+
+        let junc = junc_holder.join("ext");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping junction sub-check: {}", String::from_utf8_lossy(&st.stderr));
+        } else {
+            assert!(!vi(&root, &root), "root containing junction must not be treated as empty");
+            assert!(!empty_sub.exists(), "truly empty dir pruned");
+            assert!(junc_holder.exists(), "junction parent kept");
+            assert!(outside.join("keep.txt").is_file(), "junction target untouched");
+            let _ = std::fs::remove_dir(&junc);
+        }
+
+        // depth cap: 35-level nested empty chain does not overflow stack; leaves deepest intact
+        let mut deep = root.join("deep");
+        for _ in 0..35 {
+            deep = deep.join("a");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(!vi(&root, &root));
+        assert!(deep.exists(), "beyond depth cap preserved without stack overflow");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

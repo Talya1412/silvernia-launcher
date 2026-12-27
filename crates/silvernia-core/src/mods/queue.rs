@@ -72,10 +72,10 @@ pub fn process_queue(user_data: &Path) -> ModsResult<Value> {
             continue;
         }
         let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let fname = url.rsplit('/').next().unwrap_or("download.bin").split('?').next().unwrap_or("download.bin").to_string();
+        let fname = super::updates::safe_download_filename(&url, "download.bin");
         let staging = user_data.join("silver").join("mods-v2").join("downloads");
         let _ = std::fs::create_dir_all(&staging);
-        let dst = staging.join(if fname.is_empty() { "download.bin".to_string() } else { fname });
+        let dst = staging.join(&fname);
         let mut opts = crate::net::DownloadOpts::new(&url, &dst);
         opts.expected_size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
         opts.expected_sha256 = item.get("sha256").and_then(|v| v.as_str()).map(String::from);
@@ -165,6 +165,24 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["kind"], json!("download"));
         assert_eq!(items[0]["status"], json!("queued"));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn process_queue_marks_disallowed_url_failed_and_never_escapes_staging() {
+        let ud = crate::testutil::unique_dir("queue-safe-fn");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        // a raw queued item with a disallowed host + traversal-shaped tail:
+        // download() refuses it inside the net layer, and even before that the
+        // destination filename is sanitized so nothing lands outside staging.
+        enqueue(&ud, json!({"url": "https://evil.example.com/../../escape.bin"})).unwrap();
+        let res = process_queue(&ud).unwrap();
+        assert_eq!(res["failed"], json!(1), "disallowed host fails: {}", res);
+        assert_eq!(res["processed"], json!(0));
+        assert!(!ud.join("escape.bin").exists(), "no escape file in user_data root");
+        assert!(!ud.join("silver").join("mods-v2").join("escape.bin").exists(), "no escape file in mods-v2");
 
         let _ = std::fs::remove_dir_all(&ud);
     }

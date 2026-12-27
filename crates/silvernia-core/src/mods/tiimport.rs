@@ -95,18 +95,34 @@ fn collect_sets_in_dir(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
 }
 
 fn walk_sets(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
-    collect_sets_in_dir(dir, out)?;
-    let rd = std::fs::read_dir(dir)?;
-    for ent in rd.flatten() {
-        let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
-        if ft.is_symlink() || super::is_reparse_point(&ent.path()) {
-            return Err(ModsError::Invalid(format!(
-                "Mod có chứa liên kết tượng trưng (symlink): {}",
-                ent.path().display()
-            )));
-        }
-        if ft.is_dir() {
-            walk_sets(&ent.path(), out)?;
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if super::is_reparse_point(dir) {
+        return Err(ModsError::Invalid(format!(
+            "Mod có chứa liên kết tượng trưng (symlink): {}",
+            dir.display()
+        )));
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((cur, depth)) = stack.pop() {
+        collect_sets_in_dir(&cur, out)?;
+        let rd = std::fs::read_dir(&cur)?;
+        for ent in rd.flatten() {
+            visited = visited.saturating_add(1);
+            if visited > MAX_ENTRIES {
+                break;
+            }
+            let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
+            if ft.is_symlink() || super::is_reparse_point(&ent.path()) {
+                return Err(ModsError::Invalid(format!(
+                    "Mod có chứa liên kết tượng trưng (symlink): {}",
+                    ent.path().display()
+                )));
+            }
+            if ft.is_dir() && depth < MAX_DEPTH {
+                stack.push((ent.path(), depth + 1));
+            }
         }
     }
     Ok(())
@@ -383,9 +399,9 @@ impl<'a> TiEnv<'a> {
             if existing_lower.contains(&n.to_lowercase()) {
                 return true;
             }
-            let lib_spot = inside(&self.library, folder, n).unwrap_or_else(|_| self.library.join(n));
-            let dep_spot = inside(&self.deployed_root(), folder, n).unwrap_or_else(|_| self.deployed_root().join(n));
-            lexists(&lib_spot) || lexists(&dep_spot)
+            let lib_hit = inside(&self.library, folder, n).ok().as_deref().map(lexists).unwrap_or(false);
+            let dep_hit = inside(&self.deployed_root(), folder, n).ok().as_deref().map(lexists).unwrap_or(false);
+            lib_hit || dep_hit
         };
         let dedup = |base: &str| -> String {
             let mut i = 2;
@@ -401,7 +417,7 @@ impl<'a> TiEnv<'a> {
         let group_dir = if folder.is_empty() {
             self.library.clone()
         } else {
-            inside(&self.library, folder, "").unwrap_or_else(|_| self.library.join(folder))
+            inside(&self.library, "", folder)?
         };
         let mut installed: Vec<String> = vec![];
         let multi = pak_sets.len() > 1;
@@ -577,6 +593,67 @@ mod tests {
         assert!(!probe_path.exists(), "no directory created outside temp before rejection");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&probe_path);
+    }
+
+
+    struct NotRunning;
+    impl crate::mods::GameRunning for NotRunning {
+        fn running(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn import_sets_rejects_folder_traversal() {
+        let base = crate::testutil::unique_dir("tiimport-folder-trav");
+        let game = base.join("game");
+        let lib = base.join("lib");
+        let ud = base.join("ud");
+        let src = base.join("src");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&ud).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("m.pak"), b"pak").unwrap();
+
+        let nr = NotRunning;
+        let run = crate::mods::tx::TxRun {
+            user_data: &ud,
+            backup_volume_root: &base,
+            game_running: &nr,
+            clock: &crate::mods::SystemClock,
+            trash: &crate::mods::tx::RealTrashBin,
+            fault: &crate::mods::tx::NoTxFault,
+        };
+        let env = TiEnv::new(&game, lib.clone(), run).unwrap();
+        let (sets, tmp) = gather_sets(&src).unwrap();
+        assert!(tmp.is_none(), "folder source extracts no temp dir");
+        let res = env.import_sets(sets, "ModA", "../escape", None, true);
+        assert!(matches!(res, Err(ModsError::Invalid(_))), "folder traversal must be rejected: {:?}", res.is_ok());
+        assert!(!base.join("escape").exists(), "no escape dir created outside library");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn walk_sets_respects_depth_cap_without_stack_overflow() {
+        let dir = crate::testutil::unique_dir("tiimport-depth");
+        // 36-level nested chain of 1-char dirs (~72 chars deep — no MAX_PATH issue)
+        let mut cur = dir.clone();
+        for _ in 0..36 {
+            cur = cur.join("a");
+        }
+        std::fs::create_dir_all(&cur).unwrap();
+        // top.pak at level 1 (inside depth cap), deep.pak at level 36 (beyond cap)
+        let lvl1 = dir.join("a");
+        std::fs::write(lvl1.join("top.pak"), b"t").unwrap();
+        std::fs::write(cur.join("deep.pak"), b"d").unwrap();
+
+        let (sets, _) = gather_sets(&dir).unwrap();
+        assert!(sets.iter().any(|s| s.stem == "top"), "level-1 set found: {:?}", sets.iter().map(|s| &s.stem).collect::<Vec<_>>());
+        assert!(!sets.iter().any(|s| s.stem == "deep"), "level-36 set beyond depth cap");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

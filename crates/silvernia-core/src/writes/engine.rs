@@ -2235,15 +2235,21 @@ fn looks_like_silver_library(p: &std::path::Path) -> bool {
     };
     let mut saw = false;
     for ent in rd.flatten() {
-        if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        let ep = ent.path();
+        if !ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
+            || crate::mods::is_reparse_point(&ep)
+        {
             return false;
         }
         saw = true;
-        let sub_has_set = crate::mods::ti::collect_set(&ent.path()).map(|f| crate::mods::ti::vi_valid_set(&f)).unwrap_or(false);
-        let group_has = std::fs::read_dir(ent.path())
+        let sub_has_set = crate::mods::ti::collect_set(&ep).map(|f| crate::mods::ti::vi_valid_set(&f)).unwrap_or(false);
+        let group_has = std::fs::read_dir(&ep)
             .map(|rd2| {
                 rd2.flatten()
-                    .filter(|e2| e2.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .filter(|e2| {
+                        e2.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false)
+                            && !crate::mods::is_reparse_point(&e2.path())
+                    })
                     .any(|e2| crate::mods::ti::collect_set(&e2.path()).map(|f| crate::mods::ti::vi_valid_set(&f)).unwrap_or(false))
             })
             .unwrap_or(false);
@@ -2600,6 +2606,38 @@ mod tests {
         assert!(matches!(r, Err(ModsError::Unsafe(_))), "traversal targetRel rejected: {:?}", r);
         assert!(!dir.join("escape.asi").exists(), "no escape into test root");
         assert!(!game_root.join("escape.asi").exists(), "no escape into game root");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn looks_like_silver_library_rejects_windows_junction() {
+        let dir = crate::testutil::unique_dir("engine-lib-junc");
+        let outside = dir.join("outside");
+        let mod_a = outside.join("ModA");
+        std::fs::create_dir_all(&mod_a).unwrap();
+        std::fs::write(mod_a.join("a.pak"), b"pak").unwrap();
+
+        // genuine library accepted
+        assert!(looks_like_silver_library(&outside), "real library must be accepted");
+
+        // junction test with graceful skip
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let junc = root.join("ModLink");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", junc.to_str().unwrap(), mod_a.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match status {
+            Ok(s) if s.success() && junc.exists() => {
+                assert!(!looks_like_silver_library(&root), "junction entry must be rejected");
+                let _ = std::fs::remove_dir(&junc);
+            }
+            _ => {
+                eprintln!("skipping junction test: mklink unavailable");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

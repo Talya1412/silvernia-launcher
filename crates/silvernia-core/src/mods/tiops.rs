@@ -530,26 +530,85 @@ impl<'a> TiEnv<'a> {
 }
 
 fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
-                collect_all_files(&ent.path(), out);
-            } else {
-                out.push(ent.path());
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if is_reparse(dir) {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match ent.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                let p = ent.path();
+                // never follow a junction/symlink: a crafted library/deployed tree
+                // must not loop the walk or escape outside it.
+                if ft.is_symlink() || is_reparse(&p) {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
+                    out.push(p);
+                }
             }
         }
     }
 }
 
 fn collect_all_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            if ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) {
-                collect_all_dirs(&ent.path(), out);
-                out.push(ent.path());
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if is_reparse(dir) {
+        return;
+    }
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match ent.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                let p = ent.path();
+                // never descend into or enqueue a junction/symlink for deletion
+                if ft.is_symlink() || is_reparse(&p) {
+                    continue;
+                }
+                if ft.is_dir() {
+                    subdirs.push(p.clone());
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                }
             }
         }
     }
+    // post-order contract preserved: deepest children before parents, root last.
+    subdirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    out.extend(subdirs);
     out.push(dir.to_path_buf());
 }
 

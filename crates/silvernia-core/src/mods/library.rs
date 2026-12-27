@@ -98,6 +98,11 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
                     continue;
                 }
                 let p = e.path();
+                // defense in depth: Windows directory junctions are reparse
+                // points; never descend into or collect files beneath them.
+                if super::is_reparse_point(&p) {
+                    continue;
+                }
                 if ft.is_dir() {
                     if depth < MAX_DEPTH {
                         stack.push((p, depth + 1));

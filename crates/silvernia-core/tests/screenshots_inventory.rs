@@ -6,6 +6,7 @@ use silvernia_core::{
 };
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -15,13 +16,15 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "silvernia-shot-list-{}-{}",
+            "silvernia-shot-list-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&root).unwrap();
         let bin = root.join("fixture-images");

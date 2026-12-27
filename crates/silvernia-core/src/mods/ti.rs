@@ -71,7 +71,7 @@ pub fn collect_set(dir: &Path) -> ModsResult<Vec<PathBuf>> {
     };
     for ent in rd.flatten() {
         let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
-        if ft.is_symlink() {
+        if ft.is_symlink() || is_reparse(&ent.path()) {
             return Err(ModsError::Invalid("Mod không được chứa liên kết tượng trưng (symlink).".into()));
         }
         if ft.is_file() {
@@ -231,17 +231,11 @@ pub const SP_LOCAL_PLUGIN_JSON: &str = "{\"FileVersion\":3,\"Version\":1,\"Versi
 
 /// mod path within library or deployed root: [folder/]name — port of Electron J()
 pub fn inside(root: &Path, folder: &str, name: &str) -> ModsResult<PathBuf> {
-    for seg in name.split(['/', '\\']) {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
-            return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
-        }
+    if super::sanitize_rel(name).is_err() {
+        return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
     }
-    if !folder.is_empty() {
-        for seg in folder.split(['/', '\\']) {
-            if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
-                return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
-            }
-        }
+    if !folder.is_empty() && super::sanitize_rel(folder).is_err() {
+        return Err(ModsError::Invalid("Tên tệp không được hỗ trợ.".into()));
     }
     let base = if folder.is_empty() { root.to_path_buf() } else { root.join(folder) };
     let joined = base.join(name);
@@ -279,7 +273,7 @@ pub fn lb_migrate(run: &TxRun, aurora: &Path, deployed: &Path, library: &Path) -
     let mut ops: Vec<FsOp> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(aurora) {
         for ent in rd.flatten() {
-            let ft = ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false);
+            let ft = ent.file_type().map(|t| t.is_dir() && !t.is_symlink()).unwrap_or(false) && !is_reparse(&ent.path());
             if !ft {
                 continue;
             }
@@ -438,6 +432,41 @@ mod tests {
         std::fs::write(game_root.join(HOT_RELOAD_MARK), b"bogus").unwrap();
         assert!(matches!(tg.hot_reload(), Err(ModsError::Invalid(_))), "bogus record -> Err");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_set_rejects_windows_junction_and_inside_rejects_reserved_names() {
+        // inside: reserved device names and trailing dots rejected via sanitize_rel
+        let root = Path::new("C:\\lib");
+        assert!(matches!(inside(root, "", "CON"), Err(ModsError::Invalid(_))), "reserved CON");
+        assert!(matches!(inside(root, "NUL", "ModA"), Err(ModsError::Invalid(_))), "reserved NUL folder");
+        assert!(matches!(inside(root, "", "bad."), Err(ModsError::Invalid(_))), "trailing dot");
+        assert!(matches!(inside(root, "", "bad name "), Err(ModsError::Invalid(_))), "trailing space");
+        // legitimate names still pass
+        assert!(inside(root, "My Group", "Mod (2)").is_ok(), "legit spaced names pass");
+
+        // collect_set: junction entries rejected like symlinks
+        let dir = crate::testutil::unique_dir("ti-collect-junc");
+        let outside = dir.join("outside");
+        let target = dir.join("moddir");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(outside.join("ext.pak"), b"ext").unwrap();
+        let junc = target.join("junc.pak");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(matches!(collect_set(&target), Err(ModsError::Invalid(_))), "junction must be rejected");
+        let _ = std::fs::remove_dir(&junc);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
