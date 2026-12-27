@@ -1384,7 +1384,11 @@ pub fn auto_repair_run_with_running(ctx: &Ctx, opts: &Value, host: &dyn crate::h
             if can_fix("proxy_dlls") && !running {
                 let bp = w.join("Everlight").join("Plugins").join("sp_sidekeys.asi");
                 let disabled = w.join("Everlight").join("Plugins").join(format!("sp_sidekeys.asi.disabled-{}", ts));
-                if std::fs::rename(&bp, &disabled).is_ok() && !bp.exists() {
+                if !crate::mods::has_reparse_ancestor_or_target(&bp)
+                    && !crate::mods::has_reparse_ancestor_or_target(&disabled)
+                    && std::fs::rename(&bp, &disabled).is_ok()
+                    && !bp.exists()
+                {
                     fixed = true;
                     actions.push("Disabled broken sp_sidekeys.asi".to_string());
                 }
@@ -1892,10 +1896,16 @@ pub fn auto_repair_run_with_running(ctx: &Ctx, opts: &Value, host: &dyn crate::h
             for jp in &bad_json_paths {
                 let fname = jp.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let target = jp.with_file_name(format!("{}.corrupt-{}", fname, ts));
-                let _ = std::fs::rename(jp, &target);
+                if !crate::mods::has_reparse_ancestor_or_target(jp)
+                    && !crate::mods::has_reparse_ancestor_or_target(&target)
+                {
+                    let _ = std::fs::rename(jp, &target);
+                }
             }
             for tp in &stale_tmp_paths {
-                let _ = std::fs::remove_file(tp);
+                if !crate::mods::has_reparse_ancestor_or_target(tp) {
+                    let _ = std::fs::remove_file(tp);
+                }
             }
             if !bad_json_paths.is_empty() {
                 actions.push(format!("Quarantined {} corrupt JSON file(s)", bad_json_paths.len()));

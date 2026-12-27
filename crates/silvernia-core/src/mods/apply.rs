@@ -55,6 +55,15 @@ pub struct ReceiptFile {
     pub pre_merge_bytes: Option<String>,
 }
 
+fn valid_receipt_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains('/')
+        && !key.contains('\\')
+        && !key.contains('\0')
+        && !key.contains("..")
+        && super::sanitize_rel(key).is_ok()
+}
+
 impl Receipt {
     pub fn to_json(&self) -> Value {
         json!({
@@ -100,17 +109,23 @@ impl Receipt {
     }
 
     pub fn save(&self, user_data: &Path) -> ModsResult<()> {
-        let dir = receipts_dir(user_data);
-        std::fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!("{}.json.tmp", self.mod_key));
-        let fin = dir.join(format!("{}.json", self.mod_key));
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.to_json()).unwrap_or_default())?;
-        std::fs::rename(&tmp, &fin)?;
+        if !valid_receipt_key(&self.mod_key) {
+            return Err(ModsError::Invalid(format!("invalid receipt mod_key: {}", self.mod_key)));
+        }
+        let fin = receipts_dir(user_data).join(format!("{}.json", self.mod_key));
+        let data = serde_json::to_string_pretty(&self.to_json()).unwrap_or_default();
+        crate::writes::engine::atomic_write(&fin, data.as_bytes())?;
         Ok(())
     }
 
     pub fn load(user_data: &Path, mod_key: &str) -> Option<Receipt> {
+        if !valid_receipt_key(mod_key) {
+            return None;
+        }
         let p = receipts_dir(user_data).join(format!("{}.json", mod_key));
+        if super::has_reparse_ancestor_or_target(&p) {
+            return None;
+        }
         let v = crate::readers::read_json_file(&p)?;
         Some(Receipt::from_json(&v))
     }
@@ -309,6 +324,9 @@ pub fn apply_with_registry(
         source: source_info,
         enabled: false,
     };
+    if !valid_receipt_key(&plan.mod_key) {
+        return Err(ModsError::Invalid(format!("invalid receipt mod_key: {}", plan.mod_key)));
+    }
     let receipt_path = receipts_dir(tx.user_data).join(format!("{}.json", plan.mod_key));
     let receipt_json = serde_json::to_string_pretty(&receipt.to_json()).unwrap_or_default();
     ops.push(FsOp::WriteFile { path: receipt_path, data: receipt_json.into_bytes() });
@@ -444,9 +462,11 @@ pub fn undo_with_deployed(receipt: &Receipt, tx: &TxCtx, deployed_dir: Option<&P
     if !ops.is_empty() {
         run_tx(&run, &ops, commit_payload, json!({"kind": "undo", "modKey": receipt.mod_key}))?;
     }
-    let receipt_file = receipts_dir(tx.user_data).join(format!("{}.json", receipt.mod_key));
-    if receipt_file.exists() {
-        std::fs::remove_file(&receipt_file)?;
+    if valid_receipt_key(&receipt.mod_key) {
+        let receipt_file = receipts_dir(tx.user_data).join(format!("{}.json", receipt.mod_key));
+        if receipt_file.exists() && !super::has_reparse_ancestor_or_target(&receipt_file) {
+            std::fs::remove_file(&receipt_file)?;
+        }
     }
     let mut deployed_removed = false;
     if let Some(dep) = deployed_dir {

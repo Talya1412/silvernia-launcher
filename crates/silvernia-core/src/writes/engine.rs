@@ -1423,7 +1423,7 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 }
             } else if let Some(patch) = dp.get("iniPatch").and_then(|v| v.as_array()) {
                 if let Some(p) = &path {
-                    if p.exists() && path_within_root(p, &layout.root) && !crate::mods::is_reparse_point(p) {
+                    if p.exists() && path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
                         let et = read_edittext_io(p)?.ok_or_else(|| ModsError::Io(format!("read {}: vanished", p.display())))?;
                         let mut cur = et.text.clone();
                         for pe in patch {
@@ -1445,9 +1445,9 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             } else if let Some(bak) = dp.get("win64Bak").and_then(|v| v.as_str()) {
                 let bakp = PathBuf::from(bak);
                 let bak_ok = (path_within_root(&bakp, &env.user_data) || path_within_root(&bakp, &layout.root))
-                    && !crate::mods::is_reparse_point(&bakp);
+                    && !crate::mods::has_reparse_ancestor_or_target(&bakp);
                 let path_ok = path.as_ref().map(|p| {
-                    path_within_root(p, &layout.root) && !crate::mods::is_reparse_point(p)
+                    path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p)
                 }).unwrap_or(false);
                 if bakp.exists() && bak_ok {
                     if let Some(p) = &path {
@@ -1465,9 +1465,9 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             } else if let Some(ue5) = dp.get("ue5IniName").and_then(|v| v.as_str()) {
                 if !other_ini.contains(ue5) && safe_single_segment(ue5) {
                     if let Some(p) = &path {
-                        if path_within_root(p, &layout.root) && !crate::mods::is_reparse_point(p) {
+                        if path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
                             let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", ue5));
-                            if bak.exists() && !crate::mods::is_reparse_point(&bak) {
+                            if bak.exists() && !crate::mods::has_reparse_ancestor_or_target(&bak) {
                                 let sha = sha256_file(&bak).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                                 ops.push(FsOp::CopyVerified { from: bak, to: p.clone(), sha256: sha });
                             } else if p.exists() {
@@ -1477,7 +1477,7 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                     }
                 }
             } else if let Some(p) = &path {
-                if p.exists() && path_within_root(p, &layout.root) && !crate::mods::is_reparse_point(p) {
+                if p.exists() && path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
                     ops.push(FsOp::RemoveFile { path: p.clone() });
                 }
             }
