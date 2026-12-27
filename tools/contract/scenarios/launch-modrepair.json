@@ -1,0 +1,11 @@
+{
+ "channel": "sp:toolbox:launch",
+ "seedGameDelete": [
+  "SilverPalace/Content/Paks/AuroraMods/ConflictBeta/ConflictBeta_20_P.ucas"
+ ],
+ "name": "launch-modrepair",
+ "repairFollowup": [
+  "repair"
+ ],
+ "expect": "ok"
+}

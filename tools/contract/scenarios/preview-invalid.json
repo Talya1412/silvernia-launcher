@@ -1,8 +1,9 @@
 {
-  "name": "preview-invalid",
-  "channel": "sp:toolbox:mod-preview",
-  "args": {
-    "name": "a/b",
-    "folder": ""
-  }
+ "name": "preview-invalid",
+ "channel": "sp:toolbox:mod-preview",
+ "args": {
+  "name": "a/b",
+  "folder": ""
+ },
+ "expect": "invoke-error"
 }

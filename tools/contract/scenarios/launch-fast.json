@@ -1,4 +1,5 @@
 {
  "channel": "sp:toolbox:fast-launch",
- "name": "launch-fast"
+ "name": "launch-fast",
+ "expect": "ok"
 }

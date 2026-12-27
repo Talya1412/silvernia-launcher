@@ -1,5 +1,6 @@
 {
  "channel": "mods:workshop-toggle-like",
  "args": 0,
- "name": "likes-invalid-zero"
+ "name": "likes-invalid-zero",
+ "expect": "invoke-error"
 }

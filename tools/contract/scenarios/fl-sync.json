@@ -1,4 +1,5 @@
 {
  "name": "fl-sync",
- "channel": "sp:filters:sync"
+ "channel": "sp:filters:sync",
+ "expect": "ok"
 }

@@ -13,5 +13,6 @@
    }
   }
  ],
- "name": "mods-loader-remove"
+ "name": "mods-loader-remove",
+ "expect": "ok"
 }

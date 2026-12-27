@@ -9,5 +9,6 @@
   "fast": 99,
   "anti_dither": "x",
   "extra_key": 1
- }
+ },
+ "expect": "io"
 }

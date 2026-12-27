@@ -19,5 +19,6 @@
    "base64": "Zm9sZHV0b2M="
   }
  ],
- "name": "mods-import-folder"
+ "name": "mods-import-folder",
+ "expect": "ok"
 }

@@ -21,5 +21,6 @@
   "SilverPalace/Binaries/Win64/fgstats",
   "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261223-220734.txt",
   "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261224-000800.txt"
- ]
+ ],
+ "expect": "ok"
 }

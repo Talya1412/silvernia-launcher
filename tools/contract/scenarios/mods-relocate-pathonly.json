@@ -12,5 +12,6 @@
    "rel": "../../newlib/.keep",
    "text": ""
   }
- ]
+ ],
+ "expect": "io"
 }

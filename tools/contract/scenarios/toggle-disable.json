@@ -1,8 +1,9 @@
 {
-  "name": "toggle-disable",
-  "channel": "silver:workshop-toggle",
-  "args": {
-    "modId": 5002,
-    "enabled": false
-  }
+ "name": "toggle-disable",
+ "channel": "silver:workshop-toggle",
+ "args": {
+  "modId": 5002,
+  "enabled": false
+ },
+ "expect": "ok"
 }

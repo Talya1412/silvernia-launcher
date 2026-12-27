@@ -4,5 +4,6 @@
  "args": {
   "autoCheck": false,
   "autoDownload": true
- }
+ },
+ "expect": "ok"
 }

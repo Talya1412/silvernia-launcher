@@ -17,5 +17,6 @@
   ],
   "library": "copy://library"
  },
- "name": "mods-preset-basic"
+ "name": "mods-preset-basic",
+ "expect": "ok"
 }

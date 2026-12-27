@@ -1,5 +1,8 @@
 {
  "channel": "silver:proxy-dll-set",
- "args": {"mode": "winmm"},
- "name": "proxy-dll-set"
+ "args": {
+  "mode": "winmm"
+ },
+ "name": "proxy-dll-set",
+ "expect": "io"
 }

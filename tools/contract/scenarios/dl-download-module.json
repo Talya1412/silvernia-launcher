@@ -4,5 +4,6 @@
  "args": "quality-rtx2040",
  "fixtureServer": {
   "port": 8471
- }
+ },
+ "expect": "ok"
 }

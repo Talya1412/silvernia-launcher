@@ -1,8 +1,9 @@
 {
-  "name": "preview-notfound",
-  "channel": "sp:toolbox:mod-preview",
-  "args": {
-    "name": "ConflictBeta",
-    "folder": ""
-  }
+ "name": "preview-notfound",
+ "channel": "sp:toolbox:mod-preview",
+ "args": {
+  "name": "ConflictBeta",
+  "folder": ""
+ },
+ "expect": "invoke-error"
 }

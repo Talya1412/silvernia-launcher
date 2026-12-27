@@ -26,5 +26,6 @@
   {
    "channel": "sp:toolbox:install"
   }
- ]
+ ],
+ "expect": "ok"
 }

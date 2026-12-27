@@ -175,6 +175,26 @@ function treeMap(root, ignore) {
 //  - rust: RecordingHost records {op:'spawn_capture'|'spawn', args:{exe,args,env,...}}
 //  - both: the shared sp-helper records {op:'fast-launch'|'shell_launch', ...}
 // Canonical form per record kind; sequences compared after path normalization.
+// outcomeCode — extract the outcome of an invoke result array for expect assertions:
+// "ok" for success, otherwise the inner error code (envelope shape
+// {ok:false,error:{code}} possibly nested under {ok:true,value:...}).
+function outcomeCode(result) {
+  const dig = (v, depth) => {
+    if (!v || typeof v !== 'object' || depth > 6) return null;
+    if (v.ok === false && v.error && typeof v.error === 'object' && typeof v.error.code === 'string') return v.error.code;
+    if (v.value !== undefined) return dig(v.value, depth + 1);
+    return null;
+  };
+  const arr = Array.isArray(result) ? result : [result];
+  for (const entry of arr) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.ok === false) return 'invoke-error';
+    const code = dig(entry, 0);
+    if (code) return code;
+  }
+  return 'ok';
+}
+
 function canonSpawnRecords(logPath, copyRoot) {
   const out = [];
   let text = '';
@@ -299,6 +319,12 @@ function normalize(v, copyRoot) {
   }
   if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
   if (v && typeof v === 'object') {
+    for (const k of Object.keys(v)) {
+      if (k === 'token' && typeof v[k] === 'string' && /^[0-9a-f]{64}$/.test(v[k])) {
+        v = { ...v, [k]: '<TOKEN>' };
+        break;
+      }
+    }
     const o = {};
     for (const [k, x] of Object.entries(v)) o[k] = normalize(x, copyRoot);
     return o;
@@ -723,7 +749,7 @@ async function main() {
     // case the page navigated in between.
     await hookEvents(page);
     const result = await page.evaluate(
-      async ({ channel, args, repeat }) => {
+      async ({ channel, args, repeat, repairFollowup }) => {
         // transport helpers: "u8:<base64>" becomes a real Uint8Array in-page so
         // zod instanceof(Uint8Array) checks pass exactly as in production drag-drop.
         const u8ify = (v) => {
@@ -738,7 +764,7 @@ async function main() {
           return v;
         };
         args = u8ify(args);
-        const invokeOne = async () => {
+        const invokeOne = async (overrideArgs) => {
           // channel -> preload method on window.silver / window.toolbox.
           // both apps expose the same preload surface (the v2 shim is 1:1),
           // so this exercises exactly the path the UI uses.
@@ -832,8 +858,9 @@ async function main() {
           if (!entry) throw new Error("no method mapping for " + channel);
           const fn = window[entry[0]] && window[entry[0]][entry[1]];
           if (typeof fn !== "function") throw new Error("method missing: " + entry[0] + "." + entry[1]);
-          if (Array.isArray(args) && channel === "sp:filters:set-cover") return fn(...args);
-          return fn(args);
+          const eff = overrideArgs !== undefined ? overrideArgs : args;
+          if (Array.isArray(eff) && channel === "sp:filters:set-cover") return fn(...eff);
+          return fn(eff);
         };
         const outs = [];
         for (let i = 0; i < (repeat || 1); i++) {
@@ -843,9 +870,26 @@ async function main() {
             outs.push({ ok: false, error: String((e && e.message) || e) });
           }
         }
+        if (repairFollowup) {
+          const dig = (v) => {
+            if (!v || typeof v !== 'object') return null;
+            if (v.modWarning && typeof v.modWarning.token === 'string') return v.modWarning.token;
+            for (const k of Object.keys(v)) { const r = dig(v[k]); if (r) return r; }
+            return null;
+          };
+          const token = dig(outs[outs.length - 1] && outs[outs.length - 1].value);
+          for (const action of repairFollowup) {
+            if (!token) break;
+            try {
+              outs.push({ ok: true, value: await invokeOne({ ...(args && typeof args === 'object' && !Array.isArray(args) ? args : {}), action, token }) });
+            } catch (e) {
+              outs.push({ ok: false, error: String((e && e.message) || e) });
+            }
+          }
+        }
         return outs;
       },
-      { channel: SC.channel, args: effArgs, repeat: SC.repeat || 1 }
+      { channel: SC.channel, args: effArgs, repeat: SC.repeat || 1, repairFollowup: SC.repairFollowup || null }
     );
     await new Promise((r) => setTimeout(r, 1200));
     try {
@@ -1118,7 +1162,18 @@ async function main() {
     eventsElectron: evE,
     eventsTauri: evT,
   };
-  let verdict = returnEqual && eventsEqual && diffs.length === 0 && spawnsEqual ? 'MATCH' : 'DIFF';
+  // expect assertion (lead rule): scenarios declare the expected outcome code so
+  // equal-but-wrong failures cannot pass silently. Checked on BOTH sides.
+  let expectFail = null;
+  if (SC.expect) {
+    const codeE = outcomeCode(report.sides.electron.result);
+    const codeT = outcomeCode(report.sides.tauri.result);
+    if (codeE !== SC.expect) expectFail = `electron outcome ${codeE} != expect ${SC.expect}`;
+    else if (codeT !== SC.expect) expectFail = `tauri outcome ${codeT} != expect ${SC.expect}`;
+  }
+  report.expect = SC.expect || null;
+  report.expectFail = expectFail;
+  let verdict = returnEqual && eventsEqual && diffs.length === 0 && spawnsEqual && !expectFail ? 'MATCH' : 'DIFF';
   if (verdict === 'DIFF' && SC.allow) {
     verdict = 'ALLOWED';
     report.allowReason = SC.allow;
@@ -1131,7 +1186,7 @@ async function main() {
     console.error('FIXTURE MUTATED during the run — a copy leaked writes into the real fixture');
     report.fixtureMutated = true;
   }
-  console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} spawns=${spawnsEqual ? 'same' : 'DIFF'} report=${outPath}`);
+  console.log(`WRITE-HARNESS ${verdict} channel=${SC.channel} return=${returnEqual ? 'same' : 'DIFF'} events=${eventsEqual ? 'same' : 'DIFF'} treeDiffs=${diffs.length} spawns=${spawnsEqual ? 'same' : 'DIFF'}${expectFail ? ' EXPECT-FAIL:' + expectFail : ''} report=${outPath}`);
   if (!KEEP) {
     // keep the report, drop the copies
     const rep = fs.readFileSync(outPath, 'utf8');

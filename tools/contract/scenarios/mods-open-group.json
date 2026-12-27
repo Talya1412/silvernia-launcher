@@ -4,5 +4,6 @@
   "action": "openGroup",
   "folder": ""
  },
- "name": "mods-open-group"
+ "name": "mods-open-group",
+ "expect": "ok"
 }

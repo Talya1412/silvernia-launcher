@@ -10,5 +10,6 @@
    "rel": "silver/config.json",
    "text": "{\n  \"schemaVersion\": 1,\n  \"gameExe\": \"\",\n  \"lang\": \"vi\",\n  \"games\": {}\n}"
   }
- ]
+ ],
+ "expect": "invalid-path"
 }

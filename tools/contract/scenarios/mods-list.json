@@ -3,5 +3,6 @@
  "args": {
   "action": "list"
  },
- "name": "mods-list"
+ "name": "mods-list",
+ "expect": "ok"
 }

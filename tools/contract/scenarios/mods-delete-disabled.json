@@ -4,5 +4,6 @@
   "action": "delete",
   "name": "DisabledTestMod"
  },
- "name": "mods-delete-disabled"
+ "name": "mods-delete-disabled",
+ "expect": "ok"
 }

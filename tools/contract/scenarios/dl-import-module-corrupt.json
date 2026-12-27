@@ -7,5 +7,6 @@
    "rel": "incoming/bad.sppack",
    "text": "NOT A PACK AT ALL"
   }
- ]
+ ],
+ "expect": "integrity"
 }

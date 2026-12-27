@@ -4,5 +4,6 @@
   "action": "hotReload",
   "enabled": true
  },
- "name": "mods-hotreload-on"
+ "name": "mods-hotreload-on",
+ "expect": "state"
 }

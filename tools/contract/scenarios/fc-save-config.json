@@ -23,5 +23,6 @@
    "channel": "sp:toolbox:set-freecam-dither",
    "args": true
   }
- ]
+ ],
+ "expect": "ok"
 }

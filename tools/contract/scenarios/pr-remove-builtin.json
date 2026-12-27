@@ -19,5 +19,6 @@
   "SilverPalace/Binaries/Win64/DLSS5-XeFG-ReShade",
   "SilverPalace/Binaries/Win64/dlss5-nr-runtime",
   "SilverPalace/Binaries/Win64/fgstats"
- ]
+ ],
+ "expect": "unsupported"
 }

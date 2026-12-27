@@ -1,5 +1,6 @@
 {
  "channel": "sp:toolbox:set-ray-tracing",
  "args": false,
- "name": "set-ray-tracing-off"
+ "name": "set-ray-tracing-off",
+ "expect": "ok"
 }

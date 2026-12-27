@@ -279,6 +279,14 @@ impl GameLock {
     }
 
     pub fn release(self) {
+        // Drop does the work; kept as an explicit consume-and-release for callers
+        // that want ordering control.
+        drop(self);
+    }
+}
+
+impl Drop for GameLock {
+    fn drop(&mut self) {
         let key = self.path.to_string_lossy().to_lowercase();
         let _ = std::fs::remove_file(&self.path);
         HELD_LOCKS.lock().unwrap().retain(|k| k != &key);

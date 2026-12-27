@@ -1,8 +1,9 @@
 {
-  "name": "toggle-already-enabled",
-  "channel": "silver:workshop-toggle",
-  "args": {
-    "modId": 5002,
-    "enabled": true
-  }
+ "name": "toggle-already-enabled",
+ "channel": "silver:workshop-toggle",
+ "args": {
+  "modId": 5002,
+  "enabled": true
+ },
+ "expect": "io"
 }

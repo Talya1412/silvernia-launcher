@@ -1,7 +1,8 @@
 {
-  "name": "uninstall-enabled",
-  "channel": "silver:workshop-uninstall",
-  "args": {
-    "modId": 5002
-  }
+ "name": "uninstall-enabled",
+ "channel": "silver:workshop-uninstall",
+ "args": {
+  "modId": 5002
+ },
+ "expect": "ok"
 }

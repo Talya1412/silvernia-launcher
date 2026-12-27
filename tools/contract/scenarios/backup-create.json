@@ -1,7 +1,8 @@
 {
-  "name": "backup-create",
-  "channel": "silver:backup-create",
-  "args": {
-    "label": "harness test"
-  }
+ "name": "backup-create",
+ "channel": "silver:backup-create",
+ "args": {
+  "label": "harness test"
+ },
+ "expect": "ok"
 }

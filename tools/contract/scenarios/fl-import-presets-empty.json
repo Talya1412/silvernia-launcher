@@ -9,5 +9,6 @@
    "rel": "incoming/random.txt",
    "text": "nothing importable here"
   }
- ]
+ ],
+ "expect": "unsupported"
 }

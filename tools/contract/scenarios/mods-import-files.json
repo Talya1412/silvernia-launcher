@@ -23,5 +23,6 @@
    "base64": "cmF3dXRvYw=="
   }
  ],
- "name": "mods-import-files"
+ "name": "mods-import-files",
+ "expect": "ok"
 }

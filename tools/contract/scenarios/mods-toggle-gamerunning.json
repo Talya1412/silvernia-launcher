@@ -6,5 +6,6 @@
   "enabled": false
  },
  "gameRunning": true,
- "name": "mods-toggle-gamerunning"
+ "name": "mods-toggle-gamerunning",
+ "expect": "ok"
 }

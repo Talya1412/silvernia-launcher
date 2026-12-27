@@ -4,5 +4,6 @@
   "action": "loader",
   "enabled": true
  },
- "name": "mods-loader-install"
+ "name": "mods-loader-install",
+ "expect": "ok"
 }

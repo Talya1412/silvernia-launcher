@@ -1,5 +1,6 @@
 {
-  "name": "queue-flush",
-  "channel": "silver:mod-queue-flush",
-  "args": {}
+ "name": "queue-flush",
+ "channel": "silver:mod-queue-flush",
+ "args": {},
+ "expect": "ok"
 }

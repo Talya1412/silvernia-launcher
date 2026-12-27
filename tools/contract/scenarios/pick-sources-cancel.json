@@ -1,7 +1,8 @@
 {
-  "name": "pick-sources-cancel",
-  "channel": "sp:toolbox:pick-mod-sources",
-  "args": [
-    "archive"
-  ]
+ "name": "pick-sources-cancel",
+ "channel": "sp:toolbox:pick-mod-sources",
+ "args": [
+  "archive"
+ ],
+ "expect": "invoke-error"
 }

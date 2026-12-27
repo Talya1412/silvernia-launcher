@@ -7,5 +7,6 @@
    "reload": "F8"
   }
  },
- "name": "mods-livekeys-save"
+ "name": "mods-livekeys-save",
+ "expect": "ok"
 }

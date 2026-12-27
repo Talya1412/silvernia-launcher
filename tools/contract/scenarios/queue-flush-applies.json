@@ -7,5 +7,6 @@
    "text": "[{\"id\": \"mq-seedtest0001-ab12\", \"kind\": \"toggle\", \"modName\": \"ConflictBeta\", \"enabled\": false, \"addedAt\": 1798127303426}]"
   }
  ],
- "name": "queue-flush-applies"
+ "name": "queue-flush-applies",
+ "expect": "ok"
 }

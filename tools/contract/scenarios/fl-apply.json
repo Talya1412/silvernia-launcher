@@ -1,5 +1,6 @@
 {
  "name": "fl-apply",
  "channel": "sp:filters:apply",
- "args": "Sharpened.ini"
+ "args": "Sharpened.ini",
+ "expect": "ok"
 }

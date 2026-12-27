@@ -1,0 +1,9 @@
+{
+ "channel": "sp:toolbox:fast-launch",
+ "name": "fast-launch-loader-broken",
+ "seedGameDelete": [
+  "SilverPalace/Binaries/Win64/ModLoader/ModLoader.asi",
+  "SilverPalace/Binaries/Win64/dbghelp.dll"
+ ],
+ "expect": "ok"
+}

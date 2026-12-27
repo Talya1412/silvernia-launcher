@@ -18,5 +18,6 @@
   "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261223-220734.txt",
   "SilverPalace/Binaries/Win64/dlss5-nr-crash-20261224-000800.txt"
  ],
- "gameRunning": true
+ "gameRunning": true,
+ "expect": "game-running"
 }

@@ -4,5 +4,6 @@
   "action": "autoReload",
   "enabled": true
  },
- "name": "mods-autoreload-on"
+ "name": "mods-autoreload-on",
+ "expect": "ok"
 }

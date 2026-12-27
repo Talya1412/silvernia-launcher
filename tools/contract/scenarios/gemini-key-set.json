@@ -1,5 +1,6 @@
 {
  "name": "gemini-key-set",
  "channel": "silver:gemini-key-set",
- "args": "AIzaSyDUMMYKEY1234567890abcdef"
+ "args": "AIzaSyDUMMYKEY1234567890abcdef",
+ "expect": "ok"
 }

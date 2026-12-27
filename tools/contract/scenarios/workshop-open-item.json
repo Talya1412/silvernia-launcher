@@ -1,5 +1,6 @@
 {
  "channel": "silver:workshop-open",
  "args": 11350,
- "name": "workshop-open-item"
+ "name": "workshop-open-item",
+ "expect": "ok"
 }

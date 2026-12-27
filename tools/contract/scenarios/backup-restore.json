@@ -11,5 +11,6 @@
    }
   }
  ],
- "name": "backup-restore"
+ "name": "backup-restore",
+ "expect": "ok"
 }

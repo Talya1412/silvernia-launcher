@@ -17,5 +17,6 @@
    "rel": "SilverPalace/Binaries/Win64/nvngx_dlssnr.dll",
    "text": "deployed-nvngx"
   }
- ]
+ ],
+ "expect": "state"
 }

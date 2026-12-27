@@ -10,5 +10,6 @@
    "channel": "sp:toolbox:download-module",
    "args": "quality-rtx2040"
   }
- ]
+ ],
+ "expect": "ok"
 }

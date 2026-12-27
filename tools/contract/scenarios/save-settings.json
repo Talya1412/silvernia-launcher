@@ -18,5 +18,6 @@
   "presetPrevKey": "219,1,0,0",
   "compatPanel": false
  },
- "name": "save-settings"
+ "name": "save-settings",
+ "expect": "ok"
 }

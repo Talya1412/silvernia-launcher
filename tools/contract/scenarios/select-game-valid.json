@@ -1,5 +1,6 @@
 {
  "channel": "sp:toolbox:select-game",
  "args": "copy://game/SilverPalaceClient.exe",
- "name": "select-game-valid"
+ "name": "select-game-valid",
+ "expect": "ok"
 }

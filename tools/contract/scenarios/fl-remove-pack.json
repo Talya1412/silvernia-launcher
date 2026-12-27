@@ -1,4 +1,5 @@
 {
  "name": "fl-remove-pack",
- "channel": "sp:filters:remove-pack"
+ "channel": "sp:filters:remove-pack",
+ "expect": "ok"
 }

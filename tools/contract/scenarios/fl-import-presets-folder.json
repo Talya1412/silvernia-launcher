@@ -17,5 +17,6 @@
    "rel": "incoming/fpack/Textures/tex.png",
    "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGJgAQAAAP//AwAABgAFV7+r1AAAAABJRU5ErkJggg=="
   }
- ]
+ ],
+ "expect": "ok"
 }

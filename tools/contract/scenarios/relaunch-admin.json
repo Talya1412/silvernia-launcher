@@ -1,5 +1,6 @@
 {
  "name": "relaunch-admin",
  "channel": "sp:toolbox:relaunch-admin",
- "expectQuit": true
+ "expectQuit": true,
+ "expect": "ok"
 }

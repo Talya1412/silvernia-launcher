@@ -1,7 +1,8 @@
 {
-  "name": "queue-remove-clearall",
-  "channel": "silver:mod-queue-remove",
-  "args": {
-    "clearAll": true
-  }
+ "name": "queue-remove-clearall",
+ "channel": "silver:mod-queue-remove",
+ "args": {
+  "clearAll": true
+ },
+ "expect": "ok"
 }

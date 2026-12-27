@@ -1,4 +1,5 @@
 {
  "name": "fl-open-netdisk",
- "channel": "sp:filters:open-netdisk"
+ "channel": "sp:filters:open-netdisk",
+ "expect": "ok"
 }

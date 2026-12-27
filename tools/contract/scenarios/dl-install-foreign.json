@@ -27,5 +27,6 @@
    "rel": "SilverPalace/Binaries/Win64/ReShade.ini",
    "text": "[GENERAL]\nPresetPath=.\\mypreset.ini\n"
   }
- ]
+ ],
+ "expect": "ok"
 }

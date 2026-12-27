@@ -1,8 +1,9 @@
 {
-  "name": "toggle-notfound",
-  "channel": "silver:workshop-toggle",
-  "args": {
-    "modId": 9999,
-    "enabled": true
-  }
+ "name": "toggle-notfound",
+ "channel": "silver:workshop-toggle",
+ "args": {
+  "modId": 9999,
+  "enabled": true
+ },
+ "expect": "io"
 }

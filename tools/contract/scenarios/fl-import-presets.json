@@ -14,5 +14,6 @@
    "rel": "incoming/CustomSharp.fx",
    "text": "// test shader\nvoid main(){}\n"
   }
- ]
+ ],
+ "expect": "ok"
 }

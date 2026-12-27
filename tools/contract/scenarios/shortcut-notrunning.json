@@ -1,9 +1,10 @@
 {
-  "name": "shortcut-notrunning",
-  "channel": "sp:toolbox:mod-shortcut",
-  "args": {
-    "name": "ConflictBeta",
-    "folder": "",
-    "key": "F5"
-  }
+ "name": "shortcut-notrunning",
+ "channel": "sp:toolbox:mod-shortcut",
+ "args": {
+  "name": "ConflictBeta",
+  "folder": "",
+  "key": "F5"
+ },
+ "expect": "invoke-error"
 }

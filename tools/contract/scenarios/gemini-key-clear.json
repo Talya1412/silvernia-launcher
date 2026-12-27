@@ -7,5 +7,6 @@
    "rel": "gemini-api-key.txt",
    "text": "AIzaSyDUMMYKEY1234567890abcdef"
   }
- ]
+ ],
+ "expect": "ok"
 }

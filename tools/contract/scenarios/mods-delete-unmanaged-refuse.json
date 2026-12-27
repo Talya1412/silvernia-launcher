@@ -4,5 +4,6 @@
   "action": "delete",
   "name": "UnmanagedTestMod"
  },
- "name": "mods-delete-unmanaged-refuse"
+ "name": "mods-delete-unmanaged-refuse",
+ "expect": "io"
 }

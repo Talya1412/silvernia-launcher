@@ -1,7 +1,8 @@
 {
-  "name": "extra-delete",
-  "channel": "silver:extra-mods-delete",
-  "args": {
-    "id": "ex-test1"
-  }
+ "name": "extra-delete",
+ "channel": "silver:extra-mods-delete",
+ "args": {
+  "id": "ex-test1"
+ },
+ "expect": "ok"
 }

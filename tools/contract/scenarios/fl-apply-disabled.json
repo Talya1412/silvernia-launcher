@@ -1,5 +1,6 @@
 {
  "name": "fl-apply-disabled",
  "channel": "sp:filters:apply",
- "args": "Disabled.ini"
+ "args": "Disabled.ini",
+ "expect": "ok"
 }

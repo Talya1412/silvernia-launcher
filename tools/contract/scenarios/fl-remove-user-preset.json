@@ -11,5 +11,6 @@
    "rel": "modules/silver/reshade-filters-user/Covers/User__MyLook.png",
    "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGJgAQAAAP//AwAABgAFV7+r1AAAAABJRU5ErkJggg=="
   }
- ]
+ ],
+ "expect": "ok"
 }

@@ -1,5 +1,6 @@
 {
  "channel": "silver:launch-args-set",
  "args": "-dx12 -fullscreen -exec evil ../hack",
- "name": "launch-args-set"
+ "name": "launch-args-set",
+ "expect": "ok"
 }

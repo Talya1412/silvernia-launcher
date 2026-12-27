@@ -1,5 +1,6 @@
 {
-  "name": "nexus-key",
-  "channel": "silver:workshop-nexus-key",
-  "args": "harnesskey123"
+ "name": "nexus-key",
+ "channel": "silver:workshop-nexus-key",
+ "args": "harnesskey123",
+ "expect": "ok"
 }

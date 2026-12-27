@@ -1,5 +1,6 @@
 {
-  "name": "ws-dismiss",
-  "channel": "silver:workshop-dismiss",
-  "args": "2026-12-25T00:00:00.000Z"
+ "name": "ws-dismiss",
+ "channel": "silver:workshop-dismiss",
+ "args": "2026-12-25T00:00:00.000Z",
+ "expect": "ok"
 }

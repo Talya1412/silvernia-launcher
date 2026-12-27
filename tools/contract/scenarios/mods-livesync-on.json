@@ -4,5 +4,6 @@
   "action": "liveSync",
   "enabled": true
  },
- "name": "mods-livesync-on"
+ "name": "mods-livesync-on",
+ "expect": "state"
 }

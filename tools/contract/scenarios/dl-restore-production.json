@@ -7,5 +7,6 @@
  },
  "fixtureServer": {
   "port": 8471
- }
+ },
+ "expect": "ok"
 }

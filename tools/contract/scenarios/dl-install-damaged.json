@@ -23,5 +23,6 @@
    "rel": "SilverPalace/Binaries/Win64/sp-dlss5-install.json",
    "text": "{\"schemaVersion\": 2, \"package\": \"SP-DLSS5\", \"status\": \"installed\", \"files\": []}"
   }
- ]
+ ],
+ "expect": "state"
 }

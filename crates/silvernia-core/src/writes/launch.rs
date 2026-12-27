@@ -86,14 +86,20 @@ pub struct LaunchCtx<'a> {
     pub profile: super::gfx::settings::Profile,
     /// memo signatureRestored flag (Electron `config.memo(root).signatureRestored`)
     pub signature_restored: bool,
+    /// `ed` launch args — `{token, action}` for the mod-repair confirmation flow
+    /// (Electron `ed.optional().parse(r)`), None for a plain launch.
+    pub mw: Option<&'a Value>,
     /// userData root — modStorage (silver-mod-paths) lives under it
     pub user_data: std::path::PathBuf,
+    /// injected game-running probe (`RealRunning` in production, `FakeRunning` in tests)
+    pub game_running: &'a dyn crate::mods::GameRunning,
     /// verbatim `applyReShadeSignature(false)` closure wired by the dispatch around
     /// the real InstallCtx — internally emits progress/log events exactly like
     /// Electron and never throws (the outer `.catch` in Electron is a safety net).
     pub signfix_apply: Option<&'a dyn Fn()>,
 }
 
+#[derive(Debug)]
 pub struct LaunchOutcome {
     pub result: Value,
     /// ordered (zh, vi) log lines — the dispatch emits them through filter_events.
@@ -210,13 +216,100 @@ fn ii_enumerate(library: &Path) -> Vec<(String, String, Vec<std::path::PathBuf>)
     out
 }
 
+
+/// `w.stat` dev/ino pair on win32 — volume serial + file index, matching the
+/// node/libuv semantics Electron compares for hardlink identity.
+#[cfg(target_os = "windows")]
+fn dev_ino(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let h = CreateFileW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        ).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        let ok = GetFileInformationByHandle(h, &mut info).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return None;
+        }
+        let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        Some((info.dwVolumeSerialNumber as u64, index))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn dev_ino(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// `tA` — sha256 hex of file contents, None when missing/not a file.
+fn ta_hash(path: &Path) -> Option<String> {
+    crate::mods::ti::sha256_file(path)
+}
+
+/// `lA` — walk the path components and refuse reparse points (Electron throws
+/// invalid-path on symlinked mods paths). Validation only; returns nothing.
+fn la_validate(path: &Path) -> Result<(), String> {
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp.as_os_str());
+        if let Ok(md) = std::fs::symlink_metadata(&cur) {
+            if md.file_type().is_symlink() || crate::mods::is_reparse_point(&cur) {
+                return Err(format!("{} is a reparse point", cur.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// js String(number) for the scan-list timestamps/sizes: integers print without
+/// fraction, everything else shortest-roundtrip.
+fn js_num_str(f: f64) -> String {
+    if f.fract() == 0.0 && f.is_finite() && f.abs() < 1e21 {
+        format!("{}", f as i64)
+    } else {
+        format!("{}", f)
+    }
+}
+
+fn mtime_ms_str(path: &Path) -> String {
+    let ms = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    js_num_str(ms)
+}
+
 /// `FM` — the pre-launch deployment verification scan. Ports the bookkeeping
 /// half verbatim: scan library items against the deployed Paks tree, maintain
 /// the `.enabled` item set in silver-mod-paths, and compute missing/conflict
 /// labels. The repair-copy half (hardlink redeploy) is follow-up work; when no
 /// files are missing the two halves coincide exactly.
-pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path) -> Value {
+pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path, mw: Option<&Value>) -> Result<Value, super::gfx::dlss5::P> {
+    fm_scan_with(root, bin_dir, project_dir, user_data, mw, &crate::mods::RealGameRunning)
+}
+
+pub fn fm_scan_with(
+    root: &Path,
+    bin_dir: &Path,
+    project_dir: &Path,
+    user_data: &Path,
+    mw: Option<&Value>,
+    game_running: &dyn crate::mods::GameRunning,
+) -> Result<Value, super::gfx::dlss5::P> {
     use crate::mods::modpaths as mp;
+    type P = super::gfx::dlss5::P;
     // library: modStorage redirect (`<hash>.json` holds a path string) or Zn default
     let state_file = mp::game_file(user_data, root);
     let library = std::fs::read_to_string(&state_file)
@@ -242,6 +335,11 @@ pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path
     let mut missing: Vec<String> = Vec::new();
     let mut conflicts: Vec<String> = Vec::new();
     let mut seen_stems: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // `I` — missing file entries for the repair walk; `c` — same-size entries whose
+    // dev/ino differ (link broken); `scan_list` — the `l` token material.
+    let mut missing_entries: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut c_entries: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut scan_list: Vec<String> = Vec::new();
 
     for (folder, name, files) in ii_enumerate(&library) {
         let Some(first) = files.first() else { continue };
@@ -296,19 +394,31 @@ pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path
             let bn = v.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
             let label = format!("{}/{}", x, bn);
             let sz = std::fs::metadata(v).map(|m| m.len()).unwrap_or(0);
+            scan_list.push(label.clone());
+            scan_list.push(sz.to_string());
+            scan_list.push(mtime_ms_str(v));
             if sz == 0 {
                 conflicts.push(label);
                 continue;
             }
             let lower = bn.to_lowercase();
             if !entries.contains_key(&lower) {
-                missing.push(label);
+                missing_entries.push((v.clone(), deployed_dir.join(&bn), label));
                 continue;
             }
             let dep = entries.get(&lower).unwrap();
             let dep_sz = std::fs::metadata(dep).map(|m| m.len()).unwrap_or(0);
             if dep_sz != sz {
                 conflicts.push(label);
+            } else {
+                // same size: hardlink identity via dev/ino — a mismatch is a re-copy
+                // candidate (`c`), only escalating to conflict when missing files
+                // exist in the same dir and the content hash differs.
+                let a_ino = dev_ino(v);
+                let b_ino = dev_ino(dep);
+                if a_ino.is_some() && b_ino.is_some() && a_ino != b_ino {
+                    c_entries.push((v.clone(), dep.clone(), label));
+                }
             }
         }
     }
@@ -320,23 +430,122 @@ pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path
         mp::write_json_atomic(&enabled_path, &json!({"library": lib_key, "items": sorted}));
     }
 
-    if missing.is_empty() && conflicts.is_empty() {
-        return json!({});
+    if missing_entries.is_empty() && conflicts.is_empty() {
+        return Ok(json!({}));
     }
-    // token memoization and the repair walk are follow-up work; the warning
-    // shape itself is verbatim.
-    json!({"modWarning": {"missing": missing, "conflicts": conflicts}})
+    if !missing_entries.is_empty() {
+        let dirs: std::collections::HashSet<PathBuf> = missing_entries
+            .iter()
+            .filter_map(|(_, t, _)| t.parent().map(|p| p.to_path_buf()))
+            .collect();
+        for (source, tgt, label) in &c_entries {
+            let in_dir = tgt.parent().map(|p| dirs.contains(p)).unwrap_or(false);
+            if in_dir && ta_hash(source).is_some() && ta_hash(source) != ta_hash(tgt) {
+                conflicts.push(label.clone());
+            }
+        }
+    }
+    for (_, _, label) in &missing_entries {
+        missing.push(label.clone());
+    }
+    // token memoization: sha256 of the JSON scan state — the renderer round-trips
+    // it so the repair only runs against the exact state the user was warned about.
+    let token_material = json!([
+        mp::resolve_str(root),
+        mp::resolve_str(&library),
+        mp::resolve_str(&target),
+        scan_list,
+        missing,
+        conflicts,
+    ]);
+    let token = mp::de_hash(&serde_json::to_string(&token_material).unwrap_or_default());
+    let mw_token = mw.and_then(|v| v.get("token")).and_then(|v| v.as_str()).unwrap_or("");
+    let mw_action = mw.and_then(|v| v.get("action")).and_then(|v| v.as_str()).unwrap_or("");
+    let mw_present = mw.is_some();
+    let token_matches = mw_present && mw_token == token;
+    // `if(s?.token!==Q || s.action==="repair"&&r.length) return {modWarning...}`
+    if !token_matches || (mw_action == "repair" && !conflicts.is_empty()) {
+        return Ok(json!({"modWarning": {"token": token, "missing": missing, "conflicts": conflicts}}));
+    }
+    if mw_action == "skip" {
+        return Ok(json!({}));
+    }
+    // repair half — `await RI(a)` game-running refusal, then hardlink redeploy with
+    // copy fallback + hash verification + reverse-order rollback on failure.
+    if game_running.running() {
+        return Err(P::new(
+            "game-running",
+            "请先完全退出《白银之城》，再修改这些文件。",
+            "Hãy thoát hẳn Silver Palace trước khi sửa các tệp này.",
+        ));
+    }
+    let mut ordered = missing_entries.clone();
+    ordered.sort_by_key(|(_, t, _)| {
+        if t.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("pak")).unwrap_or(false) { 1 } else { 0 }
+    });
+    let mut done: Vec<PathBuf> = Vec::new();
+    let repair_result: Result<(), String> = (|| {
+        for (source, tgt, _) in &ordered {
+            if let Some(dir) = tgt.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            la_validate(tgt)?;
+            match std::fs::hard_link(source, tgt) {
+                Ok(()) => done.push(tgt.clone()),
+                Err(e) => {
+                    if tgt.exists() {
+                        return Err(format!("Error: {}", e));
+                    }
+                    std::fs::copy(source, tgt).map_err(|e2| format!("Error: {}", e2))?;
+                    done.push(tgt.clone());
+                    if ta_hash(source) != ta_hash(tgt) {
+                        return Err("Error: Copy verification failed".to_string());
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = repair_result {
+        let mut rollback_failed = false;
+        for f in done.iter().rev() {
+            if std::fs::remove_file(f).is_err() {
+                rollback_failed = true;
+            }
+        }
+        let (zh, en) = if rollback_failed {
+            ("部分文件未能回退，请检查 Mod 目录。", "Rollback incomplete. Check the Mods folder. ")
+        } else {
+            ("修复失败，已撤销本次新增的文件。", "Repair failed. Added files were rolled back. ")
+        };
+        return Err(P::new("io", format!("{}{}", zh, err), format!("{}{}", en, err)));
+    }
+    Ok(json!({"repaired": done.len()}))
 }
 
 /// `dS` pre-launch mod check — gated on the loader marker exactly like Electron
 /// (`za(binDir/Ar(ve))`): without loader state the scan does not run at all.
-pub fn ds_modcheck(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path) -> Value {
+pub fn ds_modcheck(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path, mw: Option<&Value>) -> Result<Value, super::gfx::dlss5::P> {
+    ds_modcheck_with(root, bin_dir, project_dir, user_data, mw, &crate::mods::RealGameRunning)
+}
+
+pub fn ds_modcheck_with(
+    root: &Path,
+    bin_dir: &Path,
+    project_dir: &Path,
+    user_data: &Path,
+    mw: Option<&Value>,
+    game_running: &dyn crate::mods::GameRunning,
+) -> Result<Value, super::gfx::dlss5::P> {
     let ve = bin_dir.join("ue4ss").join("Mods").join("AutoReload").join("installed-by-toolbox.json").is_file();
     let loader_dir = bin_dir.join(if ve { "ModLoader" } else { "Everlight" });
     if crate::deploy::za_marker(&loader_dir).is_none() {
-        return json!({});
+        return Ok(json!({}));
     }
-    fm_scan(root, bin_dir, project_dir, user_data)
+    // `LA(n, ..., i)` — the scan+repair runs under the game operation lock;
+    // transient here, released when the scan returns.
+    let _lock = super::gfx::orch::GameLock::acquire(bin_dir).ok();
+    fm_scan_with(root, bin_dir, project_dir, user_data, mw, game_running)
 }
 
 /// `DB` verdict — verbatim exit-code semantics, factored for unit tests:
@@ -443,7 +652,7 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
     let mut logs: Vec<(String, String)> = Vec::new();
 
     // if (await Ie(this.deps.processes)) throw game-running
-    if crate::game::game_running() {
+    if lcx.game_running.running() {
         return Err(perr("game-running", GAME_RUNNING));
     }
     let tap = wt(&lcx.game_root, &lcx.platform);
@@ -462,7 +671,7 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
 
     // dS mod check — modWarning early return / repaired log
     let project_dir = Path::new(&lcx.game_root).join("SilverPalace");
-    let ds = ds_modcheck(Path::new(&lcx.game_root), &lcx.bin_dir, &project_dir, &lcx.user_data);
+    let ds = ds_modcheck_with(Path::new(&lcx.game_root), &lcx.bin_dir, &project_dir, &lcx.user_data, lcx.mw, lcx.game_running)?;
     if let Some(mw) = ds.get("modWarning") {
         let missing = mw.get("missing").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let conflicts = mw.get("conflicts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -538,7 +747,7 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
             // sp-filters.addon64). ja() therefore fails inertly and Electron's
             // .catch(()=>{}) swallows it: byte-parity is the no-op; the gate
             // conjuncts (not running, library/Qe) are ported for the ordering.
-            if !crate::game::game_running() {
+            if !lcx.game_running.running() {
                 let dead_addon = lcx.resources_dir.as_ref().map(|r| r.join("addons").join("azur-filters.addon64"));
                 if let Some(addon) = dead_addon.as_ref() {
                     let _ = super::gfx::filters::ja(&lcx.bin_dir, Some(addon));
@@ -721,5 +930,316 @@ mod tests {
         assert!(text.contains("exit 3"));
         assert_eq!(env[0], ("SP_START_EXE".to_string(), "C:\\x\\Launcher.exe".to_string()));
         assert_eq!(env[1], ("SP_START_DIR".to_string(), "C:\\x".to_string()));
+    }
+
+    struct FakeRunning(bool);
+    impl crate::mods::GameRunning for FakeRunning {
+        fn running(&self) -> bool {
+            self.0
+        }
+    }
+
+    struct ScanFixture {
+        base: PathBuf,
+        root: PathBuf,
+        project_dir: PathBuf,
+        bin_dir: PathBuf,
+        user_data: PathBuf,
+        library: PathBuf,
+        mods_dir: PathBuf,
+    }
+
+    fn mk_scan_fixture(tag: &str) -> ScanFixture {
+        let base = crate::testutil::unique_dir(tag);
+        let root = base.join("Game");
+        let project_dir = root.join("SilverPalace");
+        let bin_dir = project_dir.join("Binaries").join("Win64");
+        let user_data = base.join("UserData");
+        let library = PathBuf::from(format!("{}.ToolboxMods", root.to_string_lossy()));
+        let mods_dir = project_dir.join("Content").join("Paks").join("SilverPalaceMods");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        ScanFixture { base, root, project_dir, bin_dir, user_data, library, mods_dir }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn make_junction(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn ta_hash_computes_sha256_and_none_for_missing_or_dir() {
+        let dir = crate::testutil::unique_dir("launch_ta_hash");
+        let file = dir.join("sample.bin");
+        std::fs::write(&file, b"hello").unwrap();
+        assert_eq!(ta_hash(&file).as_deref(), Some(crate::status::sha256_bytes(b"hello").as_str()));
+        assert_eq!(ta_hash(&dir.join("missing.bin")), None);
+        assert_eq!(ta_hash(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn la_validate_accepts_regular_path_and_rejects_reparse_point() {
+        let dir = crate::testutil::unique_dir("launch_la_val");
+        let regular = dir.join("sub").join("mod_P.pak");
+        std::fs::create_dir_all(regular.parent().unwrap()).unwrap();
+        std::fs::write(&regular, b"pak").unwrap();
+        assert!(la_validate(&regular).is_ok());
+
+        #[cfg(target_os = "windows")]
+        {
+            let target = dir.join("real_target");
+            let link = dir.join("linked_dir");
+            std::fs::create_dir_all(&target).unwrap();
+            make_junction(&link, &target);
+            let err = la_validate(&link.join("mod_P.pak")).unwrap_err();
+            assert!(err.contains("reparse point"), "unexpected error: {}", err);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fm_scan_mod_warning_skip_game_running_and_repair_flow() {
+        let fx = mk_scan_fixture("launch_fm_repair");
+        let lib_mod = fx.library.join("ModAlpha");
+        let dep_mod = fx.mods_dir.join("ModAlpha");
+        std::fs::create_dir_all(&lib_mod).unwrap();
+        std::fs::create_dir_all(&dep_mod).unwrap();
+
+        let pak_src = lib_mod.join("ModAlpha_P.pak");
+        let ucas_src = lib_mod.join("ModAlpha_P.ucas");
+        let utoc_src = lib_mod.join("ModAlpha_P.utoc");
+        std::fs::write(&pak_src, b"pak-bytes").unwrap();
+        std::fs::write(&ucas_src, b"ucas-bytes-123").unwrap();
+        std::fs::write(&utoc_src, b"utoc-bytes-456").unwrap();
+        std::fs::hard_link(&pak_src, dep_mod.join("ModAlpha_P.pak")).unwrap();
+
+        let warn = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        let mw = warn.get("modWarning").expect("expected modWarning");
+        let token = mw["token"].as_str().unwrap().to_string();
+        assert!(!token.is_empty());
+        assert_eq!(mw["missing"], json!(["ModAlpha/ModAlpha_P.ucas", "ModAlpha/ModAlpha_P.utoc"]));
+        assert_eq!(mw["conflicts"], json!([]));
+
+        // mismatched token keeps returning modWarning without repairing
+        let bad_tok = json!({"token": "bad-token", "action": "repair"});
+        let warn2 = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&bad_tok), &FakeRunning(false)).unwrap();
+        assert!(warn2.get("modWarning").is_some());
+        assert!(!dep_mod.join("ModAlpha_P.ucas").exists());
+
+        // skip action returns {} and leaves missing files untouched
+        let skip_mw = json!({"token": token, "action": "skip"});
+        let skipped = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&skip_mw), &FakeRunning(false)).unwrap();
+        assert_eq!(skipped, json!({}));
+        assert!(!dep_mod.join("ModAlpha_P.ucas").exists());
+
+        // repair while game running refuses via injected GameRunning seam
+        let repair_mw = json!({"token": token, "action": "repair"});
+        let err = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&repair_mw), &FakeRunning(true)).unwrap_err();
+        assert_eq!(err.code, "game-running");
+
+        // repair while stopped restores both missing files cleanly
+        let repaired = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&repair_mw), &FakeRunning(false)).unwrap();
+        assert_eq!(repaired, json!({"repaired": 2}));
+        assert_eq!(ta_hash(&dep_mod.join("ModAlpha_P.ucas")), ta_hash(&ucas_src));
+        assert_eq!(ta_hash(&dep_mod.join("ModAlpha_P.utoc")), ta_hash(&utoc_src));
+
+        // subsequent clean scan returns {}
+        let clean = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        assert_eq!(clean, json!({}));
+
+        let _ = std::fs::remove_dir_all(&fx.base);
+    }
+
+    #[test]
+    fn fm_scan_refuses_repair_when_conflicts_or_broken_link_hash_mismatch_exist() {
+        let fx = mk_scan_fixture("launch_fm_conflict");
+        let lib_mod = fx.library.join("ModConflict");
+        let dep_mod = fx.mods_dir.join("ModConflict");
+        std::fs::create_dir_all(&lib_mod).unwrap();
+        std::fs::create_dir_all(&dep_mod).unwrap();
+
+        std::fs::write(lib_mod.join("ModConflict_P.pak"), b"12345").unwrap();
+        std::fs::write(lib_mod.join("ModConflict_P.ucas"), b"ucas-data").unwrap();
+        std::fs::write(lib_mod.join("ModConflict_P.utoc"), b"utoc-data").unwrap();
+        // Same byte length (5 bytes) for .pak but distinct file & content -> c_entries -> ta_hash mismatch -> conflict
+        std::fs::write(dep_mod.join("ModConflict_P.pak"), b"99999").unwrap();
+        std::fs::hard_link(lib_mod.join("ModConflict_P.utoc"), dep_mod.join("ModConflict_P.utoc")).unwrap();
+
+        let warn = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        let mw = warn.get("modWarning").expect("expected modWarning");
+        let token = mw["token"].as_str().unwrap().to_string();
+        assert_eq!(mw["missing"], json!(["ModConflict/ModConflict_P.ucas"]));
+        assert_eq!(mw["conflicts"], json!(["ModConflict/ModConflict_P.pak"]));
+
+        // action="repair" with non-empty conflicts must return modWarning instead of repairing
+        let repair_mw = json!({"token": token, "action": "repair"});
+        let blocked = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&repair_mw), &FakeRunning(false)).unwrap();
+        assert!(blocked.get("modWarning").is_some());
+        assert!(!dep_mod.join("ModConflict_P.ucas").exists());
+
+        let _ = std::fs::remove_dir_all(&fx.base);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn fm_scan_repair_rolls_back_earlier_files_when_later_la_validate_fails() {
+        let fx = mk_scan_fixture("launch_fm_rollback");
+
+        // ModOne: .pak + .utoc deployed, .ucas missing (non-pak sorts first -> repaired first into `done`)
+        let lib_one = fx.library.join("ModOne");
+        let dep_one = fx.mods_dir.join("ModOne");
+        std::fs::create_dir_all(&lib_one).unwrap();
+        std::fs::create_dir_all(&dep_one).unwrap();
+        std::fs::write(lib_one.join("ModOne_P.pak"), b"one-pak").unwrap();
+        std::fs::write(lib_one.join("ModOne_P.ucas"), b"one-ucas").unwrap();
+        std::fs::write(lib_one.join("ModOne_P.utoc"), b"one-utoc").unwrap();
+        std::fs::hard_link(lib_one.join("ModOne_P.pak"), dep_one.join("ModOne_P.pak")).unwrap();
+        std::fs::hard_link(lib_one.join("ModOne_P.utoc"), dep_one.join("ModOne_P.utoc")).unwrap();
+
+        // ModTwo: .ucas + .utoc deployed via hardlink inside real target, .pak missing (.pak sorts second -> hits junction in la_validate)
+        let lib_two = fx.library.join("ModTwo");
+        let real_two = fx.base.join("RealTwo");
+        let dep_two = fx.mods_dir.join("ModTwo");
+        std::fs::create_dir_all(&lib_two).unwrap();
+        std::fs::create_dir_all(&real_two).unwrap();
+        std::fs::write(lib_two.join("ModTwo_P.pak"), b"two-pak").unwrap();
+        std::fs::write(lib_two.join("ModTwo_P.ucas"), b"two-ucas").unwrap();
+        std::fs::write(lib_two.join("ModTwo_P.utoc"), b"two-utoc").unwrap();
+        std::fs::hard_link(lib_two.join("ModTwo_P.ucas"), real_two.join("ModTwo_P.ucas")).unwrap();
+        std::fs::hard_link(lib_two.join("ModTwo_P.utoc"), real_two.join("ModTwo_P.utoc")).unwrap();
+        make_junction(&dep_two, &real_two);
+
+        let warn = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        let token = warn["modWarning"]["token"].as_str().unwrap().to_string();
+
+        let repair_mw = json!({"token": token, "action": "repair"});
+        let err = fm_scan_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, Some(&repair_mw), &FakeRunning(false)).unwrap_err();
+        assert_eq!(err.code, "io");
+        assert!(err.en.contains("rolled back"), "expected rollback message, got: {}", err.en);
+        assert!(err.en.contains("reparse point"), "expected reparse error, got: {}", err.en);
+        // ModOne_P.ucas was created then rolled back cleanly
+        assert!(!dep_one.join("ModOne_P.ucas").exists());
+        assert!(!real_two.join("ModTwo_P.pak").exists());
+
+        let _ = std::fs::remove_dir_all(&fx.base);
+    }
+
+    #[test]
+    fn ds_modcheck_requires_loader_marker_and_supports_everlight_and_modloader() {
+        let fx = mk_scan_fixture("launch_ds_modcheck");
+        let lib_mod = fx.library.join("ModDS");
+        let dep_mod = fx.mods_dir.join("ModDS");
+        std::fs::create_dir_all(&lib_mod).unwrap();
+        std::fs::create_dir_all(&dep_mod).unwrap();
+        std::fs::write(lib_mod.join("ModDS_P.pak"), b"ds-pak").unwrap();
+        std::fs::write(lib_mod.join("ModDS_P.ucas"), b"ds-ucas").unwrap();
+        std::fs::hard_link(lib_mod.join("ModDS_P.pak"), dep_mod.join("ModDS_P.pak")).unwrap();
+
+        // Without any loader marker, ds_modcheck_with is a no-op returning {}
+        let none_res = ds_modcheck_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        assert_eq!(none_res, json!({}));
+
+        // With Everlight marker, ds_modcheck_with runs fm_scan_with and surfaces modWarning
+        let everlight = fx.bin_dir.join("Everlight");
+        std::fs::create_dir_all(&everlight).unwrap();
+        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\r\n").unwrap();
+        let ev_res = ds_modcheck_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        assert!(ev_res.get("modWarning").is_some());
+
+        // Remove Everlight and switch to AutoReload + legacy ModLoader marker
+        let _ = std::fs::remove_dir_all(&everlight);
+        let ar_dir = fx.bin_dir.join("ue4ss").join("Mods").join("AutoReload");
+        std::fs::create_dir_all(&ar_dir).unwrap();
+        std::fs::write(ar_dir.join("installed-by-toolbox.json"), "{}").unwrap();
+        let ml_dir = fx.bin_dir.join("ModLoader");
+        std::fs::create_dir_all(&ml_dir).unwrap();
+        std::fs::write(ml_dir.join("installed-by-aurora-chain.txt"), "aurora silver palace pak chain\r\n").unwrap();
+        let ml_res = ds_modcheck_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
+        assert!(ml_res.get("modWarning").is_some());
+
+        let _ = std::fs::remove_dir_all(&fx.base);
+    }
+
+    #[test]
+    fn launch_uses_injected_game_running_and_completes_mod_repair_flow() {
+        let fx = mk_scan_fixture("launch_full_flow");
+        let launcher_exe = fx.root.join("Launcher.exe");
+        std::fs::write(&launcher_exe, b"MZ").unwrap();
+        let everlight = fx.bin_dir.join("Everlight");
+        std::fs::create_dir_all(&everlight).unwrap();
+        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\r\n").unwrap();
+
+        let lib_mod = fx.library.join("ModFlow");
+        let dep_mod = fx.mods_dir.join("ModFlow");
+        std::fs::create_dir_all(&lib_mod).unwrap();
+        std::fs::create_dir_all(&dep_mod).unwrap();
+        std::fs::write(lib_mod.join("ModFlow_P.pak"), b"flow-pak").unwrap();
+        std::fs::write(lib_mod.join("ModFlow_P.ucas"), b"flow-ucas").unwrap();
+        std::fs::write(lib_mod.join("ModFlow_P.utoc"), b"flow-utoc").unwrap();
+        std::fs::hard_link(lib_mod.join("ModFlow_P.pak"), dep_mod.join("ModFlow_P.pak")).unwrap();
+        std::fs::hard_link(lib_mod.join("ModFlow_P.utoc"), dep_mod.join("ModFlow_P.utoc")).unwrap();
+
+        let host = crate::host::RecordingHost::new();
+        let running = FakeRunning(true);
+        let lcx_running = LaunchCtx {
+            game_root: fx.root.to_string_lossy().to_string(),
+            platform: String::new(),
+            bin_dir: fx.bin_dir.clone(),
+            launcher_exe: Some(launcher_exe.to_string_lossy().to_string()),
+            frame_source: String::new(),
+            resources_dir: None,
+            host: &host,
+            lang: "en".into(),
+            profile: super::super::gfx::settings::pt(None),
+            signature_restored: false,
+            mw: None,
+            user_data: fx.user_data.clone(),
+            game_running: &running,
+            signfix_apply: None,
+        };
+        let err = launch(&lcx_running, false).unwrap_err();
+        assert_eq!(err.code, "game-running");
+        assert!(host.calls.lock().unwrap().is_empty());
+
+        let stopped = FakeRunning(false);
+        let lcx_warn = LaunchCtx { game_running: &stopped, ..lcx_running };
+        let warn_out = launch(&lcx_warn, false).unwrap();
+        let token = warn_out.result["modWarning"]["token"].as_str().unwrap().to_string();
+        assert!(!warn_out.logs.is_empty());
+        assert!(host.calls.lock().unwrap().is_empty());
+
+        let mw_val = json!({"token": token, "action": "repair"});
+        let lcx_repair = LaunchCtx {
+            game_root: fx.root.to_string_lossy().to_string(),
+            platform: String::new(),
+            bin_dir: fx.bin_dir.clone(),
+            launcher_exe: Some(launcher_exe.to_string_lossy().to_string()),
+            frame_source: String::new(),
+            resources_dir: None,
+            host: &host,
+            lang: "en".into(),
+            profile: super::super::gfx::settings::pt(None),
+            signature_restored: false,
+            mw: Some(&mw_val),
+            user_data: fx.user_data.clone(),
+            game_running: &stopped,
+            signfix_apply: None,
+        };
+        let ok_out = launch(&lcx_repair, false).unwrap();
+        assert_eq!(ok_out.result["repaired"], json!(1));
+        assert!(dep_mod.join("ModFlow_P.ucas").is_file());
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&fx.base);
     }
 }

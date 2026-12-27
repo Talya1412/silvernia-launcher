@@ -1,7 +1,8 @@
 {
-  "name": "uninstall-notfound",
-  "channel": "silver:workshop-uninstall",
-  "args": {
-    "modId": 9999
-  }
+ "name": "uninstall-notfound",
+ "channel": "silver:workshop-uninstall",
+ "args": {
+  "modId": 9999
+ },
+ "expect": "io"
 }

@@ -1,8 +1,9 @@
 {
-  "name": "meta-set-note",
-  "channel": "silver:mod-meta-set",
-  "args": {
-    "name": "ConflictAlpha",
-    "note": "test note"
-  }
+ "name": "meta-set-note",
+ "channel": "silver:mod-meta-set",
+ "args": {
+  "name": "ConflictAlpha",
+  "note": "test note"
+ },
+ "expect": "ok"
 }

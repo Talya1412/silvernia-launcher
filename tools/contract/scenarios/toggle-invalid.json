@@ -1,8 +1,9 @@
 {
-  "name": "toggle-invalid",
-  "channel": "silver:workshop-toggle",
-  "args": {
-    "modId": 0,
-    "enabled": true
-  }
+ "name": "toggle-invalid",
+ "channel": "silver:workshop-toggle",
+ "args": {
+  "modId": 0,
+  "enabled": true
+ },
+ "expect": "io"
 }

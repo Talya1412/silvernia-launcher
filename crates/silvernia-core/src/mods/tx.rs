@@ -370,9 +370,9 @@ pub struct TxResult {
 // the same journal-driven rollback as crash recovery. Trash ops are deferred:
 // they execute only after the commit record is durable.
 pub fn run_tx(run: &TxRun, ops: &[FsOp], commit_payload: Value, intent_extra: Value) -> ModsResult<TxResult> {
-    if run.game_running.running() {
-        return Err(ModsError::GameRunning);
-    }
+    // no game-running refusal here: Electron executes hot-mode writes live while
+    // the game runs (the toggle path takes the operation lock instead), and the
+    // non-hot running case is queued by the callers before reaching run_tx.
     let now = run.clock.now_ms();
     let txid = format!("tx-{}-{}", now, std::process::id());
     let dir = journal_dir(run.user_data);

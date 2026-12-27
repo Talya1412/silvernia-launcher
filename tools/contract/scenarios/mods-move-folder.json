@@ -9,5 +9,6 @@
    }
   ]
  },
- "name": "mods-move-folder"
+ "name": "mods-move-folder",
+ "expect": "ok"
 }

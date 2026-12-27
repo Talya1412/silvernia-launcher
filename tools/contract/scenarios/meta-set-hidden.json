@@ -1,8 +1,9 @@
 {
-  "name": "meta-set-hidden",
-  "channel": "silver:mod-meta-set",
-  "args": {
-    "name": "ConflictAlpha",
-    "hidden": true
-  }
+ "name": "meta-set-hidden",
+ "channel": "silver:mod-meta-set",
+ "args": {
+  "name": "ConflictAlpha",
+  "hidden": true
+ },
+ "expect": "ok"
 }

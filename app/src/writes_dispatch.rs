@@ -743,7 +743,9 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                 lang,
                 profile,
                 signature_restored,
+                mw: if a0.is_object() { Some(&a0) } else { None },
                 user_data: ctx.user_data.clone(),
+                game_running: &env.running,
                 signfix_apply: Some(&signfix),
             };
             match lp::launch(&lcx, fast) {

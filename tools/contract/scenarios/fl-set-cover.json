@@ -10,5 +10,6 @@
    "rel": "modules/silver/reshade-filters-user/Presets/MyLook.ini",
    "text": "Techniques=AdaptiveSharpen@AdaptiveSharpen.fx,NoSuch@MissingCustom.fx\r\nTechniqueSorting=AdaptiveSharpen\r\n\r\n[AdaptiveSharpen.fx]\r\nSharpening=0.500000\r\n"
   }
- ]
+ ],
+ "expect": "ok"
 }

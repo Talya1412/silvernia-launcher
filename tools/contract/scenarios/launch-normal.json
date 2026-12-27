@@ -1,4 +1,5 @@
 {
  "channel": "sp:toolbox:launch",
- "name": "launch-normal"
+ "name": "launch-normal",
+ "expect": "ok"
 }
