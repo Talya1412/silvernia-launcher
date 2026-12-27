@@ -1344,16 +1344,29 @@ pub fn ue_deploy(game_root: &Path, bin_dir: &Path, res_dir: &Path, install: Opti
         }
     }
     if !want {
-        if ipc.is_file() && file_sha256(&ipc).as_deref() == Some(IPC_ASI_SHA) {
+        if crate::mods::has_reparse_ancestor_or_target(&loader_dir) {
+            return Err("refusing to uninstall through symlink/reparse point".to_string());
+        }
+        if ipc.is_file()
+            && !crate::mods::has_reparse_ancestor_or_target(&ipc)
+            && file_sha256(&ipc).as_deref() == Some(IPC_ASI_SHA)
+        {
             let _ = std::fs::remove_file(&ipc);
         }
         for (_, dest) in &files {
-            let _ = std::fs::remove_file(dest);
+            if !crate::mods::has_reparse_ancestor_or_target(dest) {
+                let _ = std::fs::remove_file(dest);
+            }
         }
         let marker = if state == Some("current") { &a } else { &o };
-        let _ = std::fs::remove_file(marker);
+        if !crate::mods::has_reparse_ancestor_or_target(marker) {
+            let _ = std::fs::remove_file(marker);
+        }
         for d in ["Configuration", "Plugins", "Modules"] {
-            let _ = std::fs::remove_dir(loader_dir.join(d));
+            let sub = loader_dir.join(d);
+            if !crate::mods::has_reparse_ancestor_or_target(&sub) {
+                let _ = std::fs::remove_dir(&sub);
+            }
         }
         let _ = std::fs::remove_dir(&loader_dir);
         return Ok(false);

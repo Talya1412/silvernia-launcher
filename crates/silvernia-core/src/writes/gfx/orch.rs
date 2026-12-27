@@ -269,6 +269,9 @@ impl GameLock {
         if !bin_dir.is_dir() {
             return Err(locked_errs(bin_dir, Some("ENOENT")));
         }
+        if crate::mods::has_reparse_ancestor_or_target(&path) {
+            return Err(locked_errs(bin_dir, Some("EPERM")));
+        }
         let create = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
         match create {
             Ok(mut f) => {
@@ -303,7 +306,9 @@ impl GameLock {
 impl Drop for GameLock {
     fn drop(&mut self) {
         let key = self.path.to_string_lossy().to_lowercase();
-        let _ = std::fs::remove_file(&self.path);
+        if !crate::mods::has_reparse_ancestor_or_target(&self.path) {
+            let _ = std::fs::remove_file(&self.path);
+        }
         HELD_LOCKS.lock().unwrap().retain(|k| k != &key);
     }
 }
@@ -757,7 +762,9 @@ pub fn download_module(ctx: &ModOpsCtx, id: &str, events: &Events) -> PR<String>
     events.progress_reset("module");
     let file = outcome?;
     let result = import_module_file(ctx, &file, events);
-    let _ = std::fs::remove_file(&tmp);
+    if !crate::mods::has_reparse_ancestor_or_target(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+    }
     result.map(|_| id.to_string())
 }
 

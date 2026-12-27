@@ -432,7 +432,9 @@ pub struct OpLock {
 
 impl Drop for OpLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if !crate::mods::has_reparse_ancestor_or_target(&self.path) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -442,6 +444,14 @@ pub fn lock_acquire(dir: &Path) -> Result<OpLock, Value> {
     let lower = path.to_string_lossy().to_lowercase();
     if lock_held().contains(&lower) {
         return Err(err_envelope("locked", "正在修改游戏文件，请稍后重试。", "Tệp game đang được cập nhật. Vui lòng thử lại sau."));
+    }
+    if crate::mods::has_reparse_ancestor_or_target(&path) {
+        let a = dir.to_string_lossy().to_string();
+        return Err(err_envelope(
+            "needs-admin",
+            &format!("没有写入游戏目录的权限：{}。", a),
+            &format!("Không có quyền ghi vào thư mục game: {}.", a),
+        ));
     }
     let mut err_code = "";
     for attempt in 0..2 {

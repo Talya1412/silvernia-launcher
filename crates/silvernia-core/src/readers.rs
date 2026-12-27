@@ -576,7 +576,16 @@ fn is_elevated() -> bool {
 }
 
 fn write_probe(dir: &Path) -> &'static str {
-    let probe = dir.join(format!(".toolbox-access-{}.tmp", std::process::id()));
+    if crate::mods::has_reparse_ancestor_or_target(dir) {
+        return "denied";
+    }
+    static PROBE_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = PROBE_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".toolbox-access-{}-{}-{}.tmp", std::process::id(), nanos, seq));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);

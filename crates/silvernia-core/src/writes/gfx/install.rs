@@ -261,7 +261,9 @@ pub fn install_locked(ctx: &InstallCtx, events: &Events, app_version: &str) -> P
             if saved_ini.is_file() {
                 if let Ok(text) = std::fs::read_to_string(&saved_ini) {
                     sb_merge_back(&i.join("ReShade.ini"), &text)?;
-                    let _ = std::fs::remove_file(&saved_ini);
+                    if !crate::mods::has_reparse_ancestor_or_target(&saved_ini) {
+                        let _ = std::fs::remove_file(&saved_ini);
+                    }
                 }
             }
             let proxy = cfg.memo_reshade_proxy(&root).unwrap_or_else(|| "d3d12.dll".to_string());
