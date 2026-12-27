@@ -1,3 +1,5 @@
+mod log_window;
+
 use crate::deploy as dp;
 use crate::readers::Ctx;
 use serde_json::{json, Value};
@@ -16,22 +18,34 @@ fn re(pattern: &str) -> regex::Regex {
     regex::Regex::new(pattern).unwrap()
 }
 
+// Each fixed log pattern is compiled once per call site, not once per line.
+macro_rules! log_re {
+    ($pattern:literal) => {{
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new($pattern).unwrap())
+    }};
+}
+
 fn nh(text: &str) -> Vec<Value> {
     let mut a: Option<String> = None;
     let mut e: Option<String> = None;
     let mut i: Option<String> = None;
     for s in text.split("\r\n").flat_map(|l| l.split('\n')) {
-        if let Some(x) = re(r"NR-RUNTIME\b.*\bkernels=(\S+)").captures(s) {
+        if let Some(x) = log_re!(r"NR-RUNTIME\b.*\bkernels=(\S+)").captures(s) {
             i = Some(x[1].to_string());
         }
-        if let Some(x) = re(r"(?i)(?:NR-CREATE\b|NR-RUNTIME\b.*create_refused_everywhere=1|DLSS-NR.*CreateFeature\(18\)|NR (?:diagnostic|compatibility):? CreateFeature\(18\)).*?(?:result=|failed\s+)(0x[\da-f]+)").captures(s) {
+        if let Some(x) = log_re!(r"(?i)(?:NR-CREATE\b|NR-RUNTIME\b.*create_refused_everywhere=1|DLSS-NR.*CreateFeature\(18\)|NR (?:diagnostic|compatibility):? CreateFeature\(18\)).*?(?:result=|failed\s+)(0x[\da-f]+)").captures(s) {
             a = Some(x[1].to_lowercase());
-            if u64::from_str_radix(a.as_deref().unwrap_or("0x0").trim_start_matches("0x"), 16).unwrap_or(0) >= 3134193664 && e.is_none() {
-                e = re(r"\bcode=([\w-]+)").captures(s).map(|c| c[1].to_string()).or(e);
+            if u64::from_str_radix(a.as_deref().unwrap_or("0x0").trim_start_matches("0x"), 16).unwrap_or(0) >= 3134193664 {
+                // Prefer the most recent explicit reason, not the first.
+                e = log_re!(r"\bcode=([\w-]+)").captures(s).map(|c| c[1].to_string()).or(e);
+            } else {
+                e = None;
             }
         }
-        if s.contains("DLSS-NR: feature created") {
+        if s.contains("DLSS-NR: feature created") && log_re!(r"DLSS-NR: feature created\b").is_match(s) {
             a = Some("0x1".into());
+            e = None;
         }
     }
     let a = match a {
@@ -139,25 +153,25 @@ pub fn lh(text: &str, has_fg_stats: bool) -> Vec<Value> {
         if !line.contains("[DLSS5 NR]") {
             continue;
         }
-        if let Some(v) = re(r"comp=fg event=summary\b.*\bpresented_per_frame=([\d.]+)").captures(line) {
+        if let Some(v) = log_re!(r"comp=fg event=summary\b.*\bpresented_per_frame=([\d.]+)").captures(line) {
             y = v[1].parse().ok();
         }
-        if re(r"comp=streamline event=mapped result=ok").is_match(line) {
+        if log_re!(r"comp=streamline event=mapped result=ok").is_match(line) {
             big_l = true;
         }
-        if let Some(v) = re(r"reason=multiplier_clamped requested=(\d+) used=(\d+)").captures(line) {
+        if let Some(v) = log_re!(r"reason=multiplier_clamped requested=(\d+) used=(\d+)").captures(line) {
             g = Some((v[1].to_string(), v[2].to_string()));
         }
-        if let Some(v) = re(r"comp=fg event=state .*generator=(\S+) why=(\S+)(.*xess_files=(\S+))?").captures(line) {
+        if let Some(v) = log_re!(r"comp=fg event=state .*generator=(\S+) why=(\S+)(.*xess_files=(\S+))?").captures(line) {
             i = Some((v[1].to_string(), v[2].to_string(), v.get(4).map(|m| m.as_str().to_string())));
-        } else if re(r"comp=xefg event=state result=ok loaded=1").is_match(line) {
+        } else if log_re!(r"comp=xefg event=state result=ok loaded=1").is_match(line) {
             n = true;
-        } else if re(r"comp=xefg event=chain result=ok action=made").is_match(line) {
+        } else if log_re!(r"comp=xefg event=chain result=ok action=made").is_match(line) {
             s = true;
-        } else if let Some(v) = re(r"comp=fg event=rate .*frames=(\d+) .*presented=(\d+) .*phase=(\S+)").captures(line) {
+        } else if let Some(v) = log_re!(r"comp=fg event=rate .*frames=(\d+) .*presented=(\d+) .*phase=(\S+)").captures(line) {
             a += 1;
             k = Some(v[3].to_string());
-            let p: Option<f64> = re(r"\bt_ms=(\d+)").captures(line).and_then(|c2| c2[1].parse().ok());
+            let p: Option<f64> = log_re!(r"\bt_ms=(\d+)").captures(line).and_then(|c2| c2[1].parse().ok());
             let tt = match (p, x) {
                 (Some(p2), Some(x2)) => Some(p2 - x2),
                 _ => None,
@@ -172,42 +186,42 @@ pub fn lh(text: &str, has_fg_stats: bool) -> Vec<Value> {
                 r += frames;
                 big_i += presented;
                 if l != Some(false) {
-                    let shown = re(r"\bshown_presents=(\d+)").captures(line).and_then(|c2| c2[1].parse::<f64>().ok());
+                    let shown = log_re!(r"\bshown_presents=(\d+)").captures(line).and_then(|c2| c2[1].parse::<f64>().ok());
                     let fps = match tt {
-                        Some(t2) if (500.0..=3000.0).contains(&t2) && re(r"\bfocused=1\b").is_match(line) => Some(frames * 1000.0 / t2),
+                        Some(t2) if (500.0..=3000.0).contains(&t2) && log_re!(r"\bfocused=1\b").is_match(line) => Some(frames * 1000.0 / t2),
                         _ => None,
                     };
                     rows.push(FpsRow { real: frames, out: presented, shown, fps });
                 }
             }
-        } else if let Some(v) = re(r"comp=xefg event=frames frames=(\d+) resets=(\d+)").captures(line) {
+        } else if let Some(v) = log_re!(r"comp=xefg event=frames frames=(\d+) resets=(\d+)").captures(line) {
             c = v[1].parse().ok();
             e_ = v[2].parse().ok();
-        } else if let Some(v) = re(r"NR-SETTINGS v1 event=effective .*\benabled=(\d)").captures(line) {
+        } else if let Some(v) = log_re!(r"NR-SETTINGS v1 event=effective .*\benabled=([01])(?:[\s,;]|$)").captures(line) {
             l = Some(&v[1] == "1");
-        } else if re(r"NR-SETTINGS v1 event=nondefault").is_match(line) {
-            big_q = re(r"\bNRFrameGen=[12]\b").is_match(line);
-        } else if re(r"NR-SETTINGS v1 event=change ").is_match(line) {
-            if let Some(v) = re(r"NeuralUplift:(\d)->(\d)").captures(line) {
+        } else if log_re!(r"NR-SETTINGS v1 event=nondefault").is_match(line) {
+            big_q = log_re!(r"\bNRFrameGen=[12]\b").is_match(line);
+        } else if log_re!(r"NR-SETTINGS v1 event=change ").is_match(line) {
+            if let Some(v) = log_re!(r"NeuralUplift:([01])->([01])(?:[\s,;]|$)").captures(line) {
                 l = Some(&v[2] == "1");
                 if l == Some(false) {
                     d = true;
                 }
             }
-            if let Some(v) = re(r"NRFrameGen:(\d)->(\d)").captures(line) {
+            if let Some(v) = log_re!(r"NRFrameGen:([012])->([012])(?:[\s,;]|$)").captures(line) {
                 big_q = &v[2] != "0";
                 if big_q {
                     big_m = true;
-                    if l.is_none() {
+                    if l == Some(false) {
                         h = true;
                     }
                 }
             }
-        } else if re(r"NR-UI v1 event=panel commands=\S+ was_open=0 open=1").is_match(line) {
+        } else if log_re!(r"NR-UI v1 event=panel commands=\S+ was_open=0 open=1").is_match(line) {
             big_s += 1;
-        } else if re(r"NR-UI v1 (input event=open|compose)").is_match(line) {
+        } else if log_re!(r"NR-UI v1 (input event=open|compose)").is_match(line) {
             u += 1;
-        } else if let Some(v) = re(r"NR-EXIT v1 event=(\S+)").captures(line) {
+        } else if let Some(v) = log_re!(r"NR-EXIT v1 event=(\S+)").captures(line) {
             if &v[1] != "terminate" {
                 f = Some(v[1].to_string());
             }
@@ -311,12 +325,20 @@ pub fn lh(text: &str, has_fg_stats: bool) -> Vec<Value> {
     } else if has_fg_stats {
         emit!("info", dp::q("没看到帧率监测插件的加载记录", "Chưa có bản ghi nạp tiện ích theo dõi FPS"), dp::q("旧版本插件或未进入渲染。", "Tiện ích bản cũ hoặc quá trình render chưa chạy."));
     }
-    let _ = f;
+    if let Some(reason) = f {
+        emit!("bad",
+            dp::q(&format!("游戏异常退出（{}）", reason), &format!("Game thoát bất thường ({})", reason)),
+            dp::q("请把日志导出发给我们。", "Hãy xuất gói nhật ký chẩn đoán để kiểm tra."));
+    }
     out
 }
 
 pub fn game_fg(mode: i64, plugin: Option<&str>) -> Option<Value> {
     let plugin = plugin?;
+    // An absent or malformed setting is not proof either generator is on/off.
+    if !matches!(plugin, "0" | "1" | "2") {
+        return None;
+    }
     if plugin != "0" {
         Some(json!({"level": "warn", "title": dp::q("游戏内帧生成和插件帧生成同时开启", "Đang bật cả tạo khung hình trong game lẫn của plugin"), "detail": dp::q("游戏内置帧生成和 ReShade DLSS5 插件帧生成都开着，请关闭其中一个。", "Tạo khung hình trong game và của plugin ReShade DLSS5 đang cùng bật. Hãy tắt một trong hai.")}))
     } else {
@@ -325,6 +347,8 @@ pub fn game_fg(mode: i64, plugin: Option<&str>) -> Option<Value> {
 }
 
 fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
+    // A UTF-8 BOM is a file prefix, not part of the first section name.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let re_sec = re(r"^\s*\[([^\]]+)\]\s*$");
     let re_kv = re(r"^\s*([^=;#]+?)\s*=(.*)$");
     let mut inside = false;
@@ -349,7 +373,12 @@ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
 pub fn gh(graphics_quality: Option<&str>, user_settings: Option<&str>, plugin_fg: Option<&str>) -> Vec<Value> {
     let mut out = vec![];
     if let Some(gqt) = graphics_quality {
-        let mode: Option<i64> = serde_json::from_str::<Value>(gqt).ok().and_then(|v| v.get("FGMode").and_then(|x| x.as_i64()));
+        let mode: Option<i64> = serde_json::from_str::<Value>(gqt).ok().and_then(|v|
+            v.get("FGMode").and_then(|x| x.as_i64().or_else(|| {
+                // JSON 1.0 and 1 mean the same integral mode.
+                let n = x.as_f64()?;
+                (n.is_finite() && n.fract() == 0.0 && n.abs() <= 9007199254740991.0).then_some(n as i64)
+            })));
         if let Some(m) = mode {
             if m != 0 {
                 match game_fg(m, plugin_fg) {
@@ -376,19 +405,61 @@ pub fn gh(graphics_quality: Option<&str>, user_settings: Option<&str>, plugin_fg
     out
 }
 
+// Ordinary INI/JSON settings, not logs: require the whole UTF-8 file or treat
+// its settings as unknown. A prefix can omit the effective (last) INI value.
+const MAX_DIAGNOSTIC_SETTINGS_BYTES: u64 = 1024 * 1024;
+
 fn read_if_file(p: &Path) -> Option<String> {
-    if std::fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false) {
-        std::fs::read_to_string(p).ok()
-    } else {
-        None
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(p).ok()?;
+    if !meta.is_file() || meta.len() > MAX_DIAGNOSTIC_SETTINGS_BYTES {
+        return None;
     }
+    // Limit the actual read too: the file may grow after the metadata check.
+    let mut text = String::new();
+    std::fs::File::open(p).ok()?.take(MAX_DIAGNOSTIC_SETTINGS_BYTES + 1)
+        .read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX_DIAGNOSTIC_SETTINGS_BYTES).then_some(text)
+}
+
+fn partial_log_check(window: &[u8]) -> Value {
+    use std::sync::OnceLock;
+    static RECORD: OnceLock<regex::Regex> = OnceLock::new();
+    let record = RECORD.get_or_init(|| regex::Regex::new(
+        r"(?i)\bNR-CREATE\b.*?\bresult=(0x[0-9a-f]{1,8})(?:$|[\s,;])|\bDLSS-NR: feature created\b|\bNR-EXIT v1 event=(terminate|unexpected_exit)(?:$|[\s,;])"
+    ).unwrap());
+    let text = String::from_utf8_lossy(window);
+    let mut last = None;
+    // The first piece contains the one-byte lookbehind (a lone newline at an
+    // exact boundary); the last piece may still be under construction.
+    for piece in text.split_inclusive('\n').skip(1) {
+        let Some(line) = piece.strip_suffix('\n') else { continue };
+        for caps in record.captures_iter(line.trim_end_matches('\r')) {
+            last = Some(if let Some(code) = caps.get(1) {
+                format!("NR-CREATE result={}", code.as_str().to_ascii_lowercase())
+            } else if let Some(exit) = caps.get(2) {
+                format!("NR-EXIT event={}", exit.as_str().to_ascii_lowercase())
+            } else {
+                "DLSS-NR: feature created".to_owned()
+            });
+        }
+    }
+    let (zh, vi) = match last {
+        Some(record) => (format!("末尾可识别的最近完整记录：{}。", record),
+            format!("Bản ghi đầy đủ gần nhất nhận diện được ở cuối: {}. ", record)),
+        None => ("末尾未找到可识别的完整状态记录。".to_owned(),
+            "Không tìm thấy bản ghi trạng thái đầy đủ có thể nhận diện ở cuối. ".to_owned()),
+    };
+    json!({"level":"info","title":dp::q("日志过大：仅显示末尾记录","Nhật ký lớn: chỉ đọc phần cuối"),
+        "detail": dp::q(&(zh + "未计算整场 FPS 或其他全程指标。"),
+            &(vi + "Không tính FPS hay các chỉ số của toàn phiên."))})
 }
 
 pub fn vh(root: &Path) -> Value {
     let (bin_dir, _, saved_dir) = dp::ua_layout(root);
     let log_path = bin_dir.join("ReShade.log");
     let rs_ini = read_if_file(&bin_dir.join("ReShade.ini"));
-    let plugin_fg: Option<String> = rs_ini.as_ref().map(|text| ini_value(text, "RenoDX.DLSS5", "NRFrameGen").unwrap_or_else(|| "0".into()));
+    let plugin_fg: Option<String> = rs_ini.as_ref().and_then(|text| ini_value(text, "RenoDX.DLSS5", "NRFrameGen"));
     let gq = read_if_file(&saved_dir.join("LocalCache").join("GraphicsQuality.json"));
     let us = read_if_file(&saved_dir.join("Config").join("WindowsClient").join("GameUserSettings.ini"));
     let gh_checks = gh(gq.as_deref(), us.as_deref(), plugin_fg.as_deref());
@@ -397,11 +468,36 @@ pub fn vh(root: &Path) -> Value {
         checks.extend(gh_checks);
         return json!({"logPath": log_path.to_string_lossy().replace('/', "\\"), "checks": checks});
     }
-    let st = std::fs::metadata(&log_path).unwrap();
-    let mtime_ms = st.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-    let has_fg_stats = std::fs::symlink_metadata(bin_dir.join("fg-stats.addon64")).map(|m| m.is_file()).unwrap_or(false);
-    let lh_checks = lh(&text, has_fg_stats);
+    // Log rotation may remove the file after the existence check. Never
+    // panic or analyze an empty default string as if it were the live log.
+    let log = std::fs::File::open(&log_path).and_then(|mut f| {
+        let metadata = f.metadata()?;
+        let mtime = metadata.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64);
+        let window = log_window::read(&mut f, metadata.len())?;
+        Ok((window, mtime))
+    });
+    let (window, mtime_ms) = match log {
+        Ok(result) => result,
+        Err(_) => {
+            let mut checks = vec![json!({"level":"info",
+                "title":dp::q("无法读取游戏日志", "Không đọc được nhật ký game"),
+                "detail":dp::q("目前不能判断日志中的运行状态。", "Chưa thể kết luận trạng thái từ nhật ký hiện tại.")})];
+            checks.extend(gh_checks);
+            return json!({"logPath":log_path.to_string_lossy().replace('/', "\\"),"checks":checks});
+        }
+    };
+    let partial = matches!(window, log_window::Window::Tail(_));
+    let lh_checks = match &window {
+        log_window::Window::Full(bytes) => {
+            // Preserve the full parser and its lossy UTF-8 behavior for ordinary logs.
+            let has_fg_stats = std::fs::symlink_metadata(bin_dir.join("fg-stats.addon64")).map(|m| m.is_file()).unwrap_or(false);
+            lh(&String::from_utf8_lossy(bytes), has_fg_stats)
+        }
+        // Missing history cannot establish absent startup events or whole-session FPS.
+        log_window::Window::Tail(bytes) => vec![partial_log_check(bytes)],
+    };
     let filtered: Vec<Value> = lh_checks
         .into_iter()
         .filter(|o| {
@@ -414,8 +510,12 @@ pub fn vh(root: &Path) -> Value {
         .collect();
     let mut checks = filtered;
     checks.extend(gh_checks);
-    let time = crate::detail::iso_format_pub((mtime_ms / 1000) as i64, (mtime_ms % 1000) as u32);
-    json!({"logPath": log_path.to_string_lossy().replace('/', "\\"), "time": time, "checks": checks})
+    let mut result = json!({"logPath": log_path.to_string_lossy().replace('/', "\\"), "checks": checks});
+    if partial { result["logPartial"] = json!(true); }
+    if let Some(ms) = mtime_ms {
+        result["time"] = json!(crate::detail::iso_format_pub((ms / 1000) as i64, (ms % 1000) as u32));
+    }
+    result
 }
 
 fn is_bili_script(mod_storage: &Path) -> bool {
@@ -687,5 +787,36 @@ mod tests {
         assert_eq!(yh(vec![50.0, 60.0, 70.0]), Some(60.0));
         assert_eq!(yh(vec![50.0, 70.0]), Some(60.0));
         assert_eq!(yh(vec![]), None);
+    }
+
+    #[test]
+    fn bom_user_settings_keep_hdr_and_cap_evidence() {
+        let ini = "[/Script/Engine.GameUserSettings]\r\nbUseHDRDisplayOutput=True\r\nFrameRateLimit=45\r\n";
+        let plain = gh(None, Some(ini), None);
+        assert_eq!(plain.len(), 2);
+        assert_eq!(gh(None, Some(&format!("\u{feff}{ini}")), None), plain);
+    }
+
+    #[test]
+    fn bom_plugin_ini_reports_same_generator_state_as_plain() {
+        let ini = "[RenoDX.DLSS5]\r\nNRFrameGen=1\r\n[Other]\r\nNRFrameGen=0\r\n";
+        let panel = |text: &str| {
+            let value = ini_value(text, "RenoDX.DLSS5", "NRFrameGen");
+            gh(Some(r#"{"FGMode":1}"#), None, value.as_deref())
+        };
+        let plain = panel(ini);
+        assert_eq!(plain[0]["level"], "warn");
+        assert_eq!(panel(&format!("\u{feff}{ini}")), plain);
+    }
+
+    #[test]
+    fn bom_is_only_a_file_prefix_and_last_setting_still_wins() {
+        let sec = "RenoDX.DLSS5";
+        let key = "NRFrameGen";
+        assert_eq!(ini_value(";\n\u{feff}[RenoDX.DLSS5]\nNRFrameGen=1", sec, key), None);
+        assert_eq!(ini_value("  \u{feff}[RenoDX.DLSS5]\nNRFrameGen=1", sec, key), None);
+        assert_eq!(ini_value("\u{feff}", sec, key), None);
+        assert_eq!(ini_value("\u{feff}\u{feff}[RenoDX.DLSS5]\nNRFrameGen=1", sec, key), None);
+        assert_eq!(ini_value("\u{feff}[RenoDX.DLSS5]\nNRFrameGen=0\nNRFrameGen=2", sec, key).as_deref(), Some("2"));
     }
 }

@@ -110,6 +110,8 @@ pub struct ShortcutSpec {
     pub description: String,
 }
 
+mod feedback_dialog;
+
 pub trait Host: Send + Sync {
     /// show item in file manager / open folder / open file.
     fn open_target(&self, target: &OpenTarget) -> HostResult<()>;
@@ -117,6 +119,11 @@ pub trait Host: Send + Sync {
     fn open_url(&self, url: &str) -> HostResult<()>;
     /// file/folder picker dialog; None = cancelled.
     fn pick(&self, opts: &PickOptions) -> HostResult<Option<Vec<PathBuf>>>;
+    /// Show an explicit Save As dialog and return None on cancellation. Kept
+    /// distinct from open/multi-select pickers. No fallback directory.
+    fn save_feedback_zip(&self, _default_name: &str) -> HostResult<Option<PathBuf>> {
+        Err(HostError::Failed("feedback Save As is not supported by this host".into()))
+    }
     /// save-file dialog; None = cancelled. RealHost uses the default
     /// (no interactive dialog available outside the tauri shell).
     fn save_file(&self, opts: &SaveOptions) -> HostResult<Option<PathBuf>> {
@@ -214,6 +221,14 @@ impl Default for RecordingHost {
 }
 
 impl Host for RecordingHost {
+    fn save_feedback_zip(&self, default_name: &str) -> HostResult<Option<PathBuf>> {
+        self.record("save_feedback_zip", serde_json::json!({"defaultName": default_name}));
+        match self.answer("save_feedback_zip") {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Ok(Some(PathBuf::from(s))),
+            _ => Err(HostError::Failed("invalid feedback picker response".into())),
+        }
+    }
     fn open_target(&self, target: &OpenTarget) -> HostResult<()> {
         self.record("open_target", serde_json::to_value(target).unwrap());
         Ok(())
@@ -362,6 +377,9 @@ fn ps_single_quoted(s: &str) -> HostResult<String> {
 }
 
 impl Host for RealHost {
+    fn save_feedback_zip(&self, default_name: &str) -> HostResult<Option<PathBuf>> {
+        feedback_dialog::choose(default_name)
+    }
     fn open_target(&self, target: &OpenTarget) -> HostResult<()> {
         let path = target.path.to_string_lossy().to_string();
         let args = match target.kind {

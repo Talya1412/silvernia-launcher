@@ -158,6 +158,66 @@ pub fn latest_screenshot(ctx: &Ctx) -> Value {
     }
 }
 
+// Match the existing 40 MiB source ceiling for latest_screenshot. Keep ordinary
+// thumbnails 320 pixels wide, but do not enlarge a tall crop beyond 2048 high.
+const THUMB_SOURCE_BYTES: usize = 40 * 1024 * 1024;
+const THUMB_WIDTH: u32 = 320;
+const THUMB_MAX_HEIGHT: u32 = 2048;
+// A generous per-axis guard also bounds the dimensions entering Lanczos
+// resampling. Retain the image crate's existing decoder allocation limits.
+const THUMB_MAX_SOURCE_AXIS: u32 = 32_768;
+// Bound the decoded pixel area independently of the compressed source size
+// and the decoder's best-effort allocation budget. Keep 8K/DCI screenshots.
+const THUMB_MAX_SOURCE_PIXELS: u64 = 40 * 1024 * 1024;
+
+fn read_thumbnail_bytes(reader: impl std::io::Read, observed_len: u64, max: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if observed_len > max as u64 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(observed_len as usize);
+    reader.take((max as u64).checked_add(1)?).read_to_end(&mut data).ok()?;
+    (data.len() <= max).then_some(data)
+}
+
+fn thumbnail_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 || width > THUMB_MAX_SOURCE_AXIS || height > THUMB_MAX_SOURCE_AXIS
+        || u64::from(width) * u64::from(height) > THUMB_MAX_SOURCE_PIXELS
+    {
+        return None;
+    }
+    let scaled_h = (u64::from(THUMB_WIDTH) * u64::from(height) / u64::from(width)).max(1);
+    if scaled_h <= u64::from(THUMB_MAX_HEIGHT) {
+        return Some((THUMB_WIDTH, scaled_h as u32));
+    }
+    let scaled_w = (u64::from(THUMB_MAX_HEIGHT) * u64::from(width) / u64::from(height)).max(1);
+    Some((scaled_w as u32, THUMB_MAX_HEIGHT))
+}
+
+fn thumbnail_jpeg(data: &[u8], max_source_axis: u32) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_source_axis);
+    limits.max_image_height = Some(max_source_axis);
+    reader.limits(limits.clone());
+    let decoder = reader.into_decoder().ok()?;
+    thumbnail_decoder_jpeg(decoder, limits)
+}
+
+fn thumbnail_decoder_jpeg(mut decoder: impl image::ImageDecoder, mut limits: image::Limits) -> Option<Vec<u8>> {
+    let (source_width, source_height) = decoder.dimensions();
+    let (width, height) = thumbnail_dimensions(source_width, source_height)?;
+    // Keep ImageReader::decode's output-buffer reservation and decoder limits,
+    // but reject an excessive pixel area before allocating that output buffer.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    let resized = img.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    resized.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
+    Some(buf.into_inner())
+}
+
 pub fn screenshot_thumb(ctx: &Ctx, name: &str) -> Value {
     let bad = json!({"ok": false, "dataUrl": ""});
     let game = match &ctx.game {
@@ -170,24 +230,131 @@ pub fn screenshot_thumb(ctx: &Ctx, name: &str) -> Value {
     }
     let (bin_dir, _, _) = ua_layout(Path::new(&game.root));
     let fp = bin_dir.join(&base);
-    let data = match std::fs::read(&fp) {
-        Ok(d) => d,
-        Err(_) => return bad,
-    };
-    let img = match image::load_from_memory(&data) {
-        Ok(i) => i,
-        Err(_) => return bad,
-    };
-    let width = img.width();
-    let height = img.height();
-    if width == 0 || height == 0 {
-        return bad;
+    let jpeg = std::fs::File::open(&fp).ok().and_then(|file| {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let data = read_thumbnail_bytes(file, meta.len(), THUMB_SOURCE_BYTES)?;
+        thumbnail_jpeg(&data, THUMB_MAX_SOURCE_AXIS)
+    });
+    match jpeg {
+        Some(bytes) => json!({"ok": true, "dataUrl": format!("data:image/jpeg;base64,{}", b64(&bytes))}),
+        None => bad,
     }
-    let new_h = (320u64 * height as u64 / width as u64).max(1) as u32;
-    let resized = img.resize_exact(320, new_h, image::imageops::FilterType::Lanczos3);
-    let mut buf = std::io::Cursor::new(Vec::new());
-    if resized.write_to(&mut buf, image::ImageFormat::Jpeg).is_err() {
-        return bad;
+}
+
+#[cfg(test)]
+mod thumbnail_budget_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn ordinary_landscape_and_portrait_keep_previous_size() {
+        for (w, h, expected) in [
+            (1920, 1080, (320, 180)), (1080, 1920, (320, 568)),
+            (7680, 4320, (320, 180)), (1, 1, (320, 320)), (1280, 8192, (320, 2048)),
+        ] {
+            assert_eq!(thumbnail_dimensions(w, h), Some(expected));
+        }
     }
-    json!({"ok": true, "dataUrl": format!("data:image/jpeg;base64,{}", b64(&buf.into_inner()))})
+
+    #[test]
+    fn tall_crop_fits_proportionally_and_width_never_disappears() {
+        assert_eq!(thumbnail_dimensions(24, 192), Some((256, 2048)));
+        assert_eq!(thumbnail_dimensions(1, THUMB_MAX_SOURCE_AXIS), Some((1, 2048)));
+    }
+
+    #[test]
+    fn geometry_refuses_empty_or_out_of_policy_source_dimensions() {
+        assert_eq!(thumbnail_dimensions(0, 2), None);
+        assert_eq!(thumbnail_dimensions(2, 0), None);
+        assert_eq!(thumbnail_dimensions(THUMB_MAX_SOURCE_AXIS + 1, 2), None);
+        assert_eq!(thumbnail_dimensions(2, THUMB_MAX_SOURCE_AXIS + 1), None);
+        assert_eq!(thumbnail_dimensions(THUMB_MAX_SOURCE_AXIS, 1), Some((320, 1)));
+    }
+
+    #[test]
+    fn encoded_source_at_the_bound_is_kept() {
+        assert_eq!(read_thumbnail_bytes(Cursor::new(b"12345678"), 8, 8).as_deref(), Some(&b"12345678"[..]));
+    }
+
+    #[test]
+    fn oversized_metadata_does_not_read_the_source() {
+        let mut reader = Cursor::new([0u8; 16]);
+        assert_eq!(read_thumbnail_bytes(&mut reader, 16, 8), None);
+        assert_eq!(reader.position(), 0);
+    }
+
+    #[test]
+    fn source_growth_is_detected_with_one_lookahead_byte() {
+        let mut reader = Cursor::new([0u8; 16]);
+        assert_eq!(read_thumbnail_bytes(&mut reader, 4, 8), None);
+        assert_eq!(reader.position(), 9);
+    }
+
+    fn tiny_image(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 127]));
+        let mut buf = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut buf, format).unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn ordinary_png_jpeg_and_webp_have_byte_identical_thumbnail_jpegs() {
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg, image::ImageFormat::WebP] {
+            let bytes = tiny_image(32, 18, format);
+            let reference = image::load_from_memory(&bytes).unwrap()
+                .resize_exact(320, 180, image::imageops::FilterType::Lanczos3);
+            let mut expected = Cursor::new(Vec::new());
+            reference.write_to(&mut expected, image::ImageFormat::Jpeg).unwrap();
+            assert_eq!(thumbnail_jpeg(&bytes, THUMB_MAX_SOURCE_AXIS).unwrap(), expected.into_inner());
+        }
+    }
+
+    #[test]
+    fn decoder_enforces_both_axes_on_valid_small_pngs() {
+        for (w, h) in [(24, 12), (12, 24)] {
+            let bytes = tiny_image(w, h, image::ImageFormat::Png);
+            assert!(thumbnail_jpeg(&bytes, 23).is_none());
+            assert!(thumbnail_jpeg(&bytes, 24).is_some());
+        }
+    }
+
+    #[test]
+    fn ordinary_tall_png_produces_a_jpeg_with_bounded_height() {
+        let bytes = tiny_image(24, 192, image::ImageFormat::Png);
+        let jpeg = thumbnail_jpeg(&bytes, THUMB_MAX_SOURCE_AXIS).unwrap();
+        let dims = image::ImageReader::new(Cursor::new(jpeg)).with_guessed_format().unwrap().into_dimensions().unwrap();
+        assert_eq!(dims, (256, 2048));
+    }
+
+    #[test]
+    fn metadata_area_budget_rejects_excess_and_keeps_exact_limit() {
+        // Dimensions only. Never construct or decode a large raster.
+        assert_eq!(thumbnail_dimensions(8192, 5120), Some((320, 200)));
+        assert_eq!(thumbnail_dimensions(5120, 8192), Some((320, 512)));
+        assert_eq!(thumbnail_dimensions(8192, 5121), None);
+        assert_eq!(thumbnail_dimensions(5121, 8192), None);
+        assert_eq!(thumbnail_dimensions(8192, 4320), Some((320, 168)));
+        assert_eq!(thumbnail_dimensions(4320, 8192), Some((320, 606)));
+    }
+
+    #[test]
+    fn oversized_metadata_is_rejected_before_pixel_buffer_or_decode() {
+        struct MetadataOnly;
+        impl image::ImageDecoder for MetadataOnly {
+            fn dimensions(&self) -> (u32, u32) { (8192, 5121) }
+            fn color_type(&self) -> image::ColorType {
+                panic!("rejected metadata must not request the decoded buffer")
+            }
+            fn read_image(self, _: &mut [u8]) -> image::ImageResult<()> {
+                panic!("rejected metadata must not decode pixels")
+            }
+            fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
+                (*self).read_image(buf)
+            }
+        }
+        assert!(thumbnail_decoder_jpeg(MetadataOnly, image::Limits::default()).is_none());
+    }
 }

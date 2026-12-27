@@ -76,6 +76,63 @@ fn no_game_err() -> silvernia_core::writes::gfx::dlss5::P {
     silvernia_core::writes::gfx::dlss5::P::new("state", "未选择游戏。", "Chưa chọn game.")
 }
 
+fn export_feedback_channel(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host) -> Value {
+    use silvernia_core::writes::gfx::{feedback, mfg6x, orch};
+    let Some(game) = env.game.as_ref() else {
+        // Match exportFeedback's requireGame failure and leave other channels alone.
+        return silvernia_core::writes::gfx::dlss5::P::new(
+            "invalid-path",
+            "请先在首页选择《白银之城》的游戏位置。",
+            "Hãy chọn thư mục game Silver Palace ở trang Chơi trước.",
+        ).envelope();
+    };
+    let ts = mfg6x::utc_timestamp_14();
+    let default_name = format!("SilverPalaceToolbox-feedback-{}-{}.zip", &ts[..8], &ts[8..]);
+    match feedback::with_save_choice(host, &default_name, |out_path| {
+        // A cancelled native dialog must not inspect logs, migrate modules or create an archive.
+        let paths = orch::GfxPaths::for_user_data(&ctx.user_data);
+        let status = silvernia_core::status::toolbox_status(ctx, true);
+        let extra = feedback::feedback_status_entries(&game.root, &status)?;
+        let saved_dir = game.root.join("SilverPalace").join("Saved");
+        let local_app = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        let executable = std::env::current_exe().ok();
+        let toolbox = feedback::feedback_toolbox_root(&paths.data_dir, executable.as_deref(), !cfg!(debug_assertions));
+        feedback::export_feedback_zip_in_layout(&game.bin_dir, &saved_dir, &paths.data_dir, toolbox.as_deref(), local_app.as_deref(), out_path, &extra)
+    }) {
+        Ok(Some(res)) => {
+            crate::events::emit("sp:toolbox:on-log", json!({
+                "zh": format!("反馈包已导出：{}", res.path.display()),
+                "en": format!("Đã xuất gói chẩn đoán: {}", res.path.display()),
+            }));
+            let _ = host.open_target(&silvernia_core::host::OpenTarget {
+                path: res.path.clone(), kind: silvernia_core::host::OpenTargetKind::ShowInFolder,
+            });
+            res.ipc_summary()
+        }
+        Ok(None) => Value::Null,
+        Err(e) => e.envelope(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn export_without_game_has_the_original_localized_invalid_path_error() {
+    let ctx = Ctx {
+        user_data: std::env::temp_dir().join(format!("sln-feedback-no-game-{}", std::process::id())),
+        game: None,
+    };
+    assert!(!ctx.user_data.exists());
+    let host = silvernia_core::host::RecordingHost::new();
+    let env = engine::WriteEnv::new(&ctx, &host);
+    let reply = export_feedback_channel(&env, &ctx, &host);
+    assert_eq!(reply, json!({"ok":false,"error":{"code":"invalid-path","message":{
+        "zh":"请先在首页选择《白银之城》的游戏位置。",
+        "en":"Hãy chọn thư mục game Silver Palace ở trang Chơi trước."
+    }}}));
+    assert!(host.recorded().is_empty());
+    assert!(!ctx.user_data.exists());
+}
+
 fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host, channel: &str, a0: &Value) -> Option<Value> {
     use silvernia_core::writes::gfx::{install, orch};
     let paths = gfx_paths(ctx);
@@ -374,47 +431,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 Err(e) => e.envelope(),
             }
         }
-        "sp:toolbox:export-feedback" => {
-            use silvernia_core::writes::gfx::{feedback, mfg6x};
-            let Some(game) = env.game.as_ref() else {
-                return Some(no_game_err().envelope());
-            };
-            let ts = mfg6x::utc_timestamp_14();
-            let ts_dash = format!("{}-{}", &ts[..8], &ts[8..]);
-            let out_path = match a0.as_str() {
-                Some(s) if !s.is_empty() => std::path::PathBuf::from(s),
-                _ => paths.data_dir.join("logs").join(format!("SilverPalaceToolbox-feedback-{}.zip", ts_dash)),
-            };
-            let status = silvernia_core::status::toolbox_status(ctx, true);
-            let sanitized = feedback::sanitize_status_for_feedback(&status);
-            let status_bytes = serde_json::to_vec_pretty(&sanitized).unwrap_or_default();
-            let mut extra: Vec<(&str, Vec<u8>)> = vec![("toolbox-status.json", status_bytes)];
-            let live_log = paths.data_dir.join("logs").join("toolbox.log");
-            if live_log.is_file() {
-                if let Ok(bytes) = std::fs::read(&live_log) {
-                    extra.push(("toolbox.log", bytes));
-                }
-            }
-            let saved_dir = game.root.join("SilverPalace").join("Saved");
-            let local_app = std::env::var("LOCALAPPDATA").ok().map(std::path::PathBuf::from);
-            match feedback::export_feedback_zip(&game.bin_dir, &saved_dir, &paths.data_dir, local_app.as_deref(), &out_path, &extra) {
-                Ok(res) => {
-                    crate::events::emit(
-                        "sp:toolbox:on-log",
-                        json!({
-                            "zh": format!("反馈包已导出：{}", res.path.display()),
-                            "en": format!("Đã xuất gói chẩn đoán: {}", res.path.display()),
-                        }),
-                    );
-                    let _ = host.open_target(&silvernia_core::host::OpenTarget {
-                        path: res.path.clone(),
-                        kind: silvernia_core::host::OpenTargetKind::ShowInFolder,
-                    });
-                    json!({"path": res.path.to_string_lossy(), "files": res.files})
-                }
-                Err(e) => e.envelope(),
-            }
-        }
+        "sp:toolbox:export-feedback" => export_feedback_channel(env, ctx, host),
         "sp:toolbox:open-module-netdisk" => {
             let id = a0.as_str().unwrap_or("");
             let link = orch::netdisk_link_for(None, id);

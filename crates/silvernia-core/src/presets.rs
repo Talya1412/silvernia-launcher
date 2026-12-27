@@ -499,7 +499,7 @@ fn read_user_preset(dir: &Path, filename: &str) -> Option<(Value, PathBuf)> {
         return None;
     }
     let text = std::fs::read_to_string(&path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    let mut v: Value = serde_json::from_str(&text).ok()?;
     if v.get("schemaVersion").and_then(|x| x.as_u64()) != Some(1) {
         return None;
     }
@@ -510,10 +510,35 @@ fn read_user_preset(dir: &Path, filename: &str) -> Option<(Value, PathBuf)> {
     if kind != "full" && kind != "dlss5" {
         return None;
     }
-    v.get("name").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty() && s.len() <= 64)?;
-    v.get("createdAt").and_then(|x| x.as_str())?;
-    v.get("updatedAt").and_then(|x| x.as_str())?;
+    // Electron uses Zod .trim().min(1).max(64), measuring UTF-16 code
+    // units rather than UTF-8 bytes. Keep the normalization in the summary
+    // only; the underlying preset file is unchanged.
+    let name = v.get("name").and_then(Value::as_str)?.trim_matches(|c: char| {
+        // ECMAScript WhiteSpace and LineTerminator (includes BOM, excludes NEL).
+        matches!(c, '\u{0009}'..='\u{000D}' | '\u{0020}' | '\u{00A0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}'
+            | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
+    });
+    if name.is_empty() || name.encode_utf16().take(65).count() > 64 {
+        return None;
+    }
+    let name = name.to_owned();
+    // Display metadata follows the legacy Zod string bounds. Invalid
+    // note/author objects must not reach the renderer as React children.
+    for (key, min, max, optional) in [
+        ("note", 0, 400, true),
+        ("author", 0, 48, true),
+        ("createdAt", 1, 64, false),
+        ("updatedAt", 1, 64, false),
+    ] {
+        match v.get(key) {
+            None if optional => {}
+            Some(Value::String(text)) if (min..=max).contains(&text.encode_utf16().take(max + 1).count()) => {}
+            _ => return None,
+        }
+    }
     v.get("dlss5").and_then(|x| x.as_object())?;
+    v["name"] = Value::String(name);
     Some((v, path))
 }
 
@@ -624,7 +649,11 @@ fn to_summary(id: &str, path: &Path, payload: &Value, source: &str, extra: Optio
 pub fn current_filter(bin_dir: &Path) -> Option<String> {
     let ini = bin_dir.join("ReShade.ini");
     let text = crate::status::read_text(&ini)?;
-    let preset_path = crate::status::ha(&text, "GENERAL", "PresetPath")?;
+    current_filter_from_text(bin_dir, &text)
+}
+
+fn current_filter_from_text(bin_dir: &Path, text: &str) -> Option<String> {
+    let preset_path = crate::status::ha(text, "GENERAL", "PresetPath")?;
     let e = preset_path.trim().replace('/', "\\");
     if e.is_empty() {
         return None;
@@ -639,10 +668,93 @@ pub fn current_filter(bin_dir: &Path) -> Option<String> {
     ];
     for p in &prefixes {
         if lower.starts_with(&p.to_lowercase()) {
-            return Some(e[p.len()..].replace('\\', "/"));
+            // Case-equivalent spellings of the bin directory can differ in
+            // UTF-8 byte length. Locate the suffix in the original path by
+            // its separators, preserving the filename's own spelling.
+            let parts = p.matches('\\').count() + 1;
+            return e.splitn(parts, '\\').last().map(|rest| rest.replace('\\', "/"));
         }
     }
     None
+}
+
+#[cfg(test)]
+mod current_filter_path_tests {
+    use super::*;
+
+    fn project(bin: &str, value: &str) -> Option<String> {
+        let text = format!("[GENERAL]\nPresetPath={value}\n");
+        current_filter_from_text(Path::new(bin), &text)
+    }
+
+    #[test]
+    fn candidate_directory_has_longer_case_spelling() {
+        let candidate = "C:/\u{212A}/bin/DLSS5-XeFG-ReShade/Presets/Nested/Mixed.INI";
+        assert_eq!(project("C:/K/bin", candidate).as_deref(), Some("Nested/Mixed.INI"));
+    }
+
+    #[test]
+    fn base_directory_has_longer_case_spelling() {
+        let candidate = "C:/k/bin/dlss5-xefg-reshade/presets/\u{96EA}.INI";
+        assert_eq!(project("C:/\u{212A}/bin", candidate).as_deref(), Some("\u{96EA}.INI"));
+    }
+
+    #[test]
+    fn unicode_lowercase_expansion_preserves_the_suffix() {
+        let candidate = "C:/i\u{307}/Bin/DLSS5-XeFG-ReShade/Presets/\u{0130}/a.ini";
+        assert_eq!(project("C:/\u{0130}/Bin", candidate).as_deref(), Some("\u{0130}/a.ini"));
+    }
+
+    #[test]
+    fn relative_forms_and_empty_suffix_are_unchanged() {
+        for prefix in ["./DLSS5-XeFG-ReShade/Presets/", "dlss5-xefg-reshade/presets/"] {
+            assert_eq!(project("C:/BIN", &(prefix.to_owned() + "a\\B.ini")).as_deref(), Some("a/B.ini"));
+            assert_eq!(project("C:/BIN", prefix).as_deref(), Some(""));
+        }
+    }
+
+    #[test]
+    fn adjacent_directory_and_absent_key_have_no_current_filter() {
+        assert_eq!(project("C:/bin", "C:/bin2/DLSS5-XeFG-ReShade/Presets/a.ini"), None);
+        assert_eq!(project("C:/bin", "C:/bin/DLSS5-XeFG-ReShade/Presets2/a.ini"), None);
+        assert_eq!(current_filter_from_text(Path::new("C:/bin"), "[GENERAL]\n"), None);
+    }
+
+    #[test]
+    fn unc_path_with_trailing_base_separator_preserves_nested_suffix() {
+        assert_eq!(
+            project(r"\\server\SHARE\bin\", r"\\SERVER\share\BIN\dlss5-xefg-reshade\presets\Folder\a.ini").as_deref(),
+            Some("Folder/a.ini"),
+        );
+    }
+}
+
+fn sort_preset_summaries(presets: Vec<Value>) -> Vec<Value> {
+    let rank = |v: &Value| -> i32 {
+        match v.get("source").and_then(|x| x.as_str()) {
+            Some("builtin") => 0,
+            Some("user") => 1,
+            _ => 2,
+        }
+    };
+    let mut indexed: Vec<(usize, Value)> = presets.into_iter().enumerate().collect();
+    indexed.sort_by(|(ia, a), (ib, b)| {
+        let ra = rank(a);
+        let rb = rank(b);
+        if ra != rb {
+            return ra.cmp(&rb);
+        }
+        if ra == 0 {
+            return ia.cmp(ib);
+        }
+        let ua = a.get("updatedAt").and_then(|x| x.as_str()).unwrap_or("");
+        let ub = b.get("updatedAt").and_then(|x| x.as_str()).unwrap_or("");
+        // The renderer preserves this order and defaults to the first row.
+        // ISO timestamps emitted by the preset writers sort lexically;
+        // newest first, with stable insertion order on exact ties.
+        ub.cmp(ua).then(ia.cmp(ib))
+    });
+    indexed.into_iter().map(|(_, v)| v).collect()
 }
 
 
@@ -722,28 +834,7 @@ fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin
             }
         }
     }
-    let rank = |v: &Value| -> i32 {
-        match v.get("source").and_then(|x| x.as_str()) {
-            Some("builtin") => 0,
-            Some("user") => 1,
-            _ => 2,
-        }
-    };
-    let mut indexed: Vec<(usize, Value)> = presets.into_iter().enumerate().collect();
-    indexed.sort_by(|(ia, a), (ib, b)| {
-        let ra = rank(a);
-        let rb = rank(b);
-        if ra != rb {
-            return ra.cmp(&rb);
-        }
-        if ra == 0 {
-            return ia.cmp(ib);
-        }
-        let ua = a.get("updatedAt").and_then(|x| x.as_str()).unwrap_or("");
-        let ub = b.get("updatedAt").and_then(|x| x.as_str()).unwrap_or("");
-        ua.cmp(ub).then(ia.cmp(ib))
-    });
-    let presets: Vec<Value> = indexed.into_iter().map(|(_, v)| v).collect();
+    let presets = sort_preset_summaries(presets);
 
     let mut out = Map::new();
     out.insert("userDir".into(), json!(user_dir.to_string_lossy()));
@@ -761,7 +852,7 @@ fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin
             let all = crate::ini::parse_all(&text);
             let sec = ini_section(&all, "RenoDX.DLSS5");
             param_count = ri(&sec).len() as i64;
-            if let Some(cf) = current_filter(b) {
+            if let Some(cf) = current_filter_from_text(b, &text) {
                 out.insert("currentFilter".into(), json!(cf));
             }
         }
@@ -769,4 +860,112 @@ fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin
     out.insert("currentDlss5ParamCount".into(), json!(param_count));
     out.insert("presets".into(), json!(presets));
     Value::Object(out)
+}
+
+// Use only synthetic preset files; do not call presets_status because that
+// discovers and may enumerate the user's Documents directory.
+#[cfg(test)]
+mod preset_name_projection_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const CASES: &str = include_str!("../../../tools/contract/preset-name-cases.json");
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!("silvernia-preset-name-fixture-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)));
+            std::fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    fn run(case_name: &str) {
+        let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
+        let case = cases.iter().find(|c| c["caseName"] == case_name).unwrap();
+        let f = Fixture::new();
+        let filename = "fixture.sppreset.json";
+        let path = f.0.join(filename);
+        let raw = json!({"schemaVersion":1,"product":"silverpalace-preset","kind":"dlss5",
+            "name":case["name"],"createdAt":"2026-02-01T00:00:00.000Z","updatedAt":"2026-02-01T00:00:00.000Z","dlss5":{}});
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let got = read_user_preset(&f.0, filename)
+            .map(|(payload, path)| to_summary("dlss5/fixture.sppreset.json", &path, &payload, "user", None)["name"].clone())
+            .unwrap_or(Value::Null);
+        assert_eq!(got, case["expected"], "{case_name}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "getter must not mutate fixture");
+    }
+    macro_rules! cases {
+        ($($case:ident),* $(,)?) => {$(#[test] fn $case() { run(stringify!($case)); })*};
+    }
+    cases!(ascii_64, ascii_65, vietnamese_name, han_22, han_64, astral_32, astral_33, mixed_64, mixed_65,
+        trim_ascii_edge, trim_bom_nbsp, whitespace_only, unicode_next_line, zero_width_space, empty, non_string, null_name);
+}
+
+#[cfg(test)]
+mod preset_display_order_tests {
+    use super::*;
+    const CASES: &str = include_str!("../../../tools/contract/preset-order-cases.json");
+    fn run(case: &str) {
+        let cases: Vec<Value> = serde_json::from_str(CASES).unwrap();
+        let tc = cases.iter().find(|c| c["caseName"] == case).unwrap();
+        let input = tc["input"].as_array().unwrap().clone();
+        let by_id: std::collections::HashMap<_, _> = input.iter().map(|r| (r["id"].as_str().unwrap().to_owned(), r.clone())).collect();
+        let actual = sort_preset_summaries(input);
+        assert_eq!(json!(actual.iter().map(|x| &x["id"]).collect::<Vec<_>>()), tc["expected"], "{case}");
+        for row in &actual {
+            assert_eq!(row, &by_id[row["id"].as_str().unwrap()], "sort must not change row data");
+        }
+        assert_eq!(actual.len(), by_id.len(), "sort must not add or drop rows");
+    }
+    macro_rules! cases { ($($case:ident),* $(,)?) => {$(#[test] fn $case() { run(stringify!($case)); })*}; }
+    cases!(user_newest_first, shared_newest_first, mixed_source_precedence, milliseconds_descending,
+        stable_equal_timestamps, builtin_original_order, empty, singleton);
+}
+
+// Display metadata validation uses temporary JSON fixtures; never call the
+// native/real Documents inventory or any preset operation.
+#[cfg(test)]
+mod preset_display_meta_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const CASES: &str = include_str!("../../../tools/contract/preset-display-meta-cases.json");
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let p=std::env::temp_dir().join(format!("silvernia-display-meta-{}-{}-{}",
+                std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)));
+            std::fs::create_dir(&p).unwrap(); Self(p)
+        }
+    }
+    impl Drop for Fixture { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
+    fn run(name: &str) {
+        let cases: Vec<Value>=serde_json::from_str(CASES).unwrap();
+        let c=cases.iter().find(|c| c["caseName"] == name).unwrap();
+        let mut raw=json!({"schemaVersion":1,"product":"silverpalace-preset","kind":"dlss5","name":"fixture",
+          "createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","dlss5":{}});
+        raw.as_object_mut().unwrap().extend(c["patch"].as_object().unwrap().clone());
+        let f=Fixture::new(); let filename="fixture.sppreset.json"; let path=f.0.join(filename);
+        let bytes=serde_json::to_vec(&raw).unwrap(); std::fs::write(&path,&bytes).unwrap();
+        let result=read_user_preset(&f.0,filename).map(|(payload,p)| to_summary("dlss5/fixture.sppreset.json",&p,&payload,"user",None));
+        assert_eq!(result.is_some(),c["accepted"].as_bool().unwrap(),"{name}");
+        if let Some(row)=result {
+            for key in ["note","author","createdAt","updatedAt"] {
+                assert_eq!(row.get(key),raw.get(key),"{key} must preserve valid metadata");
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+    }
+    macro_rules! cases { ($($case:ident),* $(,)?) => {$(#[test] fn $case() { run(stringify!($case)); })*}; }
+    cases!(metadata_absent, localized_text, note_object, note_array, note_number, note_null,
+        author_object, author_bool, author_null, note_400_utf16, note_402_utf16, author_48_utf16,
+        author_49_utf16, created_empty, created_65_utf16, updated_empty, updated_65_utf16, optional_empty_text);
 }

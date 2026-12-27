@@ -148,10 +148,16 @@ fn rand_u16() -> u16 {
 
 /// silver:mod-queue-get
 pub fn queue_get(ctx: &Ctx) -> Value {
+    queue_snapshot(ctx, super::game_running_check())
+}
+
+/// Read the queue without changing job state. The process-state value can come
+/// from an injected source in tests, so no real process enumeration is needed.
+pub fn queue_snapshot(ctx: &Ctx, game_running: bool) -> Value {
     json!({
         "items": read_queue(ctx),
         "applying": QUEUE_APPLYING.load(Ordering::SeqCst) || QUEUE_RESTARTING.load(Ordering::SeqCst),
-        "gameRunning": super::game_running_check(),
+        "gameRunning": game_running,
     })
 }
 

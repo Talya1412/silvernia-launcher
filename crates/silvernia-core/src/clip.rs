@@ -76,6 +76,66 @@ pub fn write_clipboard(_owner: isize, _text: &str) -> bool {
     false
 }
 
+/// Validate before calling a native writer. Electron uses JavaScript string
+/// length (UTF-16 code units), not UTF-8 bytes or Rust scalar count.
+pub fn write_clipboard_request(
+    arg: Option<&serde_json::Value>,
+    write: impl FnOnce(&str) -> bool,
+) -> serde_json::Value {
+    use serde_json::{json, Value};
+    const MAX: usize = 8192;
+    fn length_issue(origin: &str, small: bool) -> Value {
+        let unit = if origin == "array" { "items" } else { "characters" };
+        if small {
+            json!({"origin":origin,"code":"too_small","minimum":1,"inclusive":true,
+                   "path":[],"message":format!("Too small: expected {origin} to have >=1 {unit}")})
+        } else {
+            json!({"origin":origin,"code":"too_big","maximum":MAX,"inclusive":true,
+                   "path":[],"message":format!("Too big: expected {origin} to have <=8192 {unit}")})
+        }
+    }
+    fn invalid(issues: &[Value]) -> Value {
+        // This is an ordinary qS error envelope. Do not use bridge rejection or
+        // echo any supplied clipboard text into the response.
+        let msg = serde_json::to_string_pretty(issues).expect("JSON validation issue");
+        json!({"ok":false,"error":{"code":"io","message":{"zh":msg,"en":msg}}})
+    }
+    let text = match arg {
+        Some(Value::String(text)) => text,
+        other => {
+            let ty = match other {
+                None => "undefined",
+                Some(Value::Null) => "null",
+                Some(Value::Bool(_)) => "boolean",
+                Some(Value::Number(_)) => "number",
+                Some(Value::Array(_)) => "array",
+                Some(Value::Object(_)) => "object",
+                Some(Value::String(_)) => unreachable!(),
+            };
+            let mut issues = vec![json!({"expected":"string","code":"invalid_type",
+                "path":[],"message":format!("Invalid input: expected string, received {ty}")})];
+            // Zod's min/max also attach a length issue to an invalid array.
+            if let Some(Value::Array(items)) = other {
+                if items.is_empty() || items.len() > MAX {
+                    issues.push(length_issue("array", items.is_empty()));
+                }
+            }
+            return invalid(&issues);
+        }
+    };
+    // Bound work on already oversize input and never allocate a UTF-16 copy.
+    let units = text.encode_utf16().take(MAX + 1).count();
+    if units == 0 || units > MAX {
+        return invalid(&[length_issue("string", units == 0)]);
+    }
+    if write(text) {
+        json!({"ok":true,"value":{"ok":true}})
+    } else {
+        // The current native adapter only gives us a boolean, not an OS error.
+        json!({"ok":false,"error":{"code":"io","message":{"zh":"剪贴板写入失败。","en":"Không ghi được clipboard."}}})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

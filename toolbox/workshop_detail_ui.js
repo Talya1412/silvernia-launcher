@@ -4,19 +4,68 @@ function spBbcodeToHtml(input) {
   s = hasBreaks ? s.replace(/\r?\n/g, "").replace(/<br\s*\/?>/gi, "\n") : s.replace(/\r\n/g, "\n");
   s = s.replace(/&(?!#?\w+;)/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const attr = (v) => String(v || "").trim().replace(/^["']|["']$/g, "").replace(/"/g, "&quot;");
-  const video = (v) => (/(?:v=|youtu\.be\/|embed\/|shorts\/)([\w-]{11})/.exec(v)?.[1] || /^[\w-]{11}$/.exec(v.trim())?.[0] || "");
+  const video = (v) => {
+    const text = v.trim().replace(/&amp;/gi, "&");
+    return /^[\w-]{11}$/.test(text) ? text : spVideoId(text);
+  };
   s = s.replace(/\[code\]([\s\S]*?)\[\/code\]/gi, (_, c) => `<pre><code>${c.replace(/\[/g, "&#91;")}</code></pre>`);
   s = s.replace(/\[youtube\]([\s\S]*?)\[\/youtube\]/gi, (all, v) => (video(v) ? `<iframe src="https://www.youtube.com/embed/${video(v)}"></iframe>` : all));
   s = s.replace(/\[img[^\]]*\]([\s\S]*?)\[\/img\]/gi, (_, u) => `<img src="${attr(u)}">`);
   s = s.replace(/\[url=([^\]]*)\]([\s\S]*?)\[\/url\]/gi, (_, u, text) => `<a href="${attr(u)}">${text}</a>`);
   s = s.replace(/\[url\]([\s\S]*?)\[\/url\]/gi, (_, u) => `<a href="${attr(u)}">${u}</a>`);
-  s = s.replace(/\[list(=[^\]]*)?\]([\s\S]*?)\[\/list\]/gi, (_, ordered, body) => {
-    const items = body.replace(/\[\/\*\]/g, "").split(/\[\*\]/).map((x) => x.replace(/^\s+|\s+$/g, "")).filter(Boolean);
-    const tag = ordered ? "ol" : "ul";
-    return `<${tag}>${items.map((x) => `<li>${x}</li>`).join("")}</${tag}>`;
-  });
-  s = s.replace(/\[\*\]/g, "• ").replace(/\[\/\*\]/g, "").replace(/\[line\]/gi, "<hr>");
   const pairs = { b: "strong", i: "em", u: "u", s: "s", heading: "h4", quote: "blockquote", spoiler: "details" };
+  const pairRe = /\[(?:(b|i|u|s|heading|quote|spoiler)(?:=[^\]]*)?|\/(b|i|u|s|heading|quote|spoiler))\]/gi;
+  const isolatePairs = (item) => {
+    const stack = [];
+    let out = "", at = 0;
+    for (const m of item.matchAll(pairRe)) {
+      out += item.slice(at, m.index);
+      if (m[1]) {
+        const key = m[1].toLowerCase(), to = pairs[key];
+        stack.push({ key, to });
+        out += to === "details" ? "<details><summary>Spoiler</summary>" : `<${to}>`;
+      } else {
+        const key = m[2].toLowerCase();
+        const idx = stack.map((x) => x.key).lastIndexOf(key);
+        if (idx >= 0) {
+          while (stack.length > idx) out += `</${stack.pop().to}>`;
+        }
+      }
+      at = m.index + m[0].length;
+    }
+    out += item.slice(at);
+    while (stack.length) out += `</${stack.pop().to}>`;
+    return out;
+  };
+  const renderList = (ordered, body) => {
+    const items = body.replace(/\[\/\*\]/g, "").split(/\[\*\]/).map((x) => x.trim()).filter(Boolean);
+    const tag = ordered ? "ol" : "ul";
+    return `<${tag}>${items.map((x) => `<li>${isolatePairs(x)}</li>`).join("")}</${tag}>`;
+  };
+  // Close inside-out so an inner terminator cannot end its parent's list.
+  // Keep the previous flat behavior for unbalanced or unusually deep markup.
+  const listStack = [], listParts = [];
+  const appendListText = (v) => (listStack.length ? listStack[listStack.length - 1].parts : listParts).push(v);
+  let listAt = 0, listOk = true;
+  for (const m of s.matchAll(/\[(\/list|list(=[^\]]*)?)\]/gi)) {
+    appendListText(s.slice(listAt, m.index));
+    if (m[1][0] === "/") {
+      if (!listStack.length) { listOk = false; break; }
+      const top = listStack.pop();
+      appendListText(renderList(top.ordered, top.parts.join("")));
+    } else {
+      if (listStack.length === 32) { listOk = false; break; }
+      listStack.push({ ordered: Boolean(m[2]), parts: [] });
+    }
+    listAt = m.index + m[0].length;
+  }
+  if (listOk && !listStack.length) {
+    listParts.push(s.slice(listAt));
+    s = listParts.join("");
+  } else {
+    s = s.replace(/\[list(=[^\]]*)?\]([\s\S]*?)\[\/list\]/gi, (_, ordered, body) => renderList(ordered, body));
+  }
+  s = s.replace(/\[\*\]/g, "• ").replace(/\[\/\*\]/g, "").replace(/\[line\]/gi, "<hr>");
   for (const [from, to] of Object.entries(pairs)) {
     s = s.replace(new RegExp(`\\[${from}(?:=[^\\]]*)?\\]`, "gi"), to === "details" ? "<details><summary>Spoiler</summary>" : `<${to}>`);
     s = s.replace(new RegExp(`\\[\\/${from}\\]`, "gi"), `</${to}>`);
@@ -26,7 +75,29 @@ function spBbcodeToHtml(input) {
   return s;
 }
 function spPlainHtml(text) {
-  return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/https?:\/\/[^\s<>&"'，。）)]+/g, (u) => `<a href="${u}">${u}</a>`).replace(/\r?\n/g, "<br>");
+  const escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // Match raw URLs before escaping, retaining balanced URL parentheses but
+  // leaving surrounding unmatched closing punctuation in the surrounding text.
+  const value = String(text || ""), urls = /https?:\/\//g, output = [];
+  let at = 0, match;
+  while ((match = urls.exec(value))) {
+    let end = urls.lastIndex, depth = 0;
+    for (; end < value.length; end++) {
+      const ch = value[end];
+      if (/[\s<>"'，。）]/.test(ch)) break;
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (!depth) break;
+        depth--;
+      }
+    }
+    const url = value.slice(match.index, end), safe = escape(url);
+    output.push(escape(value.slice(at, match.index)));
+    output.push(spHttpUrl(url, false) ? `<a href="${safe}">${safe}</a>` : safe);
+    at = urls.lastIndex = end;
+  }
+  output.push(escape(value.slice(at)));
+  return output.join("").replace(/\r?\n/g, "<br>");
 }
 function spBodyHtml(body) {
   if (!body?.text) return "";
@@ -42,104 +113,169 @@ function spDetectLang(text) {
 }
 async function spTranslateText(text, targetLang, sourceLang = "auto") {
   const res = await window.silver.translateText({ text, sourceLang, targetLang });
-  if (!res?.ok) throw new Error("translate failed");
-  return String(res.value?.text ?? res.text ?? "");
+  const translated = res?.value?.text ?? res?.text;
+  if (res?.ok !== true || typeof translated !== "string" || (text.trim() && !translated.trim())) {
+    throw new Error("translate failed");
+  }
+  return translated;
 }
-async function spTranslateLines(lines, targetLang, translate = spTranslateText) {
+const SP_TRANSLATION_LIMIT = 12000;
+function spTranslationPieces(line) {
+  const pieces = [];
+  for (let start = 0; start < line.length; ) {
+    let end = Math.min(line.length, start + SP_TRANSLATION_LIMIT);
+    if (end < line.length) {
+      // IPC accepts at most 12,000 characters; a conservative UTF-16 bound
+      // also accommodates astral characters. Prefer a nearby word boundary.
+      const before = line.charCodeAt(end - 1), after = line.charCodeAt(end);
+      if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) end--;
+      for (let split = end; split > start + SP_TRANSLATION_LIMIT / 2; split--) {
+        if (/\s/.test(line[split - 1])) { end = split; break; }
+      }
+    }
+    pieces.push(line.slice(start, end));
+    start = end;
+  }
+  return pieces;
+}
+async function spTranslateLines(lines, targetLang, translate = spTranslateText, isActive = () => true) {
+  const ensureActive = () => {
+    if (!isActive()) throw new Error("translation canceled");
+  };
+  const request = async (text, from) => {
+    ensureActive();
+    const result = await translate(text, targetLang, from);
+    ensureActive();
+    if (typeof result !== "string" || !result.trim()) throw new Error("translate failed");
+    return result;
+  };
+  ensureActive();
   const out = lines.slice(), langs = lines.map(spDetectLang), todo = lines.map((_, i) => i).filter((i) => lines[i].trim() && langs[i] && langs[i] !== targetLang).sort((a, b) => langs[a].localeCompare(langs[b]) || a - b);
   let failed = 0;
   const one = async (i) => {
     try {
-      const got = (await translate(lines[i].slice(0, 12000), targetLang, langs[i])).replace(/\r?\n/g, " ").trim();
-      if (got) out[i] = got;
+      const source = lines[i];
+      if (source.length <= SP_TRANSLATION_LIMIT) {
+        const got = (await request(source, langs[i])).replace(/\r?\n/g, " ").trim();
+        if (got) out[i] = got;
+      } else {
+        // A partially translated long line must never overwrite the tail.
+        const translated = [];
+        for (const piece of spTranslationPieces(source)) {
+          const body = piece.trim();
+          if (!body) { translated.push(piece); continue; }
+          const at = piece.indexOf(body);
+          const got = (await request(body, langs[i])).replace(/\r?\n/g, " ").trim();
+          if (!got) throw new Error("empty long-line translation");
+          translated.push(piece.slice(0, at) + got + piece.slice(at + body.length));
+        }
+        out[i] = translated.join("");
+      }
     } catch {
+      ensureActive();
       failed++;
     }
   };
   for (let at = 0; at < todo.length; ) {
+    ensureActive();
     const batch = [];
     let size = 0;
-    while (at < todo.length && (!batch.length || langs[todo[at]] === langs[batch[0]] && size + lines[todo[at]].length + 1 <= 12000)) {
+    while (at < todo.length && (!batch.length || langs[todo[at]] === langs[batch[0]] && size + lines[todo[at]].length + 1 <= SP_TRANSLATION_LIMIT)) {
       size += lines[todo[at]].length + 1;
       batch.push(todo[at++]);
     }
     let got = null;
     if (batch.length > 1) {
       try {
-        got = (await translate(batch.map((i) => lines[i]).join("\n"), targetLang, langs[batch[0]])).split(/\r?\n/);
+        got = (await request(batch.map((i) => lines[i]).join("\n"), langs[batch[0]])).split(/\r?\n/);
       } catch {
+        ensureActive();
       }
     }
+    let pending = batch;
     if (got && got.length === batch.length) {
-      batch.forEach((i, n) => {
-        if (got[n].trim()) out[i] = got[n].trim();
+      pending = batch.filter((i, n) => {
+        const row = got[n].trim();
+        if (!row) return true;
+        out[i] = row;
+        return false;
       });
-      continue;
     }
-    for (let k = 0; k < batch.length; k += 4) await Promise.all(batch.slice(k, k + 4).map(one));
+    // A correctly sized but incomplete batch is not a successful row
+    // translation. Retry only missing rows instead of discarding valid work.
+    for (let k = 0; k < pending.length; k += 4) {
+      ensureActive();
+      await Promise.all(pending.slice(k, k + 4).map(one));
+    }
   }
+  ensureActive();
   if (todo.length && (failed >= todo.length || todo.every((i) => out[i] === lines[i]) && todo.some((i) => lines[i].trim().split(" ").length >= 4))) throw new Error("translate failed");
   return out;
 }
-const SP_BLOCK_TAGS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "table", "thead", "tbody", "tr", "td", "th", "details", "summary", "hr", "br", "img", "pre", "code", "iframe", "span"]);
 function spHtmlUnits(html) {
   const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
   const units = [];
-  let run = [];
-  const flush = () => {
-    if (run.length && /\p{L}/u.test(run.map((n) => n.textContent).join(""))) units.push(run);
-    run = [];
-  };
-  const skip = new Set(["pre", "code", "img", "iframe", "script", "style"]);
+  const skip = new Set(["pre", "code", "img", "iframe", "script", "style", "object", "svg", "template"]);
   const walk = (parent) => {
-    for (const node of Array.from(parent.childNodes)) {
+    for (const node of parent.childNodes) {
       if (node.nodeType === 3) {
-        run.push(node);
-        continue;
+        const raw = node.textContent || "";
+        const text = raw.replace(/\s+/g, " ").trim();
+        if (/\p{L}/u.test(text)) {
+          units.push({ node, text, before: raw.match(/^\s*/)[0], after: raw.match(/\s*$/)[0] });
+        }
+      } else if (node.nodeType === 1 && !skip.has(node.tagName.toLowerCase())) {
+        walk(node);
       }
-      if (node.nodeType !== 1) continue;
-      const tag = node.tagName.toLowerCase();
-      const block = SP_BLOCK_TAGS.has(tag) || !!node.querySelector("br,img,pre,code,iframe,p,div,li,ul,ol,h1,h2,h3,h4,h5,h6,table");
-      if (!block) {
-        run.push(node);
-        continue;
-      }
-      flush();
-      if (!skip.has(tag)) walk(node);
-      flush();
     }
   };
   walk(doc.body);
-  flush();
-  const texts = units.map((u) => u.map((n) => n.textContent).join("").replace(/\s+/g, " ").trim());
   return {
-    texts,
+    texts: units.map((u) => u.text),
     apply(next) {
       units.forEach((u, i) => {
-        if (next[i] === texts[i]) return;
-        u[0].parentNode.insertBefore(doc.createTextNode(` ${next[i]} `), u[0]);
-        u.forEach((n) => n.remove());
+        const translated = next[i];
+        if (typeof translated === "string" && translated.trim() && translated !== u.text) {
+          u.node.textContent = u.before + translated.trim() + u.after;
+        }
       });
       return doc.body.innerHTML;
     }
   };
 }
-async function spTranslateParts(parts, targetLang) {
+async function spTranslateParts(parts, targetLang, isActive = () => true) {
+  if (!isActive()) throw new Error("translation canceled");
   const prepared = parts.map((p) => (p.html ? spHtmlUnits(p.value) : { texts: String(p.value || "").split("\n"), apply: (next) => next.join("\n") }));
-  const flat = await spTranslateLines(prepared.flatMap((p) => p.texts), targetLang);
+  const flat = await spTranslateLines(prepared.flatMap((p) => p.texts), targetLang, spTranslateText, isActive);
+  if (!isActive()) throw new Error("translation canceled");
   let at = 0;
   return prepared.map((p) => p.apply(flat.slice(at, (at += p.texts.length))));
 }
 const SP_RICH_TAGS = new Set(["p", "br", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "u", "s", "ul", "ol", "li", "code", "pre", "blockquote", "a", "img", "hr", "span", "div", "table", "thead", "tbody", "tr", "td", "th", "details", "summary"]);
-const spHttpUrl = (v, only) => {
+const spHttpUrl = (v, onlyHttps) => {
+  if (typeof v !== "string" || /[\u0000-\u001f\u007f]/.test(v)) return "";
   try {
-    const u = new URL(String(v || ""));
-    return u.protocol === "https:" || !only && u.protocol === "http:" ? u.href : "";
+    const u = new URL(v.trim());
+    if (u.username || u.password) return "";
+    return u.protocol === "https:" || !onlyHttps && u.protocol === "http:" ? u.href : "";
   } catch {
     return "";
   }
 };
-const spVideoId = (v) => /(?:youtube(?:-nocookie)?\.com\/(?:embed\/|watch\?v=|shorts\/)|youtu\.be\/)([\w-]{11})/.exec(String(v || ""))?.[1] || "";
+function spVideoId(v) {
+  const safe = spHttpUrl(v, false);
+  if (!safe) return "";
+  const u = new URL(safe), host = u.hostname;
+  if (u.port) return "";
+  let id = "";
+  if (host === "youtu.be") {
+    id = /^\/([\w-]{11})\/?$/.exec(u.pathname)?.[1] || "";
+  } else if (["youtube.com", "www.youtube.com", "m.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"].includes(host)) {
+    if (u.pathname === "/watch") id = u.searchParams.get("v") || "";
+    else id = /^\/(?:embed|shorts)\/([\w-]{11})\/?$/.exec(u.pathname)?.[1] || "";
+  }
+  return /^[\w-]{11}$/.test(id) ? id : "";
+}
 function spOpenUrl(url) {
   void window.silver?.openExternalUrl?.(url);
 }
@@ -154,7 +290,7 @@ function SpVideoCard({ id }) {
     ] })
   ] });
 }
-function spRichNodes(html, onImage) {
+function spRichNodes(html, onImage, imageLabel = "View image") {
   const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
   let count = 0;
   const walk = (parent, depth) => {
@@ -184,9 +320,23 @@ function spRichNodes(html, onImage) {
       }
       if (tag === "img") {
         const src = spHttpUrl(node.getAttribute("src"), true);
-        if (src) out.push(reactExports.createElement("img", { key, src, alt: node.getAttribute("alt") || "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer", onClick: () => onImage?.(src), onError: (e) => {
-          e.currentTarget.hidden = true;
-        } }));
+        const alt = node.getAttribute("alt") || "";
+        if (src) {
+          const props = { key, src, alt, loading: "lazy", decoding: "async", referrerPolicy: "no-referrer", onError: (e) => {
+            e.currentTarget.hidden = true;
+          } };
+          if (onImage) Object.assign(props, {
+            role: "button", tabIndex: 0, "aria-label": alt ? imageLabel + ": " + alt : imageLabel,
+            onClick: () => onImage(src),
+            onKeyDown: (e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              e.stopPropagation();
+              onImage(src);
+            }
+          });
+          out.push(reactExports.createElement("img", props));
+        }
         continue;
       }
       const props = { key };
@@ -209,25 +359,64 @@ function spRichNodes(html, onImage) {
   return walk(doc.body, 0);
 }
 function SpRichText({ html, onImage, className = "" }) {
-  const nodes = reactExports.useMemo(() => spRichNodes(html, onImage), [html]);
+  const label = useT()("查看图片", "Xem ảnh");
+  const nodes = reactExports.useMemo(() => spRichNodes(html, onImage, label), [html, onImage, label]);
   if (!html) return null;
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: `spd-rich ${className}`.trim(), "data-ugc": true, children: nodes });
 }
-function spMergeImages(catalog, detail) {
-  const order = [], byKey = new Map();
-  for (const item of [...catalog.map((url) => ({ url, caption: "" })), ...detail]) {
-    if (!item?.url) continue;
-    const key = item.url.replace(/\/\d+-\d+_([^/]+)$/, "/$1");
-    const prev = byKey.get(key);
-    if (!prev) {
-      byKey.set(key, { url: item.url, caption: item.caption || "" });
-      order.push(key);
-    } else {
-      if (item.url === key) prev.url = item.url;
-      prev.caption = prev.caption || item.caption || "";
-    }
+function spGalleryKey(safe) {
+  const u = new URL(safe);
+  // Only known GameBanana preview paths use this thumbnail naming convention.
+  if (["images.gamebanana.com", "files.gamebanana.com"].includes(u.hostname) && u.pathname.startsWith("/img/ss/mods/")) {
+    u.pathname = u.pathname.replace(/\/\d+-\d+_([^/]+)$/, "/$1");
   }
-  return order.map((k) => byKey.get(k));
+  return u.href;
+}
+function spMergeImages(catalog, detail, failed = []) {
+  const byKey = new Map();
+  const rejected = new Set(Array.isArray(failed) ? failed.map((v) => spHttpUrl(v, true)) : []);
+  const detailImages = Array.isArray(detail) ? detail : [];
+  // An explicit, unambiguous thumbnail association identifies one picture
+  // even across different hosts. Never infer an association from filenames.
+  const primaries = new Set();
+  const owners = new Map();
+  for (const item of detailImages) {
+    const full = spHttpUrl(item?.url, true);
+    if (!full) continue;
+    primaries.add(spGalleryKey(full));
+    const thumb = spHttpUrl(item?.thumb, true);
+    if (!thumb || thumb === full) continue;
+    if (!owners.has(thumb)) owners.set(thumb, full);
+    else if (owners.get(thumb) !== full) owners.set(thumb, "");
+  }
+  const items = [
+    ...(Array.isArray(catalog) ? catalog : []).map((url) => {
+      const thumb = spHttpUrl(url, true);
+      const full = thumb && owners.get(thumb);
+      return full && !primaries.has(spGalleryKey(thumb)) ? { url: full, thumb } : { url: thumb };
+    }),
+    ...detailImages
+  ];
+  for (const item of items) {
+    const primary = spHttpUrl(item?.url, true);
+    const thumb = spHttpUrl(item?.thumb, true);
+    if (!primary && !thumb) continue;
+    const key = spGalleryKey(primary || thumb);
+    const entry = byKey.get(key) || { url: "", caption: "", rank: -1 };
+    if (!entry.caption && typeof item.caption === "string") entry.caption = item.caption;
+    const offer = (url, rank) => {
+      if (url && !rejected.has(url) && rank > entry.rank) {
+        entry.url = url;
+        entry.rank = rank;
+      }
+    };
+    // The detail API supplies an explicit thumbnail, which may use an
+    // entirely different path. Preserve it even with no catalog preview.
+    offer(thumb, 0);
+    offer(primary, primary === key ? 2 : 1);
+    byKey.set(key, entry);
+  }
+  return Array.from(byKey.values()).filter((entry) => entry.url).map(({ url, caption }) => ({ url, caption }));
 }
 function spCollectionEn(mod, members) {
   const zh = mod.collectionName || "";
@@ -281,10 +470,115 @@ function spTagName(tag, lang) {
   if (lang === "en") return en;
   return globalThis.__SP_TR("vi", tag.name, en);
 }
+const spDetailRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+// Cache only completed translations of the exact displayed source. Bound both
+// entry count and retained UTF-16 units (including keys and array overhead).
+const SP_DETAIL_CACHE_ENTRIES = 100;
+const SP_DETAIL_CACHE_UNITS = 1000000;
+let spDetailCacheUnits = 0;
+function spDetailCacheGet(key) {
+  const entry = SP_DETAIL_TR.get(key);
+  if (!entry) return null;
+  SP_DETAIL_TR.delete(key);
+  SP_DETAIL_TR.set(key, entry);
+  return entry.values;
+}
+function spDetailCachePut(key, values) {
+  const cost = key.length + values.reduce((n, value) => n + value.length + 16, 0);
+  const previous = SP_DETAIL_TR.get(key);
+  if (previous) {
+    SP_DETAIL_TR.delete(key);
+    spDetailCacheUnits -= previous.cost;
+  }
+  if (cost > SP_DETAIL_CACHE_UNITS) return;
+  while (SP_DETAIL_TR.size >= SP_DETAIL_CACHE_ENTRIES || spDetailCacheUnits + cost > SP_DETAIL_CACHE_UNITS) {
+    const oldest = SP_DETAIL_TR.keys().next().value;
+    const entry = SP_DETAIL_TR.get(oldest);
+    SP_DETAIL_TR.delete(oldest);
+    spDetailCacheUnits -= entry.cost;
+  }
+  SP_DETAIL_TR.set(key, { values, cost });
+  spDetailCacheUnits += cost;
+}
+const spDetailText = (v) => typeof v === "string" ? v : "";
+const spDetailNum = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+const spDetailStrings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+const spDetailRows = (v, map) => Array.isArray(v) ? v.filter(spDetailRecord).map(map).filter(Boolean) : [];
+const spCommentRow = (c) => {
+  if (!Number.isSafeInteger(c.id) || c.id <= 0 || typeof c.html !== "string") return null;
+  return { ...c, author: spDetailText(c.author), avatar: spDetailText(c.avatar),
+    date: spDetailText(c.date), likes: spDetailNum(c.likes), replies: spDetailNum(c.replies), pinned: c.pinned === true };
+};
+const spUniqueComments = (comments) => {
+  const seen = new Set();
+  return comments.filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+};
+function spDetailPayload(v, allowOrigin = true) {
+  if (!spDetailRecord(v) || !["modulus", "gamebanana", "nexus"].includes(v.source)) return null;
+  const comments = spUniqueComments(spDetailRows(v.comments, spCommentRow));
+  const normalized = {
+    ...v,
+    body: { format: ["html", "bbcode", "text"].includes(v.body?.format) ? v.body.format : "text", text: spDetailText(v.body?.text) },
+    author: { name: spDetailText(v.author?.name), avatar: spDetailText(v.author?.avatar) },
+    category: spDetailText(v.category), version: spDetailText(v.version), license: spDetailText(v.license),
+    pageUrl: spDetailText(v.pageUrl), added: spDetailText(v.added), updated: spDetailText(v.updated), fetchedAt: spDetailText(v.fetchedAt),
+    partial: spDetailStrings(v.partial), ratings: spDetailStrings(v.ratings), embeds: spDetailStrings(v.embeds),
+    images: spDetailRows(v.images, (i) => {
+      const url = spDetailText(i.url), thumb = spDetailText(i.thumb);
+      return url || thumb ? { url, thumb, caption: spDetailText(i.caption) } : null;
+    }),
+    files: spDetailRows(v.files, (f) => ({
+      ...f, id: typeof f.id === "string" ? f.id : spDetailNum(f.id), name: spDetailText(f.name), version: spDetailText(f.version),
+      size: spDetailNum(f.size), date: spDetailText(f.date), downloads: spDetailNum(f.downloads),
+      scan: spDetailText(f.scan), desc: spDetailText(f.desc), md5: spDetailText(f.md5), url: spDetailText(f.url), archived: f.archived === true
+    })),
+    updates: spDetailRows(v.updates, (u) => ({
+      version: spDetailText(u.version), title: spDetailText(u.title), date: spDetailText(u.date), html: spDetailText(u.html),
+      changes: spDetailRows(u.changes, (c) => ({ text: spDetailText(c.text), cat: spDetailText(c.cat) }))
+    })),
+    requirements: spDetailRows(v.requirements, (r) => ({ name: spDetailText(r.name), url: spDetailText(r.url) })),
+    credits: spDetailRows(v.credits, (c) => ({
+      group: spDetailText(c.group), people: spDetailRows(c.people, (p) => ({ name: spDetailText(p.name), role: spDetailText(p.role) }))
+    })),
+    comments,
+    commentsTotal: Math.max(comments.length, spDetailNum(v.commentsTotal)),
+    commentsPage: Math.max(1, spDetailNum(v.commentsPage)),
+    stats: spDetailRecord(v.stats) ? Object.fromEntries(["views", "likes", "downloads", "comments", "subscribers", "thanks"].map((k) => [k, spDetailNum(v.stats[k])])) : void 0,
+    origin: allowOrigin ? spDetailPayload(v.origin, false) : null
+  };
+  return normalized;
+}
+function spDetailLoadResult(old, res) {
+  const payload = res?.ok === true ? spDetailPayload(res.value) : null;
+  return payload ? { state: "ready", data: payload } : { ...old, state: "error" };
+}
+function spAppendCommentPage(target, res, expected) {
+  const v = res?.value;
+  if (res?.ok !== true || !spDetailRecord(v) || v.commentsPage !== expected ||
+      expected !== target.commentsPage + 1 || !Array.isArray(v.comments) ||
+      !Number.isSafeInteger(v.commentsTotal) || v.commentsTotal < 0) return null;
+  const rows = spDetailRows(v.comments, spCommentRow);
+  // An inconsistent response is retryable, not a signal to hide the button.
+  if (rows.length !== v.comments.length || (!rows.length && v.commentsTotal > target.comments.length)) return null;
+  const comments = spUniqueComments([...target.comments, ...rows]);
+  return { ...target, comments, commentsPage: expected, commentsTotal: Math.max(comments.length, v.commentsTotal) };
+}
 function spDetailParts(data, tab, desc) {
   if (tab === "desc") return [{ value: desc }, { html: true, value: spBodyHtml(data?.body) }, { html: true, value: spBodyHtml(data?.origin?.body) }];
   if (tab === "log") return (data?.updates?.length ? data.updates : data?.origin?.updates || []).flatMap((u) => [{ value: u.title }, { value: u.changes.map((c) => c.text.replace(/\n/g, " ")).join("\n") }, { html: true, value: u.html }]);
   return [...data?.comments || [], ...data?.origin?.comments || []].map((c) => ({ html: true, value: c.html }));
+}
+function spDetailTabTarget(tabs, active, key) {
+  if (!tabs.length) return "";
+  if (key === "Home") return tabs[0][0];
+  if (key === "End") return tabs[tabs.length - 1][0];
+  if (key !== "ArrowLeft" && key !== "ArrowRight") return "";
+  const at = Math.max(0, tabs.findIndex((x) => x[0] === active));
+  return tabs[(at + (key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length][0];
 }
 function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) {
   const t2 = useT();
@@ -294,12 +588,19 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
   const [index, setIndex] = reactExports.useState(0);
   const [full, expand] = reactExports.useState(false);
   const [failed2, reject] = reactExports.useState([]);
+  const [inlineMedia, setInlineMedia] = reactExports.useState([]);
   const [tab, setTab] = reactExports.useState("desc");
   const [load, setLoad] = reactExports.useState({ state: "loading" });
   const [nonce, setNonce] = reactExports.useState(0);
-  const [more, setMore] = reactExports.useState({ main: 1, origin: 1, busy: false });
-  const [shown, setShown] = reactExports.useState(() => autoTr && lang === "vi");
-  const [tr, setTr] = reactExports.useState({});
+  const [more, setMore] = reactExports.useState({ busy: false });
+  const paging = reactExports.useRef({ generation: 0, pending: false });
+  const [translationView, setTranslationView] = reactExports.useState(() => ({ lang, autoTr, shown: !!(autoTr && lang === "vi") }));
+  // The manual toggle belongs to its language/preferences. Compute the new
+  // default during render, before any effects can schedule another request.
+  const shown = translationView.lang === lang && translationView.autoTr === autoTr ? translationView.shown : !!(autoTr && lang === "vi");
+  const setShown = (next) => setTranslationView({ lang, autoTr, shown: !!next });
+  const [tr, setTr] = reactExports.useState({ key: "", value: void 0 });
+  const [trAttempt, setTrAttempt] = reactExports.useState(0);
   reactExports.useEffect(() => {
     const dialog = ref.current;
     if (dialog.showModal) dialog.showModal();
@@ -308,21 +609,23 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
   }, []);
   reactExports.useEffect(() => {
     let alive = true;
-    setLoad((old) => ({ state: "loading", data: old.data }));
-    window.silver.workshopDetail({ modId: mod.id, force: nonce > 0 }).then((res) => {
-      if (!alive) return;
-      if (res?.ok) setLoad({ state: "ready", data: res.value });
-      else setLoad({ state: "error" });
-    }).catch(() => alive && setLoad({ state: "error" }));
+    const generation = ++paging.current.generation;
+    paging.current.pending = false;
+    setMore({ busy: false });
+    setLoad((old) => ({ ...old, state: "loading" }));
+    Promise.resolve().then(() => alive ? window.silver.workshopDetail({ modId: mod.id, force: nonce > 0 }) : null).then((res) => {
+      if (alive) setLoad((old) => spDetailLoadResult(old, res));
+    }).catch(() => alive && setLoad((old) => spDetailLoadResult(old, null)));
     return () => {
       alive = false;
+      if (generation === paging.current.generation) paging.current.generation++;
     };
   }, [mod.id, nonce]);
   reactExports.useEffect(() => {
-    setShown(autoTr && lang === "vi");
+    setTranslationView((old) => old.lang === lang && old.autoTr === autoTr ? old : { lang, autoTr, shown: !!(autoTr && lang === "vi") });
   }, [lang, autoTr]);
   const raw = load.data;
-  const data = reactExports.useMemo(() => raw?.source === "modulus" && raw.body.text.trim() === (mod.description || "").trim() ? { ...raw, body: { format: "text", text: "" } } : raw, [raw]);
+  const data = reactExports.useMemo(() => raw?.source === "modulus" && raw.body.text.trim() === (mod.description || "").trim() ? { ...raw, body: { format: "text", text: "" } } : raw, [raw, mod.description]);
   const origin = data?.origin;
   const title = lang === "vi" ? autoTr && mod.nameVi || mod.nameEn || mod.name : lang === "en" ? mod.nameEn || mod.name : mod.name;
   const desc = ((lang === "vi" ? autoTr && mod.descriptionVi || mod.descriptionEn || mod.description : lang === "en" ? mod.descriptionEn || mod.description : mod.description || mod.descriptionEn) || "").trim();
@@ -340,13 +643,25 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
   const stats = data?.stats || { views: 0, likes: 0, downloads: mod.downloadCount || 0, comments: 0 };
   const stat = (key) => stats[key] || origin?.stats?.[key] || 0;
   const shortcuts2 = ((lang === "zh" ? mod.hotkeys || mod.hotkeysEn : mod.hotkeysEn || mod.hotkeys) || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const gallery = spMergeImages([mod.imageUrl, ...mod.images || []].filter(Boolean), [...data?.images || [], ...origin?.images || []]).filter((i) => !failed2.includes(i.url));
+  const gallery = reactExports.useMemo(() => spMergeImages(
+    [mod.imageUrl, ...(Array.isArray(mod.images) ? mod.images : [])],
+    [...data?.images || [], ...origin?.images || [], ...inlineMedia], failed2
+  ), [mod.imageUrl, mod.images, data?.images, origin?.images, inlineMedia, failed2]);
   const current = Math.max(0, Math.min(index, gallery.length - 1));
-  const step = (by) => setIndex((current + by + gallery.length) % gallery.length);
-  const showImage = (url) => {
-    const at = gallery.findIndex((i) => i.url === url);
-    if (at >= 0) setIndex(at);
+  const step = (by) => {
+    if (gallery.length > 1) setIndex((current + by + gallery.length) % gallery.length);
   };
+  const showImage = reactExports.useMemo(() => (url) => {
+    const safe = spHttpUrl(url, true);
+    if (!safe) return;
+    const key = spGalleryKey(safe);
+    const at = gallery.findIndex((i) => spGalleryKey(i.url) === key);
+    if (at >= 0) setIndex(at);
+    else if (!failed2.includes(safe)) {
+      setInlineMedia((old) => old.some((i) => spGalleryKey(i.url) === key) ? old : [...old, { url: safe, caption: "" }]);
+      setIndex(gallery.length);
+    }
+  }, [gallery, failed2]);
   const tabs = [
     ["desc", t2("描述", "Mô tả"), null],
     files.length && ["files", t2("文件", "Tệp"), files.length],
@@ -355,58 +670,83 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
     ["info", t2("信息", "Thông tin"), null]
   ].filter(Boolean);
   const active = tabs.some((x) => x[0] === tab) ? tab : "desc";
+  // If refreshed metadata removes the current tab, do not resurrect the old
+  // selection when a subsequent refresh makes that tab available again.
+  reactExports.useEffect(() => {
+    if (tab !== active) setTab(active);
+  }, [tab, active]);
+  const tabPrefix = "silver-workshop-" + String(mod.id);
+  const panelId = tabPrefix + "-panel";
+  const tabId = (id) => tabPrefix + "-tab-" + id;
   const translatable = active === "desc" || active === "log" || active === "comments";
   const parts = reactExports.useMemo(() => translatable ? spDetailParts(data, active, desc) : [], [data, active, desc]);
   const foreign = reactExports.useMemo(() => {
     const sample = parts.map((p) => p.html ? String(p.value).replace(/<[^>]*>/g, "\n") : p.value).join("\n").split("\n").filter((l) => l.trim()).slice(0, 80);
     return sample.some((l) => spDetectLang(l) && spDetectLang(l) !== lang);
   }, [parts, lang]);
-  const trKey = `${mod.id}|${active}|${lang}|${comments.length}|${originComments.length}|${data?.fetchedAt || ""}`;
+  // A failed detail fetch must not make the available catalog description
+  // untranslatable. Keep its cached translation distinct from fuller detail.
+  const catalogOnly = !data && load.state === "error" && active === "desc" && !!desc;
+  const canTranslate = translatable && foreign && !!(data || catalogOnly);
+  const detailKind = data ? "detail" : "catalog";
+  const trKey = reactExports.useMemo(() => JSON.stringify([mod.id, active, lang, detailKind,
+    parts.map((part) => [!!part.html, String(part.value ?? "")])]), [mod.id, active, lang, detailKind, parts]);
+  const trValue = tr.key === trKey ? tr.value : void 0;
   reactExports.useEffect(() => {
-    if (!shown || !foreign || !data) return;
-    const cached2 = SP_DETAIL_TR.get(trKey);
-    if (cached2) {
-      setTr((old) => ({ ...old, [trKey]: cached2 }));
+    if (!shown || !canTranslate) {
+      // Do not retain translation arrays from old tabs/documents in dialog state.
+      setTr((old) => old.key === trKey || !old.key ? old : { key: "", value: void 0 });
+      return;
+    }
+    if (Array.isArray(trValue)) return;
+    const cached = spDetailCacheGet(trKey);
+    if (cached) {
+      setTr({ key: trKey, value: cached });
       return;
     }
     let alive = true;
-    setTr((old) => ({ ...old, [trKey]: "busy" }));
-    spTranslateParts(parts, lang).then((values) => {
-      if (SP_DETAIL_TR.size > 100) SP_DETAIL_TR.clear();
-      SP_DETAIL_TR.set(trKey, values);
-      if (alive) setTr((old) => ({ ...old, [trKey]: values }));
-    }).catch(() => alive && setTr((old) => ({ ...old, [trKey]: "error" })));
+    setTr({ key: trKey, value: "busy" });
+    spTranslateParts(parts, lang, () => alive).then((values) => {
+      if (!alive) return;
+      spDetailCachePut(trKey, values);
+      setTr({ key: trKey, value: values });
+    }).catch(() => alive && setTr({ key: trKey, value: "error" }));
     return () => {
       alive = false;
     };
-  }, [shown, foreign, trKey]);
-  const done = shown && Array.isArray(tr[trKey]) ? tr[trKey] : null;
-  const value = (i, fallback) => done ? done[i] : fallback;
+  }, [shown, canTranslate, trKey, trAttempt]);
+  const done = shown && Array.isArray(trValue) ? trValue : null;
+  const value = (i, fallback) => typeof done?.[i] === "string" ? done[i] : fallback;
   const loadMore = async (fromOrigin) => {
-    const key = fromOrigin ? "origin" : "main", page = more[key] + 1;
-    setMore((old) => ({ ...old, busy: true }));
-    const res = await window.silver.workshopComments({ modId: mod.id, page, origin: fromOrigin }).catch(() => null);
-    setMore((old) => ({ ...old, busy: false, [key]: res?.ok ? page : old[key] }));
-    if (!res?.ok) {
+    const target = fromOrigin ? data?.origin : data;
+    if (!target || load.state === "loading" || paging.current.pending || target.commentsPage >= 500) return;
+    const page = target.commentsPage + 1, generation = paging.current.generation;
+    paging.current.pending = true;
+    setMore({ busy: true });
+    let res;
+    try {
+      res = await window.silver.workshopComments({ modId: mod.id, page, origin: fromOrigin });
+    } catch {
+      res = null;
+    }
+    if (generation !== paging.current.generation) return;
+    paging.current.pending = false;
+    setMore({ busy: false });
+    const merged = spAppendCommentPage(target, res, page);
+    if (!merged) {
       useStore.getState().showToast("warn", t2("评论加载失败。", "Không tải được bình luận."), 2400);
       return;
     }
     setLoad((old) => {
-      const next = { ...old.data }, target = fromOrigin ? { ...next.origin } : next;
-      const seen = new Set(target.comments.map((c) => c.id));
-      const fresh = res.value.comments.filter((c) => !seen.has(c.id));
-      target.comments = [...target.comments, ...fresh];
-      if (!fresh.length) target.commentsTotal = target.comments.length;
-      if (fromOrigin) next.origin = target;
-      return { ...old, data: next };
+      if (old.data !== raw) return old;
+      return { ...old, data: fromOrigin ? { ...old.data, origin: merged } : { ...old.data, ...merged, body: old.data.body } };
     });
   };
   const tabKeys = (e) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const next = spDetailTabTarget(tabs, active, e.key);
+    if (!next) return;
     e.preventDefault();
     e.stopPropagation();
-    const at = tabs.findIndex((x) => x[0] === active);
-    const next = tabs[(at + (e.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length][0];
     setTab(next);
     e.currentTarget.parentNode.querySelector(`[data-tab="${next}"]`)?.focus();
   };
@@ -433,7 +773,7 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
       ] })
     ] })
   ] }, `${c.id}-${i}`));
-  const moreButton = (source, fromOrigin) => source && source.source !== "nexus" && source.comments.length < source.commentsTotal && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "spd-btn", disabled: more.busy, onClick: () => void loadMore(fromOrigin), children: t2("查看更多评论", "Xem thêm bình luận") });
+  const moreButton = (source, fromOrigin) => source && source.source !== "nexus" && source.commentsPage < 500 && source.comments.length < source.commentsTotal && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "spd-btn", disabled: more.busy || load.state === "loading", onClick: () => void loadMore(fromOrigin), children: t2("查看更多评论", "Xem thêm bình luận") });
   const fileCard = (f) => /* @__PURE__ */ jsxRuntimeExports.jsxs("article", { className: "spd-file", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("b", { "data-ugc": true, children: f.name }),
@@ -459,17 +799,19 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
       t2("下载此文件", "Tải tệp này")
     ] })
   ] }, f.id || f.name);
+  const busyStatus = load.state === "loading" && data ? t2("正在重新加载详情…", "Đang tải lại chi tiết…") :
+      more.busy ? t2("正在加载评论…", "Đang tải bình luận…") : "";
   const skeleton = load.state === "loading" && !data && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "spd-skeleton", role: "status", "aria-label": t2("正在加载详情…", "Đang tải chi tiết…"), children: [1, 2, 3, 4, 5].map((i) => /* @__PURE__ */ jsxRuntimeExports.jsx("i", {}, i)) });
   const problem = (load.state === "error" || data?.partial?.length > 0 && load.state === "ready") && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spd-error", role: "alert", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: load.state === "error" ? t2("无法加载详情。", "Không tải được chi tiết.") : t2("部分详情暂时无法加载。", "Một phần chi tiết chưa tải được.") }),
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "spd-btn", onClick: () => setNonce((n) => n + 1), children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "spd-btn", onClick: () => { paging.current.generation++; setNonce((n) => n + 1); }, children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx(RefreshCw, { size: 13 }),
       t2("重试", "Thử lại")
     ] })
   ] });
   let offset = 0;
   const logItems = active === "log" && updates.map((u, i) => {
-    const at = i * 3, translated = done ? done[at + 1].split("\n") : null;
+    const at = i * 3, translated = typeof done?.[at + 1] === "string" ? done[at + 1].split("\n") : null;
     return /* @__PURE__ */ jsxRuntimeExports.jsxs("article", { className: "spd-update", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { children: [
         u.version && /* @__PURE__ */ jsxRuntimeExports.jsx("em", { "data-ugc": true, children: "v" + u.version.replace(/^v/i, "") }),
@@ -553,19 +895,21 @@ function SpWorkshopDetail({ mod, list, character, choose, close, open: open2 }) 
             /* @__PURE__ */ jsxRuntimeExports.jsx(WorkshopSiblings, { mod, list, choose, t: t2 })
           ] }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "spd-tabbar", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "tablist", "aria-label": t2("Mod 详情", "Chi tiết mod"), children: tabs.map(([id, label, count]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", role: "tab", "data-tab": id, "aria-selected": active === id, tabIndex: active === id ? 0 : -1, onClick: () => setTab(id), onKeyDown: tabKeys, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "tablist", "aria-orientation": "horizontal", "aria-label": t2("Mod 详情", "Chi tiết mod"), children: tabs.map(([id, label, count]) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", role: "tab", id: tabId(id), "aria-controls": panelId, "data-tab": id, "aria-selected": active === id, tabIndex: active === id ? 0 : -1, onClick: () => setTab(id), onKeyDown: tabKeys, children: [
               label,
               count ? /* @__PURE__ */ jsxRuntimeExports.jsx("small", { children: count }) : null
             ] }, id)) }),
-            translatable && foreign && data && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "spd-btn spd-translate", disabled: tr[trKey] === "busy", onClick: () => {
-              if (tr[trKey] === "error") {
-                setShown(false);
-                setTr((old) => ({ ...old, [trKey]: void 0 }));
-                setTimeout(() => setShown(true), 0);
+            canTranslate && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "spd-btn spd-translate", disabled: trValue === "busy", onClick: () => {
+              if (trValue === "error") {
+                setTr({ key: trKey, value: void 0 });
+                setShown(true);
+                setTrAttempt((n) => n + 1);
               } else setShown(!shown);
-            }, children: tr[trKey] === "busy" && shown ? t2("正在翻译…", "Đang dịch bài…") : tr[trKey] === "error" && shown ? t2("翻译失败，重试", "Dịch lỗi, thử lại") : shown ? t2("查看原文", "Xem bản gốc") : lang === "vi" ? "Dịch sang Tiếng Việt" : lang === "zh" ? "翻译为中文" : "Translate to English" })
+            }, children: trValue === "busy" && shown ? t2("正在翻译…", "Đang dịch bài…") : trValue === "error" && shown ? t2("翻译失败，重试", "Dịch lỗi, thử lại") : shown ? t2("查看原文", "Xem bản gốc") : lang === "vi" ? "Dịch sang Tiếng Việt" : lang === "zh" ? "翻译为中文" : "Translate to English" })
           ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "wd-copy spd-panel", role: "tabpanel", tabIndex: 0, children: [
+          busyStatus && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "spd-hint", role: "status", children: busyStatus }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "wd-copy spd-panel", role: "tabpanel", id: panelId, "aria-labelledby": tabId(active),
+            "aria-busy": load.state === "loading" || more.busy || (shown && trValue === "busy"), tabIndex: 0, children: [
             problem,
             active === "desc" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
               !!shortcuts2.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "wd-shortcuts", "aria-label": t2("快捷键", "Phím tắt"), children: [

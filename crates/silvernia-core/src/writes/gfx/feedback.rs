@@ -4,8 +4,9 @@
 //! logs and archived toolbox logs into a single zip with strict byte caps
 //! (64 MB per file, 150 MB total), head+tail truncation of oversized logs
 //! with the exact Electron marker, and a `not-included.txt` manifest of
-//! everything skipped. Paths in the exported status json are sanitized so
-//! no user directory layout leaks.
+//! entries omitted for capacity or failed reads. The game and launcher executable paths in
+//! toolbox-status.json are shortened. Raw logs and configuration snapshots
+//! may still contain local paths: this is not anonymization.
 
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -26,6 +27,13 @@ pub const TRUNC_MARKER: &[u8] = b"\r\n\r\n[... middle of the file left out ...]\
 pub struct FeedbackResult {
     pub path: PathBuf,
     pub files: Vec<String>,
+}
+
+impl FeedbackResult {
+    /// Electron's IPC returns an entry count; the member list stays internal.
+    pub fn ipc_summary(&self) -> Value {
+        json!({ "path": self.path.to_string_lossy(), "files": self.files.len() })
+    }
 }
 
 fn io_err(ctx: &str, path: &Path, e: &std::io::Error) -> P {
@@ -67,18 +75,66 @@ pub fn sanitize_status_for_feedback(status: &Value) -> Value {
     out
 }
 
-fn mtime_of(p: &Path) -> u64 {
+/// Make the two status documents collected by Electron's exportFeedback.
+/// Deployment paths are the relative paths returned by the existing inspector.
+/// Honor JSON.stringify's omission of known undefined fields; null scan times
+/// and explicit absent component hashes have different meanings and are kept.
+pub fn feedback_status_entries(game_root: &Path, status: &Value) -> PR<[(&'static str, Vec<u8>); 2]> {
+    let toolbox = sanitize_status_for_feedback(status);
+    let pak = match std::fs::metadata(game_root) {
+        Ok(metadata) if metadata.is_dir() => {
+            let mut scan = crate::deploy::deploy_scan(game_root);
+            if let Some(fields) = scan.as_object_mut() {
+                for key in ["resourceVersion", "engineLog", "lastAntiDither", "configuredFolder"] {
+                    if fields.get(key).is_some_and(Value::is_null) { fields.remove(key); }
+                }
+                if let Some(components) = fields.get_mut("components").and_then(Value::as_array_mut) {
+                    for component in components {
+                        if let Some(object) = component.as_object_mut() {
+                            object.entry("sha256").or_insert(Value::Null);
+                        }
+                    }
+                }
+            }
+            scan
+        }
+        Ok(_) => json!({"inspectionError": "ENOTDIR"}),
+        Err(e) => json!({"inspectionError": match e.kind() {
+            std::io::ErrorKind::NotFound => "ENOENT",
+            std::io::ErrorKind::PermissionDenied => "EACCES",
+            _ => "unknown",
+        }}),
+    };
+    let encode = |v: &Value| serde_json::to_vec_pretty(v)
+        .map_err(|e| P::new("io", e.to_string(), e.to_string()));
+    Ok([("toolbox-status.json", encode(&toolbox)?), ("pak-status.json", encode(&pak)?)])
+}
+
+/// Only collect files after a successful Save As selection.
+pub fn with_save_choice<T>(
+    host: &dyn crate::host::Host,
+    default_name: &str,
+    collect: impl FnOnce(&Path) -> PR<T>,
+) -> PR<Option<T>> {
+    match host.save_feedback_zip(default_name) {
+        Ok(Some(path)) => collect(&path).map(Some),
+        Ok(None) | Err(crate::host::HostError::Cancelled) => Ok(None),
+        Err(err) => Err(P::new("io", err.to_string(), err.to_string())),
+    }
+}
+
+fn mtime_of(p: &Path) -> u128 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
+        .map(|d| d.as_nanos())
         .unwrap_or(0)
 }
 
 /// newest-first file listing of `dir` filtered by `pred`, limited to `limit`.
 fn newest_files(dir: &Path, limit: usize, pred: impl Fn(&str) -> bool) -> Vec<PathBuf> {
-    let mut entries: Vec<(u64, PathBuf)> = Vec::new();
+    let mut entries: Vec<(u128, PathBuf)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for ent in rd.flatten() {
             if ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -89,13 +145,14 @@ fn newest_files(dir: &Path, limit: usize, pred: impl Fn(&str) -> bool) -> Vec<Pa
             }
         }
     }
-    entries.sort_by_key(|b| std::cmp::Reverse(b.0));
+    // Preserve sub-millisecond order; break exact ties consistently.
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     entries.truncate(limit);
     entries.into_iter().map(|(_, p)| p).collect()
 }
 
 /// recursive file walk of `root` returning (mtime, path, rel-forward-slash).
-fn walk_files(root: &Path) -> Vec<(u64, PathBuf, String)> {
+fn walk_files(root: &Path) -> Vec<(u128, PathBuf, String)> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
@@ -121,6 +178,67 @@ struct Candidate {
     truncate_large_log: bool,
 }
 
+fn projected_entry_bytes(len: u64, truncate_large_log: bool) -> u64 {
+    let edges = (LOG_HEAD_BYTES + LOG_TAIL_BYTES) as u64;
+    if truncate_large_log && len > edges { edges + TRUNC_MARKER.len() as u64 } else { len }
+}
+
+fn over_budget(name: &str, source_len: u64, len: u64, total: u64) -> Option<String> {
+    let cap = if len > MAX_FILE_BYTES {
+        "per-file"
+    } else if len > MAX_TOTAL_BYTES.saturating_sub(total) {
+        "total"
+    } else {
+        return None;
+    };
+    Some(format!("{name}: {source_len} bytes, over the {cap} size cap"))
+}
+
+// Report a stable error code instead of the OS message, which can contain
+// a private absolute filename or differ by locale. Node uses EBUSY for a
+// Windows sharing violation.
+fn unreadable_reason(name: &str, error: &std::io::Error) -> String {
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return format!("{name}: not readable (EBUSY)");
+    }
+    use std::io::ErrorKind::*;
+    let code = match error.kind() {
+        NotFound => "ENOENT",
+        PermissionDenied => "EACCES",
+        NotADirectory => "ENOTDIR",
+        IsADirectory => "EISDIR",
+        Interrupted => "EINTR",
+        WouldBlock => "EAGAIN",
+        InvalidInput => "EINVAL",
+        OutOfMemory => "ENOMEM",
+        _ => "error",
+    };
+    format!("{name}: not readable ({code})")
+}
+
+#[cfg(test)]
+mod feedback_budget_tests {
+    use super::*;
+    #[test]
+    fn limits_are_inclusive_and_account_for_uncompressed_payloads() {
+        assert!(over_budget("sample", MAX_FILE_BYTES, MAX_FILE_BYTES, 0).is_none());
+        assert!(over_budget("sample", MAX_FILE_BYTES + 1, MAX_FILE_BYTES + 1, 0).is_some());
+        assert!(over_budget("sample", 17, 17, MAX_TOTAL_BYTES - 17).is_none());
+        assert!(over_budget("sample", 18, 18, MAX_TOTAL_BYTES - 17).is_some());
+        assert!(over_budget("sample", u64::MAX, u64::MAX, 0).is_some());
+    }
+    #[test]
+    fn a_truncation_marker_is_charged_to_the_total_before_read() {
+        let edge = (LOG_HEAD_BYTES + LOG_TAIL_BYTES) as u64;
+        assert_eq!(projected_entry_bytes(edge, true), edge);
+        let charge = projected_entry_bytes(edge + 1, true);
+        assert_eq!(charge, edge + TRUNC_MARKER.len() as u64);
+        assert!(over_budget("log", edge + 1, charge, MAX_TOTAL_BYTES - edge).is_some());
+        assert_eq!(projected_entry_bytes(edge + 100, false), edge + 100);
+    }
+}
+
 /// Read `path` fully, or head+marker+tail when it exceeds the log budget.
 fn read_entry_bytes(path: &Path, len: u64, truncate_large_log: bool) -> std::io::Result<Vec<u8>> {
     if truncate_large_log && len > (LOG_HEAD_BYTES + LOG_TAIL_BYTES) as u64 {
@@ -134,16 +252,47 @@ fn read_entry_bytes(path: &Path, len: u64, truncate_large_log: bool) -> std::io:
         f.read_exact(&mut out[start..])?;
         Ok(out)
     } else {
-        std::fs::read(path)
+        // An active log may grow after the caller checked its metadata.
+        // Read at most the snapshotted length, not to the moving EOF.
+        let mut out = Vec::new();
+        std::fs::File::open(path)?.take(len).read_to_end(&mut out)?;
+        Ok(out)
+    }
+}
+
+/// Electron keeps the profile's one live log and the toolbox's archive tree
+/// under distinct roots. Missing packaged location means no archive scan.
+pub fn feedback_toolbox_root(data_dir: &Path, executable: Option<&Path>, packaged: bool) -> Option<PathBuf> {
+    if packaged {
+        executable.and_then(Path::parent).map(|parent| parent.join("silver"))
+    } else {
+        Some(data_dir.join("toolbox"))
     }
 }
 
 /// Collect + write the feedback zip. `extra_entries` are in-memory entries
-/// (status json, pak status, live toolbox.log) added before file candidates.
+/// (such as status JSON) added before file candidates.
 pub fn export_feedback_zip(
     bin_dir: &Path,
     saved_dir: &Path,
     data_dir: &Path,
+    local_app_data: Option<&Path>,
+    out_zip: &Path,
+    extra_entries: &[(&str, Vec<u8>)],
+) -> PR<FeedbackResult> {
+    // Core callers without an install location use the development layout.
+    // Never interpret the entire live profile log directory as an archive.
+    let toolbox = data_dir.join("toolbox");
+    export_feedback_zip_in_layout(bin_dir, saved_dir, data_dir, Some(&toolbox), local_app_data, out_zip, extra_entries)
+}
+
+/// Collect + write the feedback zip. `extra_entries` are in-memory entries
+/// (such as status JSON) added before file candidates.
+pub fn export_feedback_zip_in_layout(
+    bin_dir: &Path,
+    saved_dir: &Path,
+    data_dir: &Path,
+    toolbox_root: Option<&Path>,
     local_app_data: Option<&Path>,
     out_zip: &Path,
     extra_entries: &[(&str, Vec<u8>)],
@@ -155,11 +304,20 @@ pub fn export_feedback_zip(
             candidates.push(Candidate { archive_name: archive_name.to_string(), path, truncate_large_log: trunc });
         }
     };
+    // Keep the live log's canonical name and position, but check the on-disk
+    // size before reading it. Respect callers already supplying this entry.
+    if !extra_entries.iter().any(|(name, _)| *name == "toolbox.log") {
+        let live = data_dir.join("logs").join("toolbox.log");
+        if live.is_file() {
+            push_if("toolbox.log", live, false, &mut candidates);
+        }
+    }
     push_if("game/ReShade.log", bin_dir.join("ReShade.log"), true, &mut candidates);
     push_if("game/ReShade.ini", bin_dir.join("ReShade.ini"), false, &mut candidates);
     push_if("game/sp-dlss5-install.json", bin_dir.join("sp-dlss5-install.json"), false, &mut candidates);
-    push_if("game/sp-filters-deploy.json", bin_dir.join(".sp-filters.json"), false, &mut candidates);
-    // dlss5-nr-crash-*.txt / nr-*.log / ReShade*.log* siblings
+    let first_crash = candidates.len();
+    // The reference scans this directory only for DLSS crash reports; do
+    // not include neighboring debug logs or rotated ReShade backups.
     if let Ok(rd) = std::fs::read_dir(bin_dir) {
         for ent in rd.flatten() {
             if !ent.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -168,21 +326,21 @@ pub fn export_feedback_zip(
             let name = ent.file_name().to_string_lossy().to_string();
             let lower = name.to_lowercase();
             let is_crash = lower.starts_with("dlss5-nr-crash-") && lower.ends_with(".txt");
-            let is_nr_log = lower.starts_with("nr-") && lower.ends_with(".log");
-            let is_extra_reshade_log = lower.starts_with("reshade") && lower.contains(".log") && lower != "reshade.log";
-            if is_crash || is_nr_log || is_extra_reshade_log {
+            if is_crash {
                 candidates.push(Candidate {
                     archive_name: format!("game/{}", name),
                     path: ent.path(),
-                    truncate_large_log: is_nr_log || is_extra_reshade_log,
+                    truncate_large_log: false,
                 });
             }
         }
     }
+    candidates[first_crash..].sort_by(|a, b| a.archive_name.cmp(&b.archive_name));
+    push_if("game/sp-filters-deploy.json", bin_dir.join("DLSS5-XeFG-ReShade").join(".sp-filters.json"), false, &mut candidates);
     // fgstats csv (5 newest)
     for p in newest_files(&bin_dir.join("fgstats"), FGSTATS_LIMIT, |n| n.to_lowercase().ends_with(".csv")) {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        candidates.push(Candidate { archive_name: format!("game/fgstats/{}", name), path: p, truncate_large_log: false });
+        candidates.push(Candidate { archive_name: format!("fgstats/{}", name), path: p, truncate_large_log: false });
     }
     // saved config snapshots
     let cfg_dir = saved_dir.join("Config").join("WindowsClient");
@@ -197,21 +355,20 @@ pub fn export_feedback_zip(
     // saved logs (3 newest)
     for p in newest_files(&saved_dir.join("Logs"), SAVED_LOG_LIMIT, |n| n.to_lowercase().ends_with(".log")) {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        candidates.push(Candidate { archive_name: format!("saved/Logs/{}", name), path: p, truncate_large_log: true });
+        candidates.push(Candidate { archive_name: format!("saved/logs/{}", name), path: p, truncate_large_log: true });
     }
     // local DLSS5-NR fault log
     if let Some(la) = local_app_data {
-        push_if("local/nr-fault.log", la.join("DLSS5-NR").join("nr-fault.log"), true, &mut candidates);
+        push_if("nr-fault.log", la.join("DLSS5-NR").join("nr-fault.log"), true, &mut candidates);
     }
     // archived toolbox logs (24 newest, recursive; zips excluded)
-    let logs_root = data_dir.join("logs");
-    if logs_root.is_dir() {
+    if let Some(logs_root) = toolbox_root.map(|dir| dir.join("logs")).filter(|dir| dir.is_dir()) {
         let mut all = walk_files(&logs_root);
         all.retain(|(_, p, _)| {
             let lower = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
             !lower.ends_with(".zip")
         });
-        all.sort_by_key(|b| std::cmp::Reverse(b.0));
+        all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
         all.truncate(ARCHIVED_LOG_LIMIT);
         for (_, p, rel) in all {
             candidates.push(Candidate { archive_name: format!("archived-logs/{}", rel), path: p, truncate_large_log: false });
@@ -219,44 +376,50 @@ pub fn export_feedback_zip(
     }
 
     // ---------- build entry payload list with caps ----------
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    // ZIP caps are on the uncompressed payloads, before the optional
+    // omission manifest. Reject a known oversized candidate before reading it.
+    let mut entries: Vec<(String, std::borrow::Cow<'_, [u8]>)> = Vec::new();
     let mut included: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut total_bytes: u64 = 0;
-    let admit = |name: &str, data: Vec<u8>, entries: &mut Vec<(String, Vec<u8>)>, included: &mut Vec<String>, skipped: &mut Vec<String>, total_bytes: &mut u64| {
-        let len = data.len() as u64;
-        if len > MAX_FILE_BYTES {
-            skipped.push(format!("{}: exceeds 64MB limit ({} bytes)", name, len));
-            return;
-        }
-        if *total_bytes + len > MAX_TOTAL_BYTES {
-            skipped.push(format!("{}: exceeds 150MB total cap", name));
-            return;
-        }
-        *total_bytes += len;
-        entries.push((name.to_string(), data));
-        included.push(name.to_string());
-    };
     for (name, data) in extra_entries {
-        admit(name, data.clone(), &mut entries, &mut included, &mut skipped, &mut total_bytes);
+        let len = data.len() as u64;
+        if let Some(reason) = over_budget(name, len, len, total_bytes) {
+            skipped.push(reason);
+        } else {
+            total_bytes += len;
+            entries.push((name.to_string(), std::borrow::Cow::Borrowed(data)));
+            included.push(name.to_string());
+        }
     }
     for cand in &candidates {
+        let name = &cand.archive_name;
         let len = match std::fs::metadata(&cand.path) {
             Ok(m) => m.len(),
-            Err(_) => continue,
+            Err(e) => {
+                skipped.push(unreadable_reason(name, &e));
+                continue;
+            }
         };
-        let will_truncate = cand.truncate_large_log && len > (LOG_HEAD_BYTES + LOG_TAIL_BYTES) as u64;
-        if !will_truncate && len > MAX_FILE_BYTES {
-            skipped.push(format!("{}: exceeds 64MB limit ({} bytes)", cand.archive_name, len));
+        let planned = projected_entry_bytes(len, cand.truncate_large_log);
+        if let Some(reason) = over_budget(name, len, planned, total_bytes) {
+            skipped.push(reason);
             continue;
         }
         match read_entry_bytes(&cand.path, len, cand.truncate_large_log) {
-            Ok(data) => admit(&cand.archive_name, data, &mut entries, &mut included, &mut skipped, &mut total_bytes),
-            Err(_) => continue,
+            Ok(data) => {
+                // Bounded reads cannot exceed the charged snapshot; a file
+                // that shrank meanwhile can consume less of the budget.
+                debug_assert!(data.len() as u64 <= planned);
+                total_bytes += data.len() as u64;
+                entries.push((name.clone(), std::borrow::Cow::Owned(data)));
+                included.push(name.clone());
+            }
+            Err(e) => skipped.push(unreadable_reason(name, &e)),
         }
     }
 
-    if included.is_empty() {
+    if included.is_empty() && skipped.is_empty() {
         return Err(P::new(
             "not-installed",
             "没有可导出的日志，请先玩一次游戏。",
@@ -266,7 +429,7 @@ pub fn export_feedback_zip(
     if !skipped.is_empty() {
         let mut text = skipped.join("\r\n");
         text.push_str("\r\n");
-        entries.push(("not-included.txt".to_string(), text.into_bytes()));
+        entries.push(("not-included.txt".to_string(), std::borrow::Cow::Owned(text.into_bytes())));
         included.push("not-included.txt".to_string());
     }
 
@@ -301,15 +464,15 @@ pub fn export_feedback_zip(
     Ok(FeedbackResult { path: out_zip.to_path_buf(), files: included })
 }
 
-/// `collectArchivedLogs` — 24 newest files under `<dataDir>/logs`, exposed
+/// `collectArchivedLogs` — 24 newest files under `<toolboxRoot>/logs`, exposed
 /// for tests and for channels that need the same ordering.
-pub fn collect_archived_logs(data_dir: &Path) -> Vec<(PathBuf, String)> {
-    let logs_root = data_dir.join("logs");
+pub fn collect_archived_logs(toolbox_root: &Path) -> Vec<(PathBuf, String)> {
+    let logs_root = toolbox_root.join("logs");
     if !logs_root.is_dir() {
         return Vec::new();
     }
     let mut all = walk_files(&logs_root);
-    all.sort_by_key(|b| std::cmp::Reverse(b.0));
+    all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
     all.truncate(ARCHIVED_LOG_LIMIT);
     all.into_iter().map(|(_, p, rel)| (p, format!("archived-logs/{}", rel))).collect()
 }
@@ -383,9 +546,9 @@ mod tests {
         std::fs::create_dir_all(local.join("DLSS5-NR")).unwrap();
         std::fs::write(local.join("DLSS5-NR").join("nr-fault.log"), b"fault").unwrap();
 
-        std::fs::create_dir_all(data.join("logs").join("sub")).unwrap();
-        std::fs::write(data.join("logs").join("sub").join("old.log"), b"old").unwrap();
-        std::fs::write(data.join("logs").join("skip.zip"), b"zip").unwrap();
+        std::fs::create_dir_all(data.join("toolbox").join("logs").join("sub")).unwrap();
+        std::fs::write(data.join("toolbox").join("logs").join("sub").join("old.log"), b"old").unwrap();
+        std::fs::write(data.join("toolbox").join("logs").join("skip.zip"), b"zip").unwrap();
 
         let res = export_feedback_zip(&bin, &saved, &data, Some(&local), &out_zip, &[("status.json", b"{}".to_vec())]).unwrap();
         assert!(out_zip.is_file(), "zip written");
@@ -394,17 +557,17 @@ mod tests {
             "status.json",
             "game/ReShade.log",
             "game/dlss5-nr-crash-1.txt",
-            "game/fgstats/s1.csv",
+            "fgstats/s1.csv",
             "saved/Engine.ini",
-            "saved/Logs/game.log",
-            "local/nr-fault.log",
+            "saved/logs/game.log",
+            "nr-fault.log",
             "archived-logs/sub/old.log",
         ] {
             assert!(res.files.iter().any(|f| f == expected), "missing {}", expected);
         }
         assert!(!res.files.iter().any(|f| f.ends_with("skip.zip")), "zips excluded");
 
-        let archived = collect_archived_logs(&data);
+        let archived = collect_archived_logs(&data.join("toolbox"));
         assert!(!archived.is_empty(), "archived logs collected");
         assert!(archived.iter().all(|(_, rel)| rel.starts_with("archived-logs/")), "archive prefix");
 

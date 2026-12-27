@@ -1,0 +1,134 @@
+[
+  {
+    "caseName": "metadata_absent",
+    "patch": {},
+    "accepted": true
+  },
+  {
+    "caseName": "localized_text",
+    "patch": {
+      "note": "Ghi chú tiếng Việt",
+      "author": "作家"
+    },
+    "accepted": true
+  },
+  {
+    "caseName": "note_object",
+    "patch": {
+      "note": {
+        "meaning": "synthetic"
+      }
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "note_array",
+    "patch": {
+      "note": [
+        "synthetic"
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "note_number",
+    "patch": {
+      "note": 123
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "note_null",
+    "patch": {
+      "note": null
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "author_object",
+    "patch": {
+      "author": {
+        "meaning": "synthetic"
+      }
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "author_bool",
+    "patch": {
+      "author": true
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "author_null",
+    "patch": {
+      "author": null
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "note_400_utf16",
+    "patch": {
+      "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "accepted": true
+  },
+  {
+    "caseName": "note_402_utf16",
+    "patch": {
+      "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "author_48_utf16",
+    "patch": {
+      "author": "汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉"
+    },
+    "accepted": true
+  },
+  {
+    "caseName": "author_49_utf16",
+    "patch": {
+      "author": "汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉汉"
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "created_empty",
+    "patch": {
+      "createdAt": ""
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "created_65_utf16",
+    "patch": {
+      "createdAt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "updated_empty",
+    "patch": {
+      "updatedAt": ""
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "updated_65_utf16",
+    "patch": {
+      "updatedAt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "accepted": false
+  },
+  {
+    "caseName": "optional_empty_text",
+    "patch": {
+      "note": "",
+      "author": ""
+    },
+    "accepted": true
+  }
+]

@@ -1,0 +1,164 @@
+[
+  {
+    "caseName": "user_newest_first",
+    "input": [
+      {
+        "id": "full/older",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      },
+      {
+        "id": "dlss5/newer",
+        "source": "user",
+        "updatedAt": "2026-01-11T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "dlss5/newer",
+      "full/older"
+    ]
+  },
+  {
+    "caseName": "shared_newest_first",
+    "input": [
+      {
+        "id": "shared/older",
+        "source": "shared-renodx",
+        "updatedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "id": "shared/newer",
+        "source": "shared-renodx",
+        "updatedAt": "2026-02-01T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "shared/newer",
+      "shared/older"
+    ]
+  },
+  {
+    "caseName": "mixed_source_precedence",
+    "input": [
+      {
+        "id": "shared/older",
+        "source": "shared-renodx",
+        "updatedAt": "2026-01-01T00:00:00.000Z"
+      },
+      {
+        "id": "full/older",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      },
+      {
+        "id": "builtin/B",
+        "source": "builtin",
+        "updatedAt": "2025-01-01T00:00:00.000Z"
+      },
+      {
+        "id": "shared/newer",
+        "source": "shared-renodx",
+        "updatedAt": "2026-02-01T00:00:00.000Z"
+      },
+      {
+        "id": "dlss5/newer",
+        "source": "user",
+        "updatedAt": "2026-01-11T00:00:00.000Z"
+      },
+      {
+        "id": "builtin/A",
+        "source": "builtin",
+        "updatedAt": "2024-01-01T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "builtin/B",
+      "builtin/A",
+      "dlss5/newer",
+      "full/older",
+      "shared/newer",
+      "shared/older"
+    ]
+  },
+  {
+    "caseName": "milliseconds_descending",
+    "input": [
+      {
+        "id": "dlss5/newer",
+        "source": "user",
+        "updatedAt": "2026-01-11T00:00:00.000Z"
+      },
+      {
+        "id": "dlss5/latest",
+        "source": "user",
+        "updatedAt": "2026-01-11T00:00:00.001Z"
+      }
+    ],
+    "expected": [
+      "dlss5/latest",
+      "dlss5/newer"
+    ]
+  },
+  {
+    "caseName": "stable_equal_timestamps",
+    "input": [
+      {
+        "id": "dlss5/Z",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      },
+      {
+        "id": "full/A",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      },
+      {
+        "id": "full/older",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "dlss5/Z",
+      "full/A",
+      "full/older"
+    ]
+  },
+  {
+    "caseName": "builtin_original_order",
+    "input": [
+      {
+        "id": "builtin/A",
+        "source": "builtin",
+        "updatedAt": "2024-01-01T00:00:00.000Z"
+      },
+      {
+        "id": "builtin/B",
+        "source": "builtin",
+        "updatedAt": "2025-01-01T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "builtin/A",
+      "builtin/B"
+    ]
+  },
+  {
+    "caseName": "empty",
+    "input": [],
+    "expected": []
+  },
+  {
+    "caseName": "singleton",
+    "input": [
+      {
+        "id": "full/older",
+        "source": "user",
+        "updatedAt": "2025-12-01T00:00:00.000Z"
+      }
+    ],
+    "expected": [
+      "full/older"
+    ]
+  }
+]

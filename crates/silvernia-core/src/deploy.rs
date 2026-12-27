@@ -120,6 +120,19 @@ pub struct Mounts {
 }
 
 pub fn parse_mount_log(text: &str) -> Mounts {
+    fold_mount_lines(|visit| {
+        for line in text.split("\r\n").flat_map(|part| part.split('\n')) {
+            visit(line);
+        }
+        Ok(())
+    }).unwrap_or_default()
+}
+
+// Keep one matcher and result accumulator for the entire snapshot. Both
+// the in-memory reference and streaming diagnostics feed exactly this logic.
+fn fold_mount_lines(
+    visit_lines: impl FnOnce(&mut dyn FnMut(&str)) -> std::io::Result<()>,
+) -> std::io::Result<Mounts> {
     let mut mounted: Vec<String> = vec![];
     let mut mounted_lc: Vec<String> = vec![];
     let mut failed: Vec<String> = vec![];
@@ -129,7 +142,7 @@ pub fn parse_mount_log(text: &str) -> Mounts {
     let re_ok_mounted = regex::Regex::new(r"(?i)\bOK already mounted:\s*(.+?\.pak)\s+order=").unwrap();
     let re_mount = regex::Regex::new(r"(?i)\bMount\([^)]*\)\s+(.+?\.pak)\b.*?->\s*(OK|FAILED)\b").unwrap();
     let re_summary = regex::Regex::new(r"(?i)\bsummary:.*\bfound_mods=(\d+)").unwrap();
-    for line in text.split("\r\n").flat_map(|l| l.split('\n')) {
+    visit_lines(&mut |line| {
         if let Some(x) = re_ok_mounted.captures(line) {
             let n = base(&x[1]);
             let lc = n.to_lowercase();
@@ -160,8 +173,33 @@ pub fn parse_mount_log(text: &str) -> Mounts {
         } else if let Some(x) = re_summary.captures(line) {
             found = found.max(x[1].parse().unwrap_or(0));
         }
-    }
-    Mounts { found, mounted, failed }
+    })?;
+    Ok(Mounts { found, mounted, failed })
+}
+
+/// Never retain an entire growing log, nor a single pathological record.
+/// Ordinary records (up to 256 KiB including their delimiter) preserve their
+/// original order. Ignore an overlong line rather than joining its fragments.
+fn read_mount_snapshot(reader: impl std::io::BufRead) -> std::io::Result<Mounts> {
+    use std::io::{BufRead, Read};
+    const MAX_LINE: u64 = 256 * 1024;
+    let mut reader = reader;
+    let mut line = Vec::with_capacity(8192);
+    fold_mount_lines(|visit| {
+        loop {
+            line.clear();
+            let n = Read::by_ref(&mut reader).take(MAX_LINE + 1).read_until(b'\n', &mut line)?;
+            if n == 0 { return Ok(()); }
+            if n as u64 > MAX_LINE {
+                if !line.ends_with(b"\n") { reader.skip_until(b'\n')?; }
+                continue;
+            }
+            let raw = line.strip_suffix(b"\n").unwrap_or(&line);
+            let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+            let text = std::str::from_utf8(raw).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            visit(text);
+        }
+    })
 }
 
 pub fn read_mounts(bin_dir: &Path, since: u64) -> Option<Value> {
@@ -174,8 +212,11 @@ pub fn read_mounts(bin_dir: &Path, since: u64) -> Option<Value> {
     if (mtime as i64) < (since as i64) - 2000 {
         return None;
     }
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let m = parse_mount_log(&text);
+    use std::io::Read;
+    let m = std::fs::File::open(&file)
+        // A log appended during export is a new snapshot, not more work for this one.
+        .and_then(|f| read_mount_snapshot(std::io::BufReader::new(f.take(st.len()))))
+        .unwrap_or_default();
     Some(json!({
         "time": mtime,
         "found": m.found,

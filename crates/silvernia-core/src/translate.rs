@@ -1,3 +1,5 @@
+mod chunks;
+
 use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -81,46 +83,64 @@ fn post_vi(s: &str) -> String {
     out.trim().to_string()
 }
 
+#[cfg(test)]
+mod protected_match_position_tests {
+    use super::{protect, restore};
+
+    #[test]
+    fn word_and_shortcut_tokens_use_actual_match_spans() {
+        assert_eq!(protect("Overlaying Overlay and plainOverlay then Overlay"), ("Overlaying __SPTK0__ and plainOverlay then __SPTK1__".to_string(), vec!["Overlay".to_string(), "Overlay".to_string()]));
+        assert_eq!(protect("MyCtrl+F1 Ctrl+F1 / PreReShade ReShade / Homeward Home"), ("MyCtrl+__SPTK1__ __SPTK0__ / PreReShade __SPTK2__ / Homeward __SPTK3__".to_string(), vec!["Ctrl+F1".to_string(), "F1".to_string(), "ReShade".to_string(), "Home".to_string()]));
+    }
+
+    #[test]
+    fn author_label_ignores_nonboundary_lookalike() {
+        let (out, tokens) = protect("NotAuthor: Nia|Author: Nia");
+        assert_eq!(restore(&out, &tokens), "NotAuthor: Nia|Tác giả: Nia");
+        assert_eq!(protect("NotAuthor: Nia|Author: Nia"), ("NotAuthor: Nia|Tác giả: __SPTK0__".to_string(), vec!["Nia".to_string()]));
+    }
+
+    #[test]
+    fn category_label_ignores_nonboundary_lookalike() {
+        assert_eq!(protect("RawCategory: UI|Category: UI"), ("RawCategory: UI|Danh mục: Giao diện".to_string(), vec![]));
+    }
+}
+
 fn protect(s: &str) -> (String, Vec<String>) {
     let mut toks: Vec<String> = Vec::new();
     let mut out = s.to_string();
     if let Ok(re) = Regex::new(r"(?i)(?-u:\b)(Author|Tác giả)\s*[:：]\s*([^|\r\n]{1,64})") {
-        let caps: Vec<(String, String)> = re.captures_iter(&out.clone()).map(|c| (c[0].to_string(), c[2].trim().to_string())).collect();
-        for (whole, name) in caps {
-            toks.push(name);
-            let replacement = format!("Tác giả: __SPTK{}__", toks.len() - 1);
-            out = out.replacen(&whole, &replacement, 1);
-        }
+        out = re.replace_all(&out, |c: &regex::Captures| {
+            toks.push(c[2].trim().to_string());
+            format!("Tác giả: __SPTK{}__", toks.len() - 1)
+        }).into_owned();
     }
     if let Ok(re) = Regex::new(r"(?i)(?-u:\b)Category\s*[:：]\s*(Skins?|Gameplay|Misc/Other|Other/Misc|Misc|Other|UI|GUI|HUD|Tools?|Utilities|Characters?|Textures?|Presets?|ReShade|Shaders?|Audio|Sound|Patches|Fixes)(?-u:\b)") {
-        let caps: Vec<String> = re.captures_iter(&out.clone()).map(|c| c[0].to_string()).collect();
-        for whole in caps {
-            if let Some(c) = re.captures(&whole) {
-                let cat = c[1].to_lowercase();
-                let vi = if cat.starts_with("skin") {
-                    "Trang phục"
-                } else if cat == "gameplay" {
-                    "Lối chơi"
-                } else if cat == "ui" || cat == "gui" || cat == "hud" {
-                    "Giao diện"
-                } else if cat.starts_with("tool") || cat == "utilities" {
-                    "Công cụ"
-                } else if cat.starts_with("char") {
-                    "Nhân vật"
-                } else if cat.starts_with("tex") {
-                    "Texture"
-                } else if cat == "audio" || cat == "sound" {
-                    "Âm thanh"
-                } else if cat == "patches" || cat == "fixes" {
-                    "Bản vá"
-                } else if cat == "presets" || cat == "reshade" || cat == "shaders" {
-                    "Cấu hình đồ họa"
-                } else {
-                    "Khác"
-                };
-                out = out.replacen(&whole, &format!("Danh mục: {}", vi), 1);
-            }
-        }
+        out = re.replace_all(&out, |c: &regex::Captures| {
+            let cat = c[1].to_lowercase();
+            let vi = if cat.starts_with("skin") {
+                "Trang phục"
+            } else if cat == "gameplay" {
+                "Lối chơi"
+            } else if cat == "ui" || cat == "gui" || cat == "hud" {
+                "Giao diện"
+            } else if cat.starts_with("tool") || cat == "utilities" {
+                "Công cụ"
+            } else if cat.starts_with("char") {
+                "Nhân vật"
+            } else if cat.starts_with("tex") {
+                "Texture"
+            } else if cat == "audio" || cat == "sound" {
+                "Âm thanh"
+            } else if cat == "patches" || cat == "fixes" {
+                "Bản vá"
+            } else if cat == "presets" || cat == "reshade" || cat == "shaders" {
+                "Cấu hình đồ họa"
+            } else {
+                "Khác"
+            };
+            format!("Danh mục: {}", vi)
+        }).into_owned();
     }
     if let Ok(re) = Regex::new(r"(?i)(?-u:\b)Source\s*[:：]") {
         out = re.replace_all(&out, "Nguồn:").to_string();
@@ -132,11 +152,10 @@ fn protect(s: &str) -> (String, Vec<String>) {
     ];
     for pat in tok_patterns {
         if let Ok(re) = Regex::new(pat) {
-            let matches: Vec<String> = re.find_iter(&out.clone()).map(|m| m.as_str().to_string()).collect();
-            for m2 in matches {
-                toks.push(m2.clone());
-                out = out.replacen(&m2, &format!("__SPTK{}__", toks.len() - 1), 1);
-            }
+            out = re.replace_all(&out, |c: &regex::Captures| {
+                toks.push(c[0].to_string());
+                format!("__SPTK{}__", toks.len() - 1)
+            }).into_owned();
         }
     }
     (out, toks)
@@ -155,12 +174,61 @@ fn restore(s: &str, toks: &[String]) -> String {
 }
 
 fn detect_lang(s: &str) -> &'static str {
-    if Regex::new(r"[\u{4e00}-\u{9fff}]").unwrap().is_match(s) {
+    use unicode_normalization::UnicodeNormalization;
+    // Match the full Vietnamese alphabet used by the Workshop renderer,
+    // including vowels carrying both a vowel mark and a tone mark (e.g. ệ).
+    const VI_HINTS: &str = "ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ";
+    if s.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)) {
         "zh"
-    } else if Regex::new(r"(?i)[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]").unwrap().is_match(s) {
+    } else if s.nfc().flat_map(char::to_lowercase).any(|ch| VI_HINTS.contains(ch)) {
         "vi"
     } else {
         "en"
+    }
+}
+
+#[cfg(test)]
+mod language_detection_tests {
+    use super::detect_lang;
+    use unicode_normalization::UnicodeNormalization;
+
+    #[test]
+    fn recognizes_vietnamese_workshop_labels_in_both_normalization_forms() {
+        for label in ["Việt", "TIẾNG", "Mẫu", "Hộp", "Bản dịch", "Tệp", "Chức"] {
+            assert_eq!(detect_lang(label), "vi", "{label}");
+            assert_eq!(detect_lang(&label.nfd().collect::<String>()), "vi", "NFD({label})");
+        }
+    }
+
+    #[test]
+    fn recognizes_all_toned_vietnamese_vowels_in_both_cases() {
+        for base in ['a', 'ă', 'â', 'e', 'ê', 'i', 'o', 'ô', 'ơ', 'u', 'ư', 'y'] {
+            for tone in ['\u{300}', '\u{301}', '\u{303}', '\u{309}', '\u{323}'] {
+                let label = format!("{base}{tone}").nfc().collect::<String>();
+                assert_eq!(detect_lang(&label), "vi", "{label}");
+                assert_eq!(detect_lang(&label.to_uppercase()), "vi", "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_source_vietnamese_can_use_the_same_language_fast_path() {
+        let label = "Việt";
+        // Fail locally rather than permit a provider call if the detector regresses.
+        assert_eq!(detect_lang(label), "vi");
+        let ctx = crate::readers::Ctx { user_data: Default::default(), game: None };
+        let got = super::translate_text(&ctx, &[serde_json::json!({
+            "text": label, "sourceLang": "auto", "targetLang": "vi"
+        })]);
+        assert_eq!(got["text"], label);
+    }
+
+    #[test]
+    fn keeps_existing_english_fallback_and_chinese_precedence() {
+        assert_eq!(detect_lang("Workshop mod details"), "en");
+        assert_eq!(detect_lang("123 — ..."), "en");
+        assert_eq!(detect_lang("打開設定"), "zh");
+        assert_eq!(detect_lang("Việt / 中文"), "zh");
     }
 }
 
@@ -306,23 +374,16 @@ pub fn translate_text(ctx: &crate::readers::Ctx, argv: &[Value]) -> Value {
         let r2 = translate_one(ln, &sl, &tl, ctx);
         if !r2.is_empty() && r2 != ln { r2 } else { ln.to_string() }
     };
-    let mut i = 0;
-    while i < lines.len() {
-        let mut chunk = String::new();
-        let mut j = i;
-        while j < lines.len() && chunk.len() + lines[j].len() < 1400 {
-            if !chunk.is_empty() {
-                chunk.push('\n');
-            }
-            chunk.push_str(lines[j]);
-            j += 1;
-        }
+    let mut remaining = lines.as_slice();
+    while !remaining.is_empty() {
+        let count = chunks::line_count(remaining, 1400);
+        let (cl, tail) = remaining.split_at(count);
+        remaining = tail;
+        let chunk = cl.join("\n");
         if chunk.trim().is_empty() {
             out.push(chunk);
-            i = j;
             continue;
         }
-        let cl: Vec<&str> = chunk.split('\n').collect();
         let tr = translate_one(&chunk, &sl, &tl, ctx);
         let tl_lines: Vec<&str> = tr.split('\n').collect();
         if tr != chunk && tl_lines.len() == cl.len() {
@@ -337,9 +398,25 @@ pub fn translate_text(ctx: &crate::readers::Ctx, argv: &[Value]) -> Value {
             let res: Vec<String> = cl.iter().map(|ln| if ln.trim().is_empty() { ln.to_string() } else { one_line(ln) }).collect();
             out.push(res.join("\n"));
         }
-        i = j;
     }
     json!({"ok": true, "text": out.join("\n")})
+}
+
+#[cfg(test)]
+mod chunk_ipc_tests {
+    use super::*;
+
+    #[test]
+    fn same_language_preserves_long_workshop_text_and_empty_lines_offline() {
+        // Equal languages take the local fast path, before provider or key access.
+        let ctx = crate::readers::Ctx { user_data: Default::default(), game: None };
+        let paragraph = "Hướng dẫn sử dụng. ".repeat(100);
+        let input = format!("\n\n{}\n\n結束\n", paragraph.trim_end());
+        let got = translate_text(&ctx, &[json!({
+            "sourceLang": "vi", "targetLang": "vi", "text": input
+        })]);
+        assert_eq!(got["text"], input);
+    }
 }
 
 #[cfg(test)]

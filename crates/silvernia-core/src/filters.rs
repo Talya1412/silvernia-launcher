@@ -1,3 +1,5 @@
+mod preview_bytes;
+
 use crate::readers::{read_json_file, Ctx};
 use crate::status::{ha, sha256_file};
 use serde_json::{json, Map, Value};
@@ -583,10 +585,7 @@ pub fn filters_previews(ctx: &Ctx) -> Value {
         };
         let path = cover.or(pack_path);
         let Some(path) = path else { return };
-        let Ok(data) = std::fs::read(&path) else { return };
-        if data.len() as u64 > LO {
-            return;
-        }
+        let Some(data) = preview_bytes::read(&path) else { return };
         let url = format!("data:{};base64,{}", mime_for(&path), b64encode(&data));
         out.insert(s.to_string(), json!(url));
     };

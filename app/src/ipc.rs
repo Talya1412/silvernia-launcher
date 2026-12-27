@@ -1,3 +1,5 @@
+mod text_preview;
+
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime};
@@ -281,7 +283,21 @@ fn qs_wrap(v: Value) -> Value {
     }
 }
 
+/// A cancelled export returns JavaScript null, not undefined.
+fn wrap_write_response(channel: &str, v: Value) -> Value {
+    if channel == "sp:toolbox:export-feedback" && v.is_null() {
+        json!({"ok":true, "value":Value::Null})
+    } else {
+        qs_wrap(v)
+    }
+}
+
 pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>) -> Value {
+    // Preference requests never need a resolved game, a host, or an update check.
+    if let Some(method) = silvernia_core::update_prefs::Method::parse(channel) {
+        let state = app.state::<IpcState>();
+        return method.reply(&state.user_data, args.first());
+    }
     let known = REGISTRY.iter().find(|c| c.name == channel);
     match channel {
         "sp:toolbox:get-lang" | "toolbox:get-lang" => {
@@ -316,17 +332,16 @@ pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>)
             return Value::Null;
         }
         "silver:clipboard-write" => {
-            let text = args.first().and_then(Value::as_str).unwrap_or_default();
             #[cfg(windows)]
             let owner = app.get_webview_window("main")
                 .and_then(|window| window.hwnd().ok())
                 .map_or(0, |hwnd| hwnd.0 as isize);
             #[cfg(not(windows))]
             let owner = 0;
-            return match silvernia_core::clip::write_clipboard(owner, text) {
-                true => json!({"ok":true,"value":true}),
-                false => json!({"ok":false,"error":{"code":"clipboard","message":{"zh":"剪贴板写入失败。","en":"Không ghi được clipboard."}}}),
-            };
+            return silvernia_core::clip::write_clipboard_request(
+                args.first(),
+                |text| silvernia_core::clip::write_clipboard(owner, text),
+            );
         }
         "sp:toolbox:open-path" | "toolbox:open-path" => {
             let target = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -354,7 +369,7 @@ pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>)
     {
         let state = app.state::<IpcState>();
         if let Some(v) = crate::writes_dispatch::try_write(&state, channel, &args) {
-            return qs_wrap(v);
+            return wrap_write_response(channel, v);
         }
         if let Some(v) = try_core(&state, channel, &args) {
             return v;
@@ -393,8 +408,7 @@ fn invalid_input(detail: &str) -> Value {
 /// byte-slices) so multibyte input cannot panic.
 fn open_external(raw: &str, host: &dyn silvernia_core::host::Host) -> Value {
     if raw.len() > 2000 {
-        let preview: String = raw.chars().take(40).collect();
-        return invalid_input(&preview);
+        return invalid_input(text_preview::bounded(raw, 40));
     }
     let parsed = match url::Url::parse(raw) {
         Ok(u) => u,
@@ -677,6 +691,15 @@ mod tests {
 
         let bare = qs_wrap(json!({"ok": false}));
         assert_eq!(bare, json!({"ok": true, "value": {"ok": false}}), "non-envelope ok:false is still a success payload");
+    }
+
+    #[test]
+    fn feedback_cancel_preserves_explicit_null_without_changing_other_channels() {
+        let reply = wrap_write_response("sp:toolbox:export-feedback", Value::Null);
+        assert_eq!(reply, json!({"ok":true,"value":null}));
+        assert_eq!(wrap_write_response("other", Value::Null), json!({"ok":true}));
+        let err = json!({"ok":false,"error":{"code":"io"}});
+        assert_eq!(wrap_write_response("sp:toolbox:export-feedback", err.clone()), err);
     }
 
     #[test]

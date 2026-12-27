@@ -161,6 +161,30 @@ fn parse_iso(s: &str) -> Option<(i64, u32)> {
     Some((secs, ms))
 }
 
+// The detail reference accepts ISO clocks without a seconds component. Keep
+// this extension in the display projection, not in the shared timestamp parser.
+fn wd_iso_minute(s: &str) -> Option<(i64, u32)> {
+    let (clock, zone) = s.trim().split_at_checked(16)?;
+    let bytes = clock.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[13] != b':' {
+        return None;
+    }
+    let fmt = match bytes[10] {
+        b'T' => "%Y-%m-%dT%H:%M",
+        b' ' => "%Y-%m-%d %H:%M",
+        _ => return None,
+    };
+    match zone.as_bytes() {
+        [] | [b'Z'] => {}
+        [b'+' | b'-', h1, h2, m1, m2] | [b'+' | b'-', h1, h2, b':', m1, m2]
+            if [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
+                && [*h1, *h2] <= *b"23" && [*m1, *m2] <= *b"59" => {}
+        _ => return None,
+    }
+    chrono::NaiveDateTime::parse_from_str(clock, fmt).ok()?;
+    parse_iso(&format!("{clock}:00{zone}"))
+}
+
 fn wd_iso<'a, T: Wd<'a>>(v: T) -> String {
     match v.into_val() {
         Some(Value::Number(n)) => {
@@ -174,7 +198,7 @@ fn wd_iso<'a, T: Wd<'a>>(v: T) -> String {
             if s.is_empty() {
                 return String::new();
             }
-            match parse_iso(s.as_str()) {
+            match wd_iso_minute(s).or_else(|| parse_iso(s)) {
                 Some((secs, ms)) => iso_format(secs, ms),
                 None => String::new(),
             }
@@ -198,7 +222,17 @@ fn wd_text<'a, T: Wd<'a>>(v: T) -> String {
     let mut s = String::with_capacity(raw.len());
     let re_br = regex::Regex::new(r"(?i)<br\s*/?>").unwrap();
     let re_close = regex::Regex::new(r"(?i)</(p|li|h\d|div)>").unwrap();
-    let re_tag = regex::Regex::new(r"<[^>]*>").unwrap();
+    // Consume a complete opening tag first, so a quoted attribute may contain '>'.
+    // Otherwise keep the legacy first-delimiter rule (including malformed markup).
+    static TAG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re_tag = TAG.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r#"<[A-Za-z][A-Za-z0-9:._-]*"#,
+            r#"(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*"#,
+            r#"\s*/?>|<[^>]*>"#,
+        ))
+        .expect("valid opening-tag and legacy tag pattern")
+    });
     let step1 = re_br.replace_all(&raw, "\n");
     let step2 = re_close.replace_all(&step1, "\n");
     let step3 = re_tag.replace_all(&step2, "");
@@ -1021,6 +1055,31 @@ mod tests {
     }
 
     #[test]
+    fn iso_dates_minute_utc_preserves_clock() {
+        assert_eq!(wd_iso(&json!("2026-12-24T00:15Z")), "2026-12-24T00:15:00.000Z");
+        assert_eq!(wd_iso(&json!("2026-12-24T18:42Z")), "2026-12-24T18:42:00.000Z");
+        assert_eq!(wd_iso(&json!("2026-12-24")), "2026-12-24T00:00:00.000Z");
+    }
+
+    #[test]
+    fn iso_dates_minute_numeric_offsets_cross_calendar_boundaries() {
+        assert_eq!(wd_iso(&json!("2027-01-01T00:15+07:00")), "2026-12-31T17:15:00.000Z");
+        assert_eq!(wd_iso(&json!("2026-12-31T23:50-0130")), "2027-01-01T01:20:00.000Z");
+    }
+
+    #[test]
+    fn iso_dates_minute_local_matches_explicit_zero_seconds() {
+        for (short, full) in [
+            ("2026-12-24T18:43", "2026-12-24T18:43:00"),
+            ("2026-12-24 06:39", "2026-12-24 06:39:00"),
+        ] {
+            let expected = wd_iso(&json!(full));
+            assert!(!expected.is_empty());
+            assert_eq!(wd_iso(&json!(short)), expected);
+        }
+    }
+
+    #[test]
     fn iso_dates() {
         assert_eq!(wd_iso(&json!(1700000000)), "2023-11-14T22:13:20.000Z");
         assert_eq!(wd_iso(&json!("2026-12-24T01:00:00Z")), "2026-12-24T01:00:00.000Z");
@@ -1029,6 +1088,34 @@ mod tests {
         assert!(naive.ends_with('Z') && naive.len() == 24, "naive local parse: {}", naive);
         assert_eq!(wd_iso(&json!("bad")), "");
         assert_eq!(wd_iso(&Value::Null), "");
+    }
+
+    #[test]
+    fn text_skips_double_quoted_attribute_with_greater_than() {
+        assert_eq!(
+            wd_text(&json!(r#"<span title="one > two">Visible</span>"#)),
+            "Visible"
+        );
+    }
+
+    #[test]
+    fn text_skips_single_quoted_attribute_with_greater_than() {
+        assert_eq!(
+            wd_text(&json!("<b class=label title='one > two' hidden>First</b><br>Next")),
+            "First\nNext"
+        );
+    }
+
+    #[test]
+    fn text_unterminated_quote_falls_back_to_first_greater_than() {
+        assert_eq!(wd_text(&json!("<x-meter title='m > n>OK</x-meter>")), "n>OK");
+        assert_eq!(wd_text(&json!("A<x-meter title='m > n>OK</x-meter>")), "A n>OK");
+    }
+
+    #[test]
+    fn text_non_ascii_tag_falls_back_to_legacy_rule() {
+        assert_eq!(wd_text(&json!("<x-α title='m > n'>OK</x-α>")), "n'>OK");
+        assert_eq!(wd_text(&json!("A<x-α title='m > n'>OK</x-α>")), "A n'>OK");
     }
 
     #[test]

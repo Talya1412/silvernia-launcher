@@ -1,0 +1,207 @@
+{
+  "referenceVersion": "1.7.6.11",
+  "zodVersion": "4.4.3",
+  "handlerDigest": "453815e2702998fbdb29243b8bc77ec61e1605ad25f93559e95ac910faf23b38",
+  "cases": {
+    "missing": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "null_arg": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received null\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received null\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "number": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received number\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received number\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "bool": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received boolean\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received boolean\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "array": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received array\"\n  },\n  {\n    \"origin\": \"array\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected array to have >=1 items\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received array\"\n  },\n  {\n    \"origin\": \"array\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected array to have >=1 items\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "object": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received object\"\n  }\n]",
+            "en": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [],\n    \"message\": \"Invalid input: expected string, received object\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "empty": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]",
+            "en": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "one": {
+      "response": {
+        "ok": true,
+        "value": {
+          "ok": true
+        }
+      },
+      "writes": [
+        1
+      ]
+    },
+    "spaces": {
+      "response": {
+        "ok": true,
+        "value": {
+          "ok": true
+        }
+      },
+      "writes": [
+        3
+      ]
+    },
+    "ascii_8192": {
+      "response": {
+        "ok": true,
+        "value": {
+          "ok": true
+        }
+      },
+      "writes": [
+        8192
+      ]
+    },
+    "ascii_8193": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]",
+            "en": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "astral_4096": {
+      "response": {
+        "ok": true,
+        "value": {
+          "ok": true
+        }
+      },
+      "writes": [
+        8192
+      ]
+    },
+    "astral_4097": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]",
+            "en": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "mixed_edge": {
+      "response": {
+        "ok": true,
+        "value": {
+          "ok": true
+        }
+      },
+      "writes": [
+        8192
+      ]
+    },
+    "mixed_over": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]",
+            "en": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_big\",\n    \"maximum\": 8192,\n    \"inclusive\": true,\n    \"path\": [],\n    \"message\": \"Too big: expected string to have <=8192 characters\"\n  }\n]"
+          }
+        }
+      },
+      "writes": []
+    },
+    "host_exception": {
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "io",
+          "message": {
+            "zh": "fixture clipboard error",
+            "en": "fixture clipboard error"
+          }
+        }
+      },
+      "writes": [
+        2
+      ]
+    }
+  }
+}

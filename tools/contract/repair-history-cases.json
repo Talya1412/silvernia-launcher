@@ -1,0 +1,203 @@
+[
+  {
+    "name": "missing_history",
+    "raw": null,
+    "expected": []
+  },
+  {
+    "name": "latest_first",
+    "raw": "{\"id\":\"old\"}\n{\"id\":\"middle\"}\n{\"id\":\"new\"}\n",
+    "expected": [
+      {
+        "id": "new"
+      },
+      {
+        "id": "middle"
+      },
+      {
+        "id": "old"
+      }
+    ]
+  },
+  {
+    "name": "max_20",
+    "raw": "{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n{\"seq\":4}\n{\"seq\":5}\n{\"seq\":6}\n{\"seq\":7}\n{\"seq\":8}\n{\"seq\":9}\n{\"seq\":10}\n{\"seq\":11}\n{\"seq\":12}\n{\"seq\":13}\n{\"seq\":14}\n{\"seq\":15}\n{\"seq\":16}\n{\"seq\":17}\n{\"seq\":18}\n{\"seq\":19}\n{\"seq\":20}\n{\"seq\":21}\n{\"seq\":22}\n{\"seq\":23}\n{\"seq\":24}\n{\"seq\":25}\n{\"seq\":26}",
+    "expected": [
+      {
+        "seq": 26
+      },
+      {
+        "seq": 25
+      },
+      {
+        "seq": 24
+      },
+      {
+        "seq": 23
+      },
+      {
+        "seq": 22
+      },
+      {
+        "seq": 21
+      },
+      {
+        "seq": 20
+      },
+      {
+        "seq": 19
+      },
+      {
+        "seq": 18
+      },
+      {
+        "seq": 17
+      },
+      {
+        "seq": 16
+      },
+      {
+        "seq": 15
+      },
+      {
+        "seq": 14
+      },
+      {
+        "seq": 13
+      },
+      {
+        "seq": 12
+      },
+      {
+        "seq": 11
+      },
+      {
+        "seq": 10
+      },
+      {
+        "seq": 9
+      },
+      {
+        "seq": 8
+      },
+      {
+        "seq": 7
+      }
+    ]
+  },
+  {
+    "name": "blank_lines_do_not_count",
+    "raw": "{\"seq\":1}\r\n\r\n\r\n{\"seq\":2}\r\n\r\n\r\n{\"seq\":3}\r\n\r\n\r\n{\"seq\":4}\r\n\r\n\r\n{\"seq\":5}\r\n\r\n\r\n{\"seq\":6}\r\n\r\n\r\n{\"seq\":7}\r\n\r\n\r\n{\"seq\":8}\r\n\r\n\r\n{\"seq\":9}\r\n\r\n\r\n{\"seq\":10}\r\n\r\n\r\n{\"seq\":11}\r\n\r\n\r\n{\"seq\":12}\r\n\r\n\r\n{\"seq\":13}\r\n\r\n\r\n{\"seq\":14}\r\n\r\n\r\n{\"seq\":15}\r\n\r\n\r\n{\"seq\":16}\r\n\r\n\r\n{\"seq\":17}\r\n\r\n\r\n{\"seq\":18}\r\n\r\n\r\n{\"seq\":19}\r\n\r\n\r\n{\"seq\":20}\r\n\r\n\r\n{\"seq\":21}\r\n",
+    "expected": [
+      {
+        "seq": 21
+      },
+      {
+        "seq": 20
+      },
+      {
+        "seq": 19
+      },
+      {
+        "seq": 18
+      },
+      {
+        "seq": 17
+      },
+      {
+        "seq": 16
+      },
+      {
+        "seq": 15
+      },
+      {
+        "seq": 14
+      },
+      {
+        "seq": 13
+      },
+      {
+        "seq": 12
+      },
+      {
+        "seq": 11
+      },
+      {
+        "seq": 10
+      },
+      {
+        "seq": 9
+      },
+      {
+        "seq": 8
+      },
+      {
+        "seq": 7
+      },
+      {
+        "seq": 6
+      },
+      {
+        "seq": 5
+      },
+      {
+        "seq": 4
+      },
+      {
+        "seq": 3
+      },
+      {
+        "seq": 2
+      }
+    ]
+  },
+  {
+    "name": "malformed_nonempty_lines_count",
+    "raw": "{\"id\":\"too-old\"}\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\nbad\n \n{\"id\":2}\n{\"id\":3}\n",
+    "expected": [
+      {
+        "id": 3
+      },
+      {
+        "id": 2
+      }
+    ]
+  },
+  {
+    "name": "json_truthiness",
+    "raw": "null\nfalse\n0\n-0\n\"\"\n[]\n{}\ntrue\n2\n\"x\"",
+    "expected": [
+      "x",
+      2,
+      true,
+      {},
+      []
+    ]
+  },
+  {
+    "name": "equal_or_missing_times_keep_file_recency",
+    "raw": "{\"at\":3,\"id\":\"old\"}\r\n{\"at\":1,\"id\":\"later\"}\r\n{\"at\":1,\"id\":\"latest\"}\r\n{\"id\":\"no-time\"}",
+    "expected": [
+      {
+        "id": "no-time"
+      },
+      {
+        "at": 1,
+        "id": "latest"
+      },
+      {
+        "at": 1,
+        "id": "later"
+      },
+      {
+        "at": 3,
+        "id": "old"
+      }
+    ]
+  },
+  {
+    "name": "empty_or_invalid",
+    "raw": "\nerror\n\t\n\n",
+    "expected": []
+  }
+]

@@ -452,15 +452,18 @@ pub fn mods_action_list(ctx: &Ctx) -> Value {
     out
 }
 
+mod display_manifest;
+mod user_meta_display;
+
 pub fn mod_meta_get(ctx: &Ctx) -> Value {
     let items = scan_library(ctx);
-    let user_meta = crate::readers::read_json_file(&ctx.user_data.join("silver-mod-meta.json")).unwrap_or_else(|| json!({}));
+    let user_meta = user_meta_display::read(&ctx.user_data.join("silver-mod-meta.json"));
     let queue = crate::readers::read_json_file(&ctx.user_data.join("silver-mod-queue.json")).filter(|v| v.is_array()).unwrap_or_else(|| json!([]));
     let qnames: std::collections::HashSet<String> = queue.as_array().map(|a| a.iter().filter_map(|x| x.get("modName").and_then(|m| m.as_str()).map(|m| m.to_lowercase())).collect()).unwrap_or_default();
     let mut manifests = serde_json::Map::new();
     let mut out_items = vec![];
     for it in &items {
-        let mod_json = crate::readers::read_json_file(&it.dir.join("mod.json"));
+        let mod_json = display_manifest::read(&it.dir.join("mod.json"));
         let key = it.name.to_lowercase();
         let queued = qnames.contains(&key);
         let mut requires_restart = queued;

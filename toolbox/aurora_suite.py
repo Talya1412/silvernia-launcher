@@ -252,20 +252,31 @@ function ScreenshotManagerPanel({ modsList }) {
   const [thumbs, setThumbs] = reactExports.useState({});
   const [targetMod, setTargetMod] = reactExports.useState("");
   const [armDel, setArmDel] = reactExports.useState("");
+  const listRequest = reactExports.useRef(0);
   const load = reactExports.useCallback(async () => {
+    const request = ++listRequest.current;
     if (!window.silver?.screenshotsList) return;
     const r = await window.silver.screenshotsList().catch(() => null);
-    if (r?.ok && r.value) setItems(Array.isArray(r.value.items) ? r.value.items : []);
+    if (request === listRequest.current && r?.ok && r.value) setItems(Array.isArray(r.value.items) ? r.value.items : []);
   }, []);
-  reactExports.useEffect(() => { void load(); }, [load]);
+  reactExports.useEffect(() => {
+    void load();
+    return () => { ++listRequest.current; };
+  }, [load]);
+  const thumbKey = (it) => JSON.stringify([it.name, it.size, it.mtimeMs]);
   reactExports.useEffect(() => {
     if (!open || !window.silver?.screenshotThumb) return;
+    const visible = items.slice(0, 24);
+    const keep = new Set(visible.map(thumbKey));
+    setThumbs((p) => Object.keys(p).every((k) => keep.has(k)) ? p : Object.fromEntries(Object.entries(p).filter(([k]) => keep.has(k))));
     let alive = true;
     (async () => {
-      for (const it of items.slice(0, 24)) {
-        if (!alive || thumbs[it.name]) continue;
+      for (const it of visible) {
+        if (!alive) break;
+        const key = thumbKey(it);
+        if (thumbs[key]) continue;
         const r = await window.silver.screenshotThumb(it.name).catch(() => null);
-        if (alive && r?.ok && r.value?.dataUrl) setThumbs((p) => ({ ...p, [it.name]: r.value.dataUrl }));
+        if (alive && r?.ok && r.value?.dataUrl) setThumbs((p) => ({ ...p, [key]: r.value.dataUrl }));
       }
     })();
     return () => { alive = false; };
@@ -310,9 +321,9 @@ function ScreenshotManagerPanel({ modsList }) {
         children: items.slice(0, 24).map((it) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", {
           style: { borderRadius: "8px", overflow: "hidden", border: "1px solid rgba(255,255,255,0.09)", background: "rgba(15,12,10,0.68)", display: "flex", flexDirection: "column" },
           children: [
-            thumbs[it.name] ? /* @__PURE__ */ jsxRuntimeExports.jsx("img", { src: thumbs[it.name], alt: it.name, style: { width: "100%", height: "118px", objectFit: "cover", cursor: "pointer" }, onClick: () => void window.silver?.screenshotsOpenDir?.(it.name) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { height: "118px", display: "flex", alignItems: "center", justifyContent: "center", color: "rgba(255,255,255,0.3)" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(Image$1, { size: 22 }) }),
+            thumbs[thumbKey(it)] ? /* @__PURE__ */ jsxRuntimeExports.jsx("img", { src: thumbs[thumbKey(it)], alt: it.name, style: { width: "100%", height: "118px", objectFit: "cover", cursor: "pointer" }, onClick: () => void window.silver?.screenshotsOpenDir?.(it.name) }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { height: "118px", display: "flex", alignItems: "center", justifyContent: "center", color: "rgba(255,255,255,0.3)" }, children: /* @__PURE__ */ jsxRuntimeExports.jsx(Image$1, { size: 22 }) }),
             /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { padding: "6px 8px", display: "flex", flexDirection: "column", gap: "4px" }, children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: "11px", color: "rgba(235,226,208,0.8)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: it.name, children: `${new Date(it.mtimeMs).toLocaleString("vi-VN")} · ${(it.size / 1048576).toFixed(1)} MB` }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: "11px", color: "rgba(235,226,208,0.8)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: it.name, children: `${new Date(it.mtimeMs).toLocaleString(globalThis.__SP_LOC?.(useStore.getState().lang) ?? "vi-VN")} · ${(it.size / 1048576).toFixed(1)} MB` }),
               /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", gap: "5px" }, children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", onClick: () => void setCover(it.name), children: "Đặt bìa" }),
                 /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", className: "sw-icon is-danger", style: armDel === it.name ? { width: "auto", padding: "0 7px", fontSize: "11px", fontWeight: 700, color: "#ffd0d0" } : void 0, onClick: () => { if (armDel !== it.name) { setArmDel(it.name); return; } setArmDel(""); void delShot(it.name); }, children: armDel === it.name ? "Xóa?" : /* @__PURE__ */ jsxRuntimeExports.jsx(Trash2, { size: 13 }) })

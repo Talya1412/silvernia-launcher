@@ -1,0 +1,87 @@
+[
+  {
+    "caseName": "ascii_64",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+    "caseName": "ascii_65",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "expected": null
+  },
+  {
+    "caseName": "vietnamese_name",
+    "name": "Cấu hình đồ họa yêu thích dành cho buổi tối mưa nhẹ nhàng",
+    "expected": "Cấu hình đồ họa yêu thích dành cho buổi tối mưa nhẹ nhàng"
+  },
+  {
+    "caseName": "han_22",
+    "name": "白银城白银城白银城白银城白银城白银城白银城白",
+    "expected": "白银城白银城白银城白银城白银城白银城白银城白"
+  },
+  {
+    "caseName": "han_64",
+    "name": "画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画",
+    "expected": "画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画画"
+  },
+  {
+    "caseName": "astral_32",
+    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "expected": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  {
+    "caseName": "astral_33",
+    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "expected": null
+  },
+  {
+    "caseName": "mixed_64",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀"
+  },
+  {
+    "caseName": "mixed_65",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "expected": null
+  },
+  {
+    "caseName": "trim_ascii_edge",
+    "name": "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx \t\r\n",
+    "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+    "caseName": "trim_bom_nbsp",
+    "name": "﻿ Tên preset　",
+    "expected": "Tên preset"
+  },
+  {
+    "caseName": "whitespace_only",
+    "name": " \t\r\n ﻿",
+    "expected": null
+  },
+  {
+    "caseName": "unicode_next_line",
+    "name": "",
+    "expected": ""
+  },
+  {
+    "caseName": "zero_width_space",
+    "name": "​",
+    "expected": "​"
+  },
+  {
+    "caseName": "empty",
+    "name": "",
+    "expected": null
+  },
+  {
+    "caseName": "non_string",
+    "name": 42,
+    "expected": null
+  },
+  {
+    "caseName": "null_name",
+    "name": null,
+    "expected": null
+  }
+]

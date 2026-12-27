@@ -257,7 +257,7 @@ fn export_feedback_zip_collect_sanitize_truncate_and_empty() {
     for i in 0..4 {
         std::fs::write(logs.join(format!("game-{}.log", i)), format!("log-{}", i)).unwrap();
     }
-    let alog = data.join("logs").join("restored-20260101");
+    let alog = data.join("toolbox").join("logs").join("restored-20260101");
     std::fs::create_dir_all(&alog).unwrap();
     std::fs::write(alog.join("ReShade.log"), b"archived").unwrap();
 
@@ -295,9 +295,9 @@ fn export_feedback_zip_collect_sanitize_truncate_and_empty() {
     ] {
         assert!(names.contains(&expected.to_string()), "missing entry {} in {:?}", expected, names);
     }
-    let fg_entries: Vec<&String> = names.iter().filter(|n| n.starts_with("game/fgstats/")).collect();
+    let fg_entries: Vec<&String> = names.iter().filter(|n| n.starts_with("fgstats/")).collect();
     assert_eq!(fg_entries.len(), 5, "fgstats limited to 5, got {:?}", fg_entries);
-    let saved_entries: Vec<&String> = names.iter().filter(|n| n.starts_with("saved/Logs/")).collect();
+    let saved_entries: Vec<&String> = names.iter().filter(|n| n.starts_with("saved/logs/")).collect();
     assert_eq!(saved_entries.len(), 3, "saved logs limited to 3, got {:?}", saved_entries);
 
     let status_bytes = read_zip_entry(&out, "toolbox-status.json");
@@ -323,7 +323,7 @@ fn export_feedback_not_included_manifest_and_archived_cap() {
     let saved = _root.join("SilverPalace").join("Saved");
     let out = base.join("feedback.zip");
 
-    let alog = data.join("logs");
+    let alog = data.join("toolbox").join("logs");
     std::fs::create_dir_all(&alog).unwrap();
     for i in 0..30 {
         std::fs::write(alog.join(format!("old-{:02}.log", i)), format!("x{}", i)).unwrap();
@@ -336,4 +336,39 @@ fn export_feedback_not_included_manifest_and_archived_cap() {
     assert!(res.files.len() >= 24);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn export_feedback_bounds_the_live_log_from_disk() {
+    let base = unique_dir("live-log-limit");
+    let (root, bin, data) = setup_game(&base);
+    let saved = root.join("SilverPalace").join("Saved");
+    let logs = data.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let live = logs.join("toolbox.log");
+    let extra = [("toolbox-status.json", b"{}".to_vec())];
+    let small = base.join("small.zip");
+    std::fs::write(&live, b"live bytes").unwrap();
+    feedback::export_feedback_zip(&bin, &saved, &data, None, &small, &extra).unwrap();
+    assert_eq!(read_zip_entry(&small, "toolbox.log"), b"live bytes");
+
+    // File length, not a large in-memory fixture; no payload should be read.
+    let size = feedback::MAX_FILE_BYTES + 1;
+    std::fs::OpenOptions::new().write(true).open(&live).unwrap().set_len(size).unwrap();
+    let large = base.join("large.zip");
+    let result = feedback::export_feedback_zip(&bin, &saved, &data, None, &large, &extra).unwrap();
+    assert!(!result.files.iter().any(|name| name == "toolbox.log"));
+    let omissions = String::from_utf8(read_zip_entry(&large, "not-included.txt")).unwrap();
+    assert!(omissions.lines().any(|line| line == format!("toolbox.log: {} bytes, over the per-file size cap", size)));
+
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn feedback_ipc_returns_count_including_the_omission_manifest() {
+    let result = feedback::FeedbackResult {
+        path: PathBuf::from("feedback.zip"),
+        files: vec!["toolbox-status.json".into(), "not-included.txt".into()],
+    };
+    assert_eq!(result.ipc_summary(), json!({"path": "feedback.zip", "files": 2}));
 }

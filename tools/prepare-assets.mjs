@@ -10,11 +10,23 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fileURLToPath } from 'node:url';
+import { upgradeSidebarCurrentPage } from './sidebar-current-page.mjs';
+import { upgradeAnnouncementDedupe } from './announcements-dedupe.mjs';
+import { upgradeReleaseNotesSummary } from './release-note-summary.mjs';
+import { upgradeScreenshotThumbnailCache } from './screenshot-thumbnail-cache.mjs';
+import { upgradeScreenshotListRequest } from './screenshot-list-request.mjs';
+import { upgradeScreenshotDateLocale } from './screenshot-date-locale.mjs';
+import { upgradeAboutVersion } from './about-version-upgrade.mjs';
+import { upgradeFooterVersion } from './footer-version-upgrade.mjs';
+import { upgradeAccountDateLocale } from './account-date-locale.mjs';
+import { upgradeLangSwitcher } from './lang-switcher-upgrade.mjs';
+import { upgradeWorkshopRenderer } from './workshop-markup-upgrade.mjs';
 
 const appDir = process.argv[2];
 if (!appDir) { console.error('usage: prepare-assets.mjs <appDir>'); process.exit(2); }
 const asarPath = path.join(appDir, 'resources', 'app.asar');
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(repoRoot, 'app', 'ui');
 
 function readAsar(file) {
@@ -64,6 +76,46 @@ const end = source.indexOf('async function spCopy(');
 if (start < 0 || end <= start) throw Error('Unexpected clipboard helpers in ' + entry);
 const nl = source.includes('\r\n') ? '\r\n' : '\n';
 files.set(entry, Buffer.from(source.slice(0, start) + copyText.replace(/\r?\n/g, nl) + source.slice(end)));
+
+const languageSwitcher = fs.readFileSync(path.join(repoRoot, 'toolbox', 'lang_switcher_ui.js'), 'utf8');
+const workshopTemplate = fs.readFileSync(path.join(repoRoot, 'toolbox', 'workshop_detail_ui.js'), 'utf8');
+const aboutBuildVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'app', 'tauri.conf.json'), 'utf8')).version;
+let aboutPanels = 0;
+for (const k of renderer) {
+  const buf = files.get(k);
+  if (!k.endsWith('.js')) continue;
+  if (buf.includes('function SpLangSwitcher() {')) {
+    files.set(k, Buffer.from(upgradeLangSwitcher(buf.toString('utf8'), languageSwitcher)));
+  }
+  if (buf.includes('function Sidebar() {')) {
+    files.set(k, Buffer.from(upgradeSidebarCurrentPage(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function parseAnnouncementsPayload(raw) {')) {
+    files.set(k, Buffer.from(upgradeAnnouncementDedupe(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function releaseNotesSummary(notes, lang) {')) {
+    files.set(k, Buffer.from(upgradeReleaseNotesSummary(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function ScreenshotManagerPanel({ modsList }) {')) {
+    files.set(k, Buffer.from(upgradeScreenshotThumbnailCache(files.get(k).toString('utf8'))));
+    files.set(k, Buffer.from(upgradeScreenshotListRequest(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function ScreenshotManagerPanel({ modsList }) {') && buf.includes('globalThis.__SP_LOC =')) {
+    files.set(k, Buffer.from(upgradeScreenshotDateLocale(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function accountDate(value, lang) {') && buf.includes('globalThis.__SP_LOC =')) {
+    files.set(k, Buffer.from(upgradeAccountDateLocale(files.get(k).toString('utf8'))));
+  }
+  if (buf.includes('function spHtmlUnits(html)')) {
+    files.set(k, Buffer.from(upgradeWorkshopRenderer(files.get(k).toString('utf8'), workshopTemplate)));
+  }
+  if (buf.includes('className: "about-sub", children: [')) {
+    files.set(k, Buffer.from(upgradeAboutVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
+    files.set(k, Buffer.from(upgradeFooterVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
+    aboutPanels++;
+  }
+}
+if (aboutPanels !== 1) throw new Error('Expected exactly one packed About panel');
 
 fs.rmSync(outDir, { recursive: true, force: true });
 for (const k of renderer) {

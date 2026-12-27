@@ -9,6 +9,7 @@ pub mod mods_scan;
 pub mod dpapi;
 pub mod translate;
 pub mod update;
+pub mod update_prefs;
 pub mod misc;
 pub mod status;
 pub mod vietnam;

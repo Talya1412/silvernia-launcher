@@ -994,13 +994,14 @@ pub fn auto_repair_scan(ctx: &Ctx) -> Value {
     Value::Object(out)
 }
 
+mod history;
+
 pub fn auto_repair_log(ctx: &Ctx) -> Value {
-    let lp = ctx.user_data.join("silver").join("logs").join("auto-repair.log");
-    let Ok(txt) = std::fs::read_to_string(&lp) else {
-        return json!([]);
-    };
-    let entries: Vec<Value> = txt.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    json!(entries)
+    let path = ctx.user_data.join("silver").join("logs").join("auto-repair.log");
+    let entries = std::fs::File::open(path)
+        .and_then(|mut file| history::latest(&mut file))
+        .unwrap_or_default();
+    Value::Array(entries)
 }
 
 // ---------- write-side: auto-repair run / export (Electron `_arScanAndFix(true)`) ----------
@@ -2369,8 +2370,8 @@ mod export_tests {
         let arr = auto_repair_log(&ctx);
         let entries = arr.as_array().expect("array");
         assert_eq!(entries.len(), 2, "malformed line skipped: {}", arr);
-        assert_eq!(entries[0]["action"], json!("fix1"));
-        assert_eq!(entries[1]["action"], json!("fix2"));
+        assert_eq!(entries[0]["action"], json!("fix2"));
+        assert_eq!(entries[1]["action"], json!("fix1"));
         for e in entries {
             assert!(e["at"].as_str().map(|s| !s.is_empty()).unwrap_or(false), "at stamped");
         }

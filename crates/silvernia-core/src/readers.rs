@@ -1,5 +1,4 @@
 use crate::game::GameLayout;
-use crate::ini::read_ini;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -27,36 +26,84 @@ pub fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn file_size(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+const SCREENSHOT_LIMIT: usize = 200;
+
+struct RankedScreenshot {
+    metadata: (String, u64, f64),
+    order: usize,
 }
 
-fn mtime_ms(path: &Path) -> f64 {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+impl Ord for RankedScreenshot {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Better (newer, then lexically earlier) rows sort first. The heap
+        // maximum is consequently the worst row to replace. Ordinal resolves
+        // exact ties as in the previous stable full sort.
+        other.metadata.2.total_cmp(&self.metadata.2)
+            .then_with(|| self.metadata.0.cmp(&other.metadata.0))
+            .then_with(|| self.order.cmp(&other.order))
+    }
+}
+impl PartialOrd for RankedScreenshot {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for RankedScreenshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for RankedScreenshot {}
+
+/// Pure newest-first image metadata ranking. At most the displayed 200
+/// records are retained, independent of how many directory entries exist.
+pub fn rank_screenshot_metadata(
+    rows: impl IntoIterator<Item = (String, u64, f64)>,
+) -> Vec<(String, u64, f64)> {
+    let mut best = std::collections::BinaryHeap::with_capacity(SCREENSHOT_LIMIT);
+    for (order, metadata) in rows.into_iter().enumerate() {
+        let row = RankedScreenshot { metadata, order };
+        if best.len() < SCREENSHOT_LIMIT {
+            best.push(row);
+        } else if let Some(mut worst) = best.peek_mut() {
+            if row < *worst {
+                *worst = row;
+            }
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|row| row.metadata).collect()
 }
 
 pub fn screenshots_list(ctx: &Ctx) -> Value {
     let Some(dir) = ctx.bin_dir() else {
-        return json!({"ok": false, "items": []});
+        return json!({"ok": true, "dir": "", "items": []});
     };
-    let mut items: Vec<(String, u64, f64)> = vec![];
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.to_lowercase().ends_with(".png") {
-                items.push((name, file_size(&e.path()), mtime_ms(&e.path())));
-            }
+    let rows = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+        if ![".png", ".jpg", ".jpeg", ".webp"].iter().any(|ext| lower.ends_with(ext)) {
+            return None;
         }
-    }
-    items.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    let items: Vec<Value> = items
+        // Match the regular files-only gallery; never list directories
+        // or symlinks by their apparent extension.
+        if !e.file_type().map(|ty| ty.is_file()).unwrap_or(false) {
+            return None;
+        }
+        let meta = e.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        let ms = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_secs_f64() * 1000.0,
+            Err(e) => -(e.duration().as_secs_f64() * 1000.0),
+        };
+        // One metadata read supplies both fields; don't invent zero
+        // values for a path removed during scanning.
+        Some((name, meta.len(), ms))
+    });
+    let items: Vec<Value> = rank_screenshot_metadata(rows)
         .into_iter()
-        .take(60)
         .map(|(name, size, mt)| json!({"name": name, "size": size, "mtimeMs": mt}))
         .collect();
     json!({"ok": true, "dir": dir.to_string_lossy(), "items": items})
@@ -72,18 +119,28 @@ pub fn launch_args_get(_ctx: &Ctx) -> Value {
     json!({"ok": true, "args": args})
 }
 
+// The Electron display reads decimal prefixes (parseFloat / parseInt)
+// and defaults invalid or infinite values. Keep the fields positional.
+fn fps_number_prefix(text: &str, integer: bool) -> Option<f64> {
+    let grammar = if integer {
+        r"^[+-]?[0-9]+"
+    } else {
+        r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    };
+    let re = regex::Regex::new(grammar).ok()?;
+    let value = re.find(text.trim_start())?.as_str().parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
+}
+
 fn fps_rgba_to_hex(val: &str) -> (String, f64) {
-    let parts: Vec<Option<f64>> = val.split(',').map(|x| x.trim().parse::<f64>().ok()).collect();
+    let parts: Vec<Option<f64>> = val.split(',').take(4).map(|x| fps_number_prefix(x, false)).collect();
     if parts.len() < 3 || parts[..3].iter().any(|x| x.is_none()) {
         return ("#ffe29c".to_string(), 1.0);
     }
-    let to_h = |v: f64| format!("{:02x}", (v * 255.0).round().clamp(0.0, 255.0) as i64);
-    let alpha = if parts.len() >= 4 {
-        parts[3].map(|a| a.clamp(0.3, 1.0)).unwrap_or(1.0)
-    } else {
-        1.0
-    };
-    (format!("#{}{}{}", to_h(parts[0].unwrap()), to_h(parts[1].unwrap()), to_h(parts[2].unwrap())), alpha)
+    let to_h = |v: f64| format!("{:02x}", (v.clamp(0.0, 1.0) * 255.0).round() as i64);
+    let alpha = parts.get(3).copied().flatten().unwrap_or(1.0).clamp(0.3, 1.0);
+    (format!("#{}{}{}", to_h(parts[0].unwrap()), to_h(parts[1].unwrap()), to_h(parts[2].unwrap())),
+        (alpha * 100.0).round() / 100.0)
 }
 
 fn fps_norm_key(spec: &str) -> String {
@@ -91,16 +148,12 @@ fn fps_norm_key(spec: &str) -> String {
     if t.is_empty() {
         return "0,0,0,0".to_string();
     }
-    let re = regex::Regex::new(r"^\d{1,3},[01],[01],[01]$").unwrap();
+    let re = regex::Regex::new(r"^[0-9]{1,3},[01],[01],[01]$").unwrap();
     if re.is_match(t) {
         t.to_string()
     } else {
         "0,0,0,0".to_string()
     }
-}
-
-fn ini_get<'a>(ini: &'a crate::ini::Ini, sec: &str, key: &str) -> Option<&'a str> {
-    ini.get(sec, key)
 }
 
 pub fn fps_osd_get(ctx: &Ctx) -> Value {
@@ -112,15 +165,20 @@ pub fn fps_osd_get(ctx: &Ctx) -> Value {
     if !ini_path.is_file() {
         return json!({"ok": true, "available": false, "running": running});
     }
-    let ini = match read_ini(&ini_path) {
-        Some(i) => i,
+    let text = match crate::status::read_text(&ini_path) {
+        Some(text) => text,
         None => return json!({"ok": true, "available": false, "running": running}),
     };
-    let g = |sec: &str, key: &str| ini_get(&ini, sec, key).unwrap_or("");
-    let (hex, alpha) = fps_rgba_to_hex(g("STYLE", "ColFPSText"));
-    let pos_raw: i64 = g("OVERLAY", "FPSPosition").parse().unwrap_or(0);
-    let scale_raw: f64 = g("OVERLAY", "FPSScale").parse::<f64>().unwrap_or(1.0);
-    let scale = if scale_raw.is_finite() { (scale_raw.clamp(0.6, 2.5) * 100.0).round() / 100.0 } else { 1.0 };
+    fps_display_state(&text, running)
+}
+
+fn fps_display_state(text: &str, running: bool) -> Value {
+    let text = text.trim_start_matches('\u{FEFF}');
+    let g = |sec: &str, key: &str| crate::status::ha(text, sec, key).unwrap_or_default();
+    let (hex, alpha) = fps_rgba_to_hex(&g("STYLE", "ColFPSText"));
+    let pos_raw = fps_number_prefix(&g("OVERLAY", "FPSPosition"), true).unwrap_or(0.0).clamp(0.0, 3.0) as i64;
+    let scale_raw = fps_number_prefix(&g("STYLE", "FPSScale"), false).unwrap_or(1.0);
+    let scale = (scale_raw.clamp(0.6, 2.5) * 100.0).round() / 100.0;
     let preset_path = g("GENERAL", "PresetPath").split([char::from(92), '/']).next_back().unwrap_or("").to_string();
     json!({
         "ok": true,
@@ -138,8 +196,8 @@ pub fn fps_osd_get(ctx: &Ctx) -> Value {
         "fpsScale": scale,
         "textColor": hex,
         "textAlpha": alpha,
-        "keyFps": fps_norm_key(g("INPUT", "KeyFPS")),
-        "keyFrametime": fps_norm_key(g("INPUT", "KeyFrametime")),
+        "keyFps": fps_norm_key(&g("INPUT", "KeyFPS")),
+        "keyFrametime": fps_norm_key(&g("INPUT", "KeyFrametime")),
         "presetPath": preset_path,
     })
 }
@@ -212,16 +270,59 @@ pub fn proxy_dll_status(ctx: &Ctx) -> Value {
     json!({"ok": true, "proxies": proxies, "activeEverlight": active, "running": running})
 }
 
+// The manifest contains metadata, not the actual backed-up files. Keep the
+// existing complete JSON projection for normal snapshots, but never load a
+// giant, possibly damaged manifest into the renderer's response.
+const MAX_BACKUP_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_backup_inventory_manifest(path: &Path) -> Option<Value> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_BACKUP_MANIFEST_BYTES {
+        return None;
+    }
+    // Bound the actual read too, since a file can grow after metadata lookup.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BACKUP_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BACKUP_MANIFEST_BYTES {
+        return None;
+    }
+    // Match read_json_file's strict UTF-8 handling.
+    let text = std::str::from_utf8(&bytes).ok()?;
+    serde_json::from_str(text).ok()
+}
+
 pub fn backup_list(ctx: &Ctx) -> Value {
-    let dir = ctx.user_data.join("snapshots");
-    let mut items = vec![];
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            items.push(json!({"name": name, "size": file_size(&e.path()), "mtimeMs": mtime_ms(&e.path())}));
+    let dir = crate::writes::backup::backup_root(ctx);
+    let mut items = Vec::new();
+    // Keep this UI projection exclusively read-only. The writer's list
+    // helper feeds create/apply/delete IPC results and remains unchanged.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for ent in entries.flatten() {
+            let name = ent.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(id_suffix) = name.strip_prefix("backup-") else { continue };
+            if !(6..=48).contains(&id_suffix.len()) || !id_suffix.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+                continue;
+            }
+            if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let manifest = ent.path().join("manifest.json");
+            if let Some(mf) = read_backup_inventory_manifest(&manifest) {
+                if mf.get("id").and_then(Value::as_str) == Some(name) {
+                    items.push(mf);
+                }
+            }
         }
     }
-    json!({"ok": true, "dir": dir.to_string_lossy(), "items": items})
+    items.sort_by(|a, b| {
+        let ka = a.get("createdAt").and_then(Value::as_str).unwrap_or("");
+        let kb = b.get("createdAt").and_then(Value::as_str).unwrap_or("");
+        kb.cmp(ka)
+    });
+    json!({"ok":true, "dir":dir.to_string_lossy(), "items":items})
 }
 
 fn key_file_state(path: &Path) -> Value {
@@ -270,17 +371,10 @@ pub fn workshop_has_nexus_key(ctx: &Ctx) -> Value {
 /// Electron `_suReadPrefs` (main_full.cjs @1670257): silvernia-update.json in
 /// userData; autoCheck defaults true (only an explicit `false` disables),
 /// autoDownload defaults false; missing or corrupt file yields the defaults.
+mod update_prefs_readonly;
+
 pub fn app_update_prefs_get(ctx: &Ctx) -> Value {
-    let fp = ctx.user_data.join("silvernia-update.json");
-    let parsed = std::fs::read_to_string(&fp).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    match parsed {
-        Some(j) => {
-            let auto_check = j.get("autoCheck").and_then(|v| v.as_bool()).unwrap_or(true);
-            let auto_download = j.get("autoDownload").and_then(|v| v.as_bool()).unwrap_or(false);
-            json!({"autoCheck": auto_check, "autoDownload": auto_download})
-        }
-        None => json!({"autoCheck": true, "autoDownload": false}),
-    }
+    update_prefs_readonly::get(&ctx.user_data)
 }
 
 pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
@@ -328,56 +422,129 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
     }
 }
 
+// Event history is a display summary, not a full-log export. Bound both
+// physical lines and logical multiline records independently of file size.
+const EVENT_LINE_LIMIT: usize = 64 * 1024;
+const EVENT_BODY_LIMIT: usize = 64 * 1024;
+
 pub fn event_log(ctx: &Ctx) -> Value {
     let log = ctx.silver_dir().join("logs").join("toolbox.log");
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
-    let mut entries: Vec<(String, String)> = vec![];
-    let mut cur: Option<(String, String)> = None;
-    for raw in text.lines() {
-        let is_head = {
-            let b = raw.as_bytes();
-            b.len() >= 21
-                && b[4] == b'-' && b[7] == b'-' && b.get(10) == Some(&b'T')
-                && b.get(13) == Some(&b':') && b.get(16) == Some(&b':')
-                && b[..4].iter().all(|c| c.is_ascii_digit())
-                && b.iter().take(26).any(|&c| c == b'Z')
-        };
-        if is_head {
-            let time = raw.split_whitespace().next().unwrap_or("").to_string();
-            let body = raw[time.len()..].trim_start().to_string();
-            if let Some(c) = cur.take() {
-                entries.push(c);
-            }
-            cur = Some((time, body));
-        } else if let Some((_, body)) = cur.as_mut() {
-            if !raw.is_empty() {
-                body.push('\n');
-                body.push_str(raw);
+    let Ok(file) = std::fs::File::open(&log) else { return json!([]) };
+    parse_event_rows(std::io::BufReader::new(file)).unwrap_or_else(|_| json!([]))
+}
+
+// Return None at EOF, Some(true) for a discarded oversized physical line.
+// Keep at most a prefix of the line and consume the rest without allocating it.
+fn read_event_line(
+    reader: &mut impl std::io::BufRead,
+    line: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let mut seen = false;
+    let mut oversized = false;
+    // At the cap, one additional CR may be the first byte of CRLF. Track
+    // only that possibility, never an extra payload byte in the buffer.
+    let mut extra_cr = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(seen.then_some(oversized || extra_cr));
+        }
+        seen = true;
+        let delim = buf.iter().position(|&b| b == b'\n');
+        let len = delim.unwrap_or(buf.len());
+        let keep = len.min(EVENT_LINE_LIMIT - line.len());
+        line.extend_from_slice(&buf[..keep]);
+        if keep != len {
+            if !extra_cr && &buf[keep..len] == b"\r" {
+                extra_cr = true;
+            } else {
+                oversized = true;
             }
         }
+        reader.consume(len + usize::from(delim.is_some()));
+        if delim.is_some() {
+            // Equivalent to the ordinary LF/CRLF splitting used before.
+            if !oversized && !extra_cr && line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(oversized));
+        }
     }
-    if let Some(c) = cur.take() {
-        entries.push(c);
-    }
-    let mut out: Vec<Value> = vec![];
-    for (time, body) in entries.into_iter().rev().take(100).rev() {
+}
+
+fn parse_event_rows(mut reader: impl std::io::BufRead) -> std::io::Result<Value> {
+    // The timestamp ends at Z; a single whitespace separator is optional.
+    // Don't split at arbitrary spaces inside the event body.
+    let header = regex::Regex::new(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)\s?(.*)$").unwrap();
+    let mut last = std::collections::VecDeque::<(String, String, String)>::with_capacity(100);
+    let mut finish = |time: String, body: String| {
         let (en, zh) = match body.rfind(" | ") {
-            Some(i) => (body[..i].to_string(), body[i + 3..].to_string()),
-            None => (body.clone(), body.clone()),
+            Some(i) => (&body[..i], &body[i + 3..]),
+            None => (body.as_str(), body.as_str()),
         };
         if zh.trim().is_empty() || zh.trim() == "undefined" {
+            return;
+        }
+        let en = if en.trim() == "undefined" { zh } else { en };
+        // Filter empty/undefined parsed events before choosing the last
+        // 100 valid rows. Deduplication is deliberately after this cap.
+        if last.len() == 100 {
+            last.pop_front();
+        }
+        last.push_back((time, zh.to_string(), en.to_string()));
+    };
+    let mut cur = None::<(String, String)>;
+    let mut line = Vec::with_capacity(EVENT_LINE_LIMIT);
+    while let Some(oversized) = read_event_line(&mut reader, &mut line)? {
+        // Decode each complete physical line like the former UTF-8 decoder;
+        // invalid bytes in one line don't erase subsequent valid records.
+        let raw = String::from_utf8_lossy(&line);
+        if oversized {
+            // A new oversized header ends the preceding valid event. An
+            // oversized continuation invalidates its entire pending event.
+            // Never return a fragment as if it were a complete log record.
+            if header.is_match(&raw) {
+                if let Some((time, body)) = cur.take() {
+                    finish(time, body);
+                }
+            } else {
+                cur = None;
+            }
             continue;
         }
-        let en = if en.trim().is_empty() || en.trim() == "undefined" { zh.clone() } else { en };
-        out.push(json!({"time": time, "text": {"zh": zh, "en": en}}));
+        if let Some(captures) = header.captures(&raw) {
+            if let Some((time, body)) = cur.take() {
+                finish(time, body);
+            }
+            if captures[2].len() <= EVENT_BODY_LIMIT {
+                cur = Some((captures[1].to_string(), captures[2].to_string()));
+            }
+        } else if let Some((_, body)) = cur.as_mut() {
+            if !raw.is_empty() {
+                let len = body.len().saturating_add(1).saturating_add(raw.len());
+                if len > EVENT_BODY_LIMIT {
+                    cur = None;
+                } else {
+                    body.push('\n');
+                    body.push_str(&raw);
+                }
+            }
+        }
+    }
+    if let Some((time, body)) = cur {
+        finish(time, body);
     }
     let mut seen = std::collections::HashSet::new();
-    out.retain(|e| {
-        let k = format!("{}|{}", e["time"], e["text"]["zh"]);
-        seen.insert(k)
-    });
+    let mut out: Vec<_> = last.into_iter().filter_map(|(time, zh, en)| {
+        if !seen.insert((time.clone(), zh.clone())) {
+            return None;
+        }
+        Some(json!({"time": time, "text": {"zh": zh, "en": en}}))
+    }).collect();
+    // Stable timestamp ordering retains the file order for ties.
     out.sort_by(|a, b| a["time"].as_str().cmp(&b["time"].as_str()));
-    json!(out)
+    Ok(json!(out))
 }
 
 fn is_elevated() -> bool {
@@ -413,10 +580,9 @@ pub fn access(ctx: &Ctx) -> Value {
 }
 
 pub fn mod_queue_get(ctx: &Ctx) -> Value {
-    let queue = ctx.user_data.join("silver-mod-queue.json");
-    let items = read_json_file(&queue).filter(|v| v.is_array()).unwrap_or_else(|| json!([]));
-    let running = crate::process::find_process("SilverPalaceClient-Win64-Shipping.exe");
-    json!({"items": items, "applying": false, "gameRunning": running})
+    // The writer owns the queue's busy flags. Use the same projection instead
+    // of hardcoding an idle state when a job is applying or restarting.
+    crate::writes::queue::queue_get(ctx)
 }
 
 pub fn freecam_config(ctx: &Ctx) -> Value {
@@ -477,22 +643,106 @@ pub fn mod_overlay(args: &[Value]) -> Value {
 }
 
 fn decode_accelerator(key: &str) -> String {
-    let parts: Vec<&str> = key.split(',').collect();
-    if parts.len() < 4 {
-        return String::new();
+    // Display only. The packed renderer falls back to its default label when the
+    // supplied key has no overlay label. This does not bind or validate input.
+    const DEFAULT: &str = "Alt+O";
+    let mut fields = key.split(',').map(|field| {
+        field.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+    });
+    let raw = fields.next().unwrap_or_default();
+    if raw.len() > 3 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return DEFAULT.into();
     }
-    let vk: u32 = parts[0].trim().parse().unwrap_or(0);
-    let ctrl = parts.get(1).and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) != 0;
-    let shift = parts.get(2).and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) != 0;
-    let alt = parts.get(3).and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) != 0;
-    let ch = if (0x30..=0x39).contains(&vk) || (0x41..=0x5a).contains(&vk) {
-        char::from_u32(vk).map(|c| c.to_string()).unwrap_or_default()
-    } else {
-        format!("Key{}", vk)
+    let Ok(vk) = raw.parse::<u8>() else { return DEFAULT.into() };
+    let mut flags = [false; 3];
+    for (i, value) in fields.enumerate() {
+        let Some(flag) = flags.get_mut(i) else { return DEFAULT.into() };
+        match value {
+            "0" => (),
+            "1" => *flag = true,
+            _ => return DEFAULT.into(),
+        }
+    }
+    let [ctrl, shift, alt] = flags;
+    let label = match vk {
+        115 if alt => return DEFAULT.into(),
+        112..=135 => format!("F{}", vk - 111),
+        33 => "PageUp".into(),
+        34 => "PageDown".into(),
+        35 => "End".into(),
+        36 => "Home".into(),
+        45 => "Insert".into(),
+        32 if ctrl || alt => "Space".into(),
+        b'0'..=b'9' | b'A'..=b'Z' if ctrl || alt => char::from(vk).to_string(),
+        _ => return DEFAULT.into(),
     };
-    let mut mods = vec![];
-    if ctrl { mods.push("Ctrl"); }
-    if alt { mods.push("Alt"); }
-    if shift { mods.push("Shift"); }
-    if mods.is_empty() { ch } else { format!("{}+{}", mods.join("+"), ch) }
+    format!("{}{}{}{}", if ctrl { "Ctrl+" } else { "" },
+        if shift { "Shift+" } else { "" }, if alt { "Alt+" } else { "" }, label)
+}
+
+#[cfg(test)]
+mod fps_display_tests {
+    use super::*;
+
+    fn display(text: &str) -> Value {
+        fps_display_state(text, false)
+    }
+
+    #[test]
+    fn style_scale_is_selected_not_an_unrelated_overlay_key() {
+        let d = display("[STYLE]\nFPSScale=1.75\n[OVERLAY]\nFPSScale=2.25");
+        assert_eq!(d["fpsScale"], 1.75);
+        assert_eq!(display("[STYLE]\nFPSScale=99")["fpsScale"], 2.5);
+        assert_eq!(display("[STYLE]\nFPSScale=NaN")["fpsScale"], 1.0);
+    }
+
+    #[test]
+    fn finite_colors_and_rounded_opacity_only() {
+        let d = display("[STYLE]\nColFPSText=NaN,0.5,0.25,0.8");
+        assert_eq!(d["textColor"], "#ffe29c");
+        assert_eq!(d["textAlpha"], 1.0);
+        let d = display("[STYLE]\nColFPSText=1,0.5,0.25,NaN");
+        assert_eq!(d["textColor"], "#ff8040");
+        assert_eq!(d["textAlpha"], 1.0);
+        let d = display("[STYLE]\nColFPSText=1,0.5,0.25,0.555");
+        assert_eq!(d["textAlpha"], 0.56);
+        assert_eq!(
+            display("[STYLE]\nColFPSText=-0.5,1.2,0.5,0.1")["textColor"],
+            "#00ff80"
+        );
+        assert_eq!(
+            display("[STYLE]\nColFPSText=-0.5,1.2,0.5,0.1")["textAlpha"],
+            0.3
+        );
+    }
+
+    #[test]
+    fn mixed_case_bom_and_equal_keys_take_latest_value() {
+        let d=display("\u{feff}[sTyLe]\nfpsSCALE=1.3\nFPSScale=2.0\nColFPSText=1,1,1,1\n[ overlay ]\nshowfps=1\nShowFPS=0\nSHOWCLOCK=1");
+        assert_eq!(d["fpsScale"], 2.0);
+        assert_eq!(d["textColor"], "#ffffff");
+        assert_eq!(d["showFps"], false);
+        assert_eq!(d["showClock"], true);
+    }
+
+    #[test]
+    fn numeric_prefixes_match_electron_and_hotkeys_are_ascii() {
+        let d=display("[STYLE]\nFPSScale=1.65 ; comment\nColFPSText=1,.5,2.5e-1,0.6 # alpha\n[OVERLAY]\nFPSPosition=2 ; comment\n[INPUT]\nKeyFPS=١,0,0,0\nKeyFrametime=70,1,0,0");
+        assert_eq!(d["fpsScale"], 1.65);
+        assert_eq!(d["textColor"], "#ff8040");
+        assert_eq!(d["textAlpha"], 0.6);
+        assert_eq!(d["position"], 2);
+        assert_eq!(d["keyFps"], "0,0,0,0");
+        assert_eq!(d["keyFrametime"], "70,1,0,0");
+    }
+
+    #[test]
+    fn missing_fields_keep_safe_defaults() {
+        let d = display("");
+        assert_eq!(d["fpsScale"], 1.0);
+        assert_eq!(d["textColor"], "#ffe29c");
+        assert_eq!(d["textAlpha"], 1.0);
+        assert_eq!(d["showFps"], false);
+        assert_eq!(d["showScreenshotMsg"], true);
+    }
 }

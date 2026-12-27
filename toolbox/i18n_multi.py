@@ -13,6 +13,7 @@ Architecture (zero-risk, single source of truth):
 - Adds a compact Liquid Glass `EN | VI | 中文` segmented pill in TitleBar synced with
   localStorage("silvernia.ui.language"), both Zustand stores, main config, and <html lang>.
 """
+import hashlib
 import json
 import pathlib
 import re
@@ -325,7 +326,7 @@ def _bootstrap() -> str:
     return f"globalThis.__SP_EN={dump(_load_en_map())};\nglobalThis.__SP_X={dump(_load_extra())};\n{runtime}\n"
 
 
-LANG_SWITCHER_COMPONENT = r'''
+LEGACY_LANG_SWITCHER_COMPONENT = r'''
 function SpLangSwitcher() {
   const lang = useStore$1((s) => s.lang);
   const [open, setOpen] = reactExports.useState(false);
@@ -392,6 +393,26 @@ function SpLangSwitcher() {
   });
 }
 '''
+
+
+LANG_SWITCHER_COMPONENT = "\n" + (_HERE / "lang_switcher_ui.js").read_text("utf-8").strip() + "\n"
+
+
+def _upgrade_language_switcher(js: str, nl: str) -> str:
+    if 'function SpLangSwitcher(' not in js:
+        anc = 'function TitleBar() {'
+        if js.count(anc) != 1:
+            raise ValueError("Missing or duplicate TitleBar anchor")
+        return js.replace(anc, LANG_SWITCHER_COMPONENT.replace("\n", nl) + anc, 1)
+    old = LEGACY_LANG_SWITCHER_COMPONENT.strip().replace("\n", nl)
+    new = LANG_SWITCHER_COMPONENT.strip().replace("\n", nl)
+    if js.count("function SpLangSwitcher(") != 1:
+        raise ValueError("Duplicate language switcher")
+    if old in js:
+        js = js.replace(old, new, 1)
+    elif new not in js:
+        raise ValueError("Unrecognized language switcher; review before upgrading")
+    return js
 
 
 def apply_main(cjs: str) -> str:
@@ -667,8 +688,28 @@ def _wrap_custom_panels_with_t2(js: str) -> str:
     return js
 
 
+def _upgrade_account_date_locale(js: str) -> str:
+    """Change only the verified profile, expiry and rewards display formatter."""
+    signature = "function accountDate(value, lang) {"
+    start = js.find(signature)
+    if start < 0:
+        return js
+    end = js.find("\n}", start)
+    if end < 0 or js.find(signature, start + len(signature)) >= 0:
+        raise ValueError("Unrecognized account date formatter layout")
+    body = js[start:end + 2]
+    old = 'return new Date(local).toLocaleDateString(lang === "zh" ? "zh-CN" : "vi-VN");'
+    prior = "return new Date(local).toLocaleDateString(globalThis.__SP_LOC(lang));"
+    new = 'return new Date(local).toLocaleDateString(typeof globalThis.__SP_LOC === "function" ? globalThis.__SP_LOC(lang) : lang === "zh" ? "zh-CN" : "vi-VN");'
+    legacy = body.replace(new, old, 1).replace(prior, old, 1).replace("\r\n", "\n")
+    if hashlib.sha256(legacy.encode("utf-8")).hexdigest() != "4542419901c208da4b3b886ebc9b4f962104bcd5470d09e0fc27883d03313dcc":
+        raise ValueError("Unrecognized account date formatter; review before upgrading")
+    return js[:start] + body.replace(prior if prior in body else old, new, 1) + js[end + 2:]
+
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
     bootstrap = 'globalThis.__SP_EN=' not in js
+
+    js = _upgrade_account_date_locale(js)
 
     # 2. Upgrade useT, useT$1, pick$1, pick$2 and inline t2/zh/en pickers to 3-way resolution
     js = js.replace(
@@ -776,10 +817,7 @@ def apply_renderer(js: str, nl: str = "\r\n") -> str:
         js = js.replace(old_start, new_start, 1)
 
     # 6. Inject SpLangSwitcher & mount inside TitleBar (before TitleDownloads)
-    if 'function SpLangSwitcher(' not in js:
-        anc = 'function TitleBar() {'
-        assert anc in js, "i18n_multi TitleBar anchor not found"
-        js = js.replace(anc, LANG_SWITCHER_COMPONENT.replace("\n", nl) + anc, 1)
+    js = _upgrade_language_switcher(js, nl)
     if 'SpLangSwitcher, {}' not in js:
         dl_anc = '/* @__PURE__ */ jsxRuntimeExports.jsx(TitleDownloads,'
         tb_idx = js.find('function TitleBar() {')
