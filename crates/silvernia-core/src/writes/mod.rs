@@ -14,6 +14,7 @@ pub mod extra_install;
 pub mod toolbox_small;
 pub mod vichan;
 pub mod launch;
+pub mod loader;
 pub mod wsinstall;
 pub mod spf;
 pub mod gfx;

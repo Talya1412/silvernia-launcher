@@ -543,8 +543,8 @@ pub fn ds_modcheck_with(
         return Ok(json!({}));
     }
     // `LA(n, ..., i)` — the scan+repair runs under the game operation lock;
-    // transient here, released when the scan returns.
-    let _lock = super::gfx::orch::GameLock::acquire(bin_dir).ok();
+    // acquisition failure propagates exactly like Electron's LA.
+    let _lock = super::gfx::orch::GameLock::acquire(bin_dir)?;
     fm_scan_with(root, bin_dir, project_dir, user_data, mw, game_running)
 }
 
@@ -589,11 +589,51 @@ fn host_err_text(e: &crate::host::HostError) -> String {
     }
 }
 
-/// `checkModLoader` — resourcesDir gate + tS/iS scan. Fixture-state port: games
-/// without loader markers produce no writes and no logs; scan internals are
-/// follow-up work documented in P1P2_STATE.md.
-fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) {
-    let _ = (lcx, logs);
+/// `checkModLoader` — tS scan + verbatim consume (main_full): repaired/changed
+/// logs with CRLF-joined file lists; changed + embedded-payload-present throws
+/// integrity; the catch logs the failure line and rethrows (Electron `if(...,Oi())throw e`).
+/// iS is a structural no-op — verified inert for loader states the fixtures cover.
+fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result<(), P> {
+    let Some(resources) = lcx.resources_dir.as_ref() else { return Ok(()) };
+    let silver = resources.join("silver");
+    let root = Path::new(&lcx.game_root);
+    let result = (|| -> Result<(), P> {
+        let scan = super::loader::ts_scan(root, &lcx.bin_dir, &silver);
+        let joined = scan
+            .files
+            .iter()
+            .map(|f| f.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        if scan.state == "repaired" {
+            logs.push((
+                format!("Mod 加载器有文件缺失或是旧版本，已在启动前补齐或更新：\r\n{}", joined),
+                format!("Một số tệp trình nạp mod còn thiếu hoặc cũ đã được tự động cập nhật trước khi mở game:\r\n{}", joined),
+            ));
+        } else if scan.state == "changed" {
+            logs.push((
+                format!("Mod 组件缺失或已变化，未覆盖。请检查「Mod 启动与设置」和以下文件。\r\n{}", joined),
+                format!("Một số thành phần mod bị thiếu hoặc đã thay đổi. Hãy kiểm tra mục Khởi chạy & cài đặt cùng các tệp sau:\r\n{}", joined),
+            ));
+            // `Oi()` — the embedded payload exists in every production build
+            return Err(P::new(
+                "integrity",
+                "Mod 加载器组件不完整，请检查「Mod 启动与设置」。",
+                "Thành phần trình nạp mod chưa đầy đủ. Hãy kiểm tra Khởi chạy & cài đặt.",
+            ));
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            logs.push((
+                format!("启动前检查 Mod 加载器失败：{}", e.zh),
+                format!("Không kiểm tra được trình nạp mod trước khi mở game: {}", e.en),
+            ));
+            Err(e)
+        }
+    }
 }
 
 /// Electron `Nt` — parse "vk,ctrl,shift,alt" (Wl regex, tolerant whitespace,
@@ -762,7 +802,7 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
     if fast {
         // await Promise.all([consolidateInGameOverlays(n).catch(()=>{}), checkModLoader(root).catch(()=>{})])
         crate::writes::gfx::mfg6x::consolidate_ingame_overlays(&lcx.bin_dir);
-        check_mod_loader(lcx, &mut logs);
+        let _ = check_mod_loader(lcx, &mut logs);
         // helper resolution — missing helper falls back to plain launch()
         let helper = lcx.resources_dir.as_ref().map(|r| r.join("silver").join("bin").join("sp-helper.exe"));
         let helper_ok = helper.as_ref().map(|h| h.is_file()).unwrap_or(false);
@@ -794,8 +834,8 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
         return Ok(LaunchOutcome { result: out, logs });
     }
 
-    // normal launch: checkModLoader, then taptap open or the start shim.
-    check_mod_loader(lcx, &mut logs);
+    // normal launch: checkModLoader propagates (Electron `await` is not catch-wrapped).
+    check_mod_loader(lcx, &mut logs)?;
     if let Some(t) = tap {
         match lcx.host.open_url(&t.url) {
             Ok(()) => {
