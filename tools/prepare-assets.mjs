@@ -53,6 +53,18 @@ const preloadKey = 'out/preload/index.cjs';
 if (!renderer.length) { console.error('no out/renderer in asar'); process.exit(1); }
 if (!files.has(preloadKey)) { console.error('no preload in asar'); process.exit(1); }
 
+// Validate the 1.7.6.11 anchors before replacing the generated UI.
+const copyText = fs.readFileSync(path.join(repoRoot, 'toolbox', 'copy_text.js'), 'utf8');
+const matches = renderer.filter(k => k.endsWith('.js') && files.get(k).includes('async function spCopy('));
+if (matches.length !== 1) throw Error('Expected one clipboard renderer, found ' + matches.length);
+const [entry] = matches;
+const source = files.get(entry).toString('utf8');
+const start = source.indexOf('async function copyText(text) {');
+const end = source.indexOf('async function spCopy(');
+if (start < 0 || end <= start) throw Error('Unexpected clipboard helpers in ' + entry);
+const nl = source.includes('\r\n') ? '\r\n' : '\n';
+files.set(entry, Buffer.from(source.slice(0, start) + copyText.replace(/\r?\n/g, nl) + source.slice(end)));
+
 fs.rmSync(outDir, { recursive: true, force: true });
 for (const k of renderer) {
   const rel = k.slice('out/renderer/'.length);
@@ -167,6 +179,13 @@ for (const [rel, expect] of manifest) {
 }
 for (const rel of written.keys()) {
   if (!manifest.has(rel)) { console.error('produced file missing from manifest:', rel); bad++; }
+}
+if (bad) {
+  fs.rmSync(silverOut, { recursive: true, force: true });
+  console.error('silver payload verification failed — output removed');
+  process.exit(1);
+}
+console.log('silver payloads prepared:', written.size, 'files, all sha256-verified');
 
 // ---------- our own sp-helper build (not part of the sha manifest) ----------
 {
@@ -185,10 +204,3 @@ for (const rel of written.keys()) {
     console.error('WARNING: no sp-helper.exe build found (target/' + triple + '/{release,debug}); run cargo build --target ' + triple + ' --bin sp-helper — bin/sp-helper.exe NOT refreshed');
   }
 }
-}
-if (bad) {
-  fs.rmSync(silverOut, { recursive: true, force: true });
-  console.error('silver payload verification failed — output removed');
-  process.exit(1);
-}
-console.log('silver payloads prepared:', written.size, 'files, all sha256-verified');

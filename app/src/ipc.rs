@@ -51,12 +51,12 @@ registry!(
     "sp:toolbox:save-settings", Write, Ported;
     "sp:toolbox:set-frame-source", Write, Pending;
     "sp:toolbox:set-reshade-proxy", Write, Pending;
-    "sp:toolbox:set-freecam-dither", Write, Pending;
+    "sp:toolbox:set-freecam-dither", Write, Ported;
     "sp:toolbox:set-ray-tracing", Write, Ported;
     "sp:toolbox:set-low-latency", Write, Ported;
     "sp:toolbox:set-fast-boot", Write, Ported;
     "sp:toolbox:consolidate-ingame", Write, Ported;
-    "sp:toolbox:save-freecam-config", Write, Pending;
+    "sp:toolbox:save-freecam-config", Write, Ported;
     "sp:toolbox:install", Write, Ported;
     "sp:toolbox:recover", Write, Ported;
     "sp:toolbox:restore", Write, Ported;
@@ -115,6 +115,7 @@ registry!(
     "silver:launch-args-get", Read, Ported;
     "silver:fps-osd-get", Read, Ported;
     "silver:auto-repair-scan", Read, Ported;
+    "silver:auto-repair-export", Write, Ported;
     "silver:auto-repair-log", Read, Ported;
     "silver:security-status", Read, Ported;
     "silver:app-update-check", Read, Ported;
@@ -306,8 +307,14 @@ pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>)
             return Value::Null;
         }
         "silver:clipboard-write" => {
-            let text = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-            return match silvernia_core::clip::write_clipboard(&text) {
+            let text = args.first().and_then(Value::as_str).unwrap_or_default();
+            #[cfg(windows)]
+            let owner = app.get_webview_window("main")
+                .and_then(|window| window.hwnd().ok())
+                .map_or(0, |hwnd| hwnd.0 as isize);
+            #[cfg(not(windows))]
+            let owner = 0;
+            return match silvernia_core::clip::write_clipboard(owner, text) {
                 true => json!({"ok":true,"value":true}),
                 false => json!({"ok":false,"error":{"code":"clipboard","message":{"zh":"剪贴板写入失败。","en":"Không ghi được clipboard."}}}),
             };

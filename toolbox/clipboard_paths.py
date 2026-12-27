@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """Clipboard via main-process IPC (renderer permissions stay denied) and click-to-copy game paths."""
 
+from pathlib import Path
+
+COPY_TEXT = Path(__file__).with_name('copy_text.js').read_text(encoding='utf8')
+
 PRELOAD_SNIPPET = 'clipboardWrite:e=>s("silver:clipboard-write",e),'
 
 MAIN_HANDLERS = (
@@ -8,34 +12,7 @@ MAIN_HANDLERS = (
     'return m.clipboard.writeText(v),{ok:!0}});'
 )
 
-COPY_HELPERS = r'''async function copyText(text) {
-  try {
-    const r = await window.silver?.clipboardWrite?.(text);
-    if (r?.ok) return true;
-  } catch {
-  }
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-  }
-  try {
-    const el = document.createElement("textarea");
-    el.value = text;
-    el.style.position = "fixed";
-    el.style.opacity = "0";
-    document.body.appendChild(el);
-    el.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(el);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-async function spCopy(text, okMsg) {
+COPY_HELPERS = COPY_TEXT + r'''async function spCopy(text, okMsg) {
   const ok = await copyText(text);
   const lang = useStore.getState().lang;
   useStore.getState().showToast(ok ? "ok" : "warn", ok ? okMsg : globalThis.__SP_TR(lang, "无法复制。", "Không sao chép được."), 2400);
@@ -83,7 +60,13 @@ def apply_main(cjs: str) -> str:
 
 
 def apply_renderer(js: str, nl: str = "\r\n") -> str:
-    if 'function spCopy(' not in js:
+    if 'async function spCopy(' in js:
+        # Refresh the copy fallback in previously patched renderers, preserving
+        # localized toast and path components added later in the build.
+        start = js.index('async function copyText(text) {')
+        end = js.index('async function spCopy(', start)
+        js = js[:start] + COPY_TEXT.replace("\n", nl) + js[end:]
+    else:
         start = js.index('async function copyText(text) {')
         end = js.index('function shortDate(str) {', start)
         js = js[:start] + COPY_HELPERS.replace("\n", nl) + js[end:]

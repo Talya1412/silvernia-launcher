@@ -342,6 +342,49 @@ fn zed_regex(pattern: &str) -> Value {
     json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":[],"message":format!("Invalid string: must match pattern {}", pattern)})
 }
 
+/// `ed = z.object({token: z.string().regex(/^[a-f0-9]{64}$/), action: z.enum(["repair","skip"])}).strict()`
+/// — the optional launch-args validation at the IPC boundary. Returns the zod
+/// error envelope when the payload is present but malformed; None when valid/absent.
+fn validate_launch_ed(a0: &Value) -> Option<Value> {
+    if a0.is_null() {
+        return None;
+    }
+    let mut issues = Vec::new();
+    let Some(obj) = a0.as_object() else {
+        let received = if a0.is_string() { "string" } else if a0.is_number() { "number" } else if a0.is_boolean() { "boolean" } else if a0.is_array() { "array" } else { "unknown" };
+        issues.push(json!({"expected":"object","code":"invalid_type","path":[],"message":format!("Invalid input: expected object, received {}", received)}));
+        return Some(zod_issues_error(issues));
+    };
+    match obj.get("token") {
+        None => issues.push(json!({"expected":"string","code":"invalid_type","path":["token"],"message":"Invalid input: expected string, received undefined"})),
+        Some(t) => {
+            let ok = t.as_str().map(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())).unwrap_or(false);
+            if !ok {
+                let mut issue = zed_regex("/^[a-f0-9]{64}$/");
+                issue.as_object_mut().unwrap().insert("path".into(), json!(["token"]));
+                issues.push(issue);
+            }
+        }
+    }
+    match obj.get("action") {
+        None => issues.push(json!({"expected":"string","code":"invalid_type","path":["action"],"message":"Invalid input: expected string, received undefined"})),
+        Some(a) => {
+            let ok = a.as_str().map(|s| s == "repair" || s == "skip").unwrap_or(false);
+            if !ok {
+                issues.push(json!({"origin":"string","code":"invalid_value","values":["repair","skip"],"path":["action"],"message":"Invalid option: expected one of \"repair\"|\"skip\""}));
+            }
+        }
+    }
+    let extras: Vec<&String> = obj.keys().filter(|k| k.as_str() != "token" && k.as_str() != "action").collect();
+    if !extras.is_empty() {
+        let keys: Vec<Value> = extras.iter().map(|k| json!(k)).collect();
+        let list = extras.iter().map(|k| format!("\"{}\"", k)).collect::<Vec<_>>().join(", ");
+        let word = if extras.len() == 1 { "key" } else { "keys" };
+        issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized {}: {}", word, list)}));
+    }
+    if issues.is_empty() { None } else { Some(zod_issues_error(issues)) }
+}
+
 fn filter_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::host::Host, channel: &str, args: &[Value]) -> Option<Value> {
     use silvernia_core::writes::gfx::filterops as fo;
     let paths = gfx_paths(ctx);
@@ -599,6 +642,17 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         return gfx_dispatch(&env, &ctx, host, channel, &a0);
     }
     let v = match channel {
+        "silver:auto-repair-export" => {
+            let report = silvernia_core::repair::auto_repair_scan(&ctx);
+            silvernia_core::repair::auto_repair_export(&ctx, env!("CARGO_PKG_VERSION"), report)
+                .unwrap_or_else(|e| json!({
+                    "ok": false,
+                    "error": {"code":"io","message":{
+                        "zh": format!("无法导出诊断报告：{e}"),
+                        "en": format!("Không xuất được báo cáo chẩn đoán: {e}")
+                    }}
+                }))
+        }
         "silver:mod-meta-set" => engine::mod_meta_set(&env, &a0),
         "silver:mod-rename" => engine::mod_rename(&env, &a0),
         "silver:mod-bulk-action" => engine::mod_bulk_action(&env, &a0),
@@ -706,6 +760,11 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                 if let Some(game) = env.game.as_ref() {
                     silvernia_core::writes::gfx::mfg6x::consolidate_ingame_overlays(&game.bin_dir);
                 }
+            }
+            // `ed.optional().parse(r)` at the IPC boundary — zod parse failures
+            // surface as the issues-dump io envelope before any launch work.
+            if let Some(err) = validate_launch_ed(&a0) {
+                return Some(err);
             }
             let Some(game) = env.game.as_ref() else {
                 // MS.requireGame verbatim
@@ -865,25 +924,32 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             };
             silvernia_core::writes::gfx::shell_small::gh_star_repo(&env, host, &put_star)
         }
-                "sp:toolbox:set-freecam-dither" => {
-            let enabled = a0.as_bool().unwrap_or(false);
+        "sp:toolbox:set-freecam-dither" => {
+            use silvernia_core::writes::gfx::freecam;
             let Some(game) = env.game.as_ref() else {
-                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope());
             };
             let paths = gfx_paths(&ctx);
-            let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
-            let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
+            if !paths.resources_dir.is_dir() {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new(
+                    "missing-payload",
+                    "缺少内置资源目录，无法操作虚化自由视角。",
+                    "Không tìm thấy thư mục tài nguyên đi kèm.",
+                )
+                .envelope());
+            }
+            let Some(enable) = a0.as_bool() else {
+                return Some(silvernia_core::writes::gfx::dlss5::P::new(
+                    "invalid-input", "无效的开关值。", "Giá trị bật/tắt không hợp lệ.",
+                )
+                .envelope());
+            };
             let ev = filter_events();
-            match silvernia_core::writes::gfx::freecam::cm(&game.root, &paths.resources_dir, enabled, saved.as_deref(), &game.bin_dir) {
-                Ok(out) => {
-                    if !enabled {
-                        if let Some(si) = out.get("savedIni").and_then(|x| x.as_str()) {
-                            let mut patch = serde_json::Map::new();
-                            patch.insert("freeCamIni".into(), json!(si));
-                            silvernia_core::writes::gfx::game_sel::set_memo(&env.user_data, &game.root, &patch);
-                        }
-                    }
-                    if enabled {
+            match freecam::toggle_for_profile(
+                &game.root, &paths.resources_dir, &paths.data_dir, enable, env.game_running(),
+            ) {
+                Ok(_) => {
+                    if enable {
                         ev.log("已开启虚化自由视角，可在功能 Mod 中查看按键。", "Đã bật FreeCam & Chống mờ. Xem phím tắt chi tiết trong mục Mod chức năng.");
                     } else {
                         ev.log("已关闭虚化自由视角。", "Đã tắt FreeCam và Anti-Dither.");
@@ -894,26 +960,22 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             }
         }
         "sp:toolbox:save-freecam-config" => {
+            use silvernia_core::writes::gfx::freecam;
             let Some(game) = env.game.as_ref() else {
-                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope());
             };
-            let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
-            let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
+            let paths = gfx_paths(&ctx);
+            let resources = paths.resources_dir.is_dir().then_some(paths.resources_dir.as_path());
             let ev = filter_events();
-            match silvernia_core::writes::gfx::freecam::pm(&game.bin_dir, &a0, saved.as_deref()) {
-                Ok(out) => {
-                    if let Some(si) = out.get("savedIni").and_then(|x| x.as_str()) {
-                        let mut patch = serde_json::Map::new();
-                        patch.insert("freeCamIni".into(), json!(si));
-                        silvernia_core::writes::gfx::game_sel::set_memo(&env.user_data, &game.root, &patch);
-                    }
-                    let installed = out.get("config").and_then(|c| c.get("installed")).and_then(|x| x.as_bool()).unwrap_or(false);
+            match freecam::save_for_profile(&game.root, resources, &paths.data_dir, &a0) {
+                Ok(res) => {
+                    let installed = res.config.get("installed").and_then(|v| v.as_bool()).unwrap_or(false);
                     if installed {
                         ev.log("已保存虚化自由视角设置，游戏运行中约 0.2 秒内生效。", "Đã lưu thiết lập FreeCam và Anti-Dither. Trò chơi sẽ áp dụng sau khoảng 0,2 giây.");
                     } else {
                         ev.log("已保存虚化自由视角设置，开启后生效。", "Đã lưu thiết lập FreeCam và Anti-Dither. Các thay đổi sẽ có hiệu lực khi bạn bật tính năng này.");
                     }
-                    out.get("config").cloned().unwrap_or(out)
+                    res.config
                 }
                 Err(e) => e.envelope(),
             }
@@ -989,11 +1051,13 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         }
         "sp:toolbox:freecam-config" => {
             let Some(game) = env.game.as_ref() else {
-                return silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope().into();
+                return Some(silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先在首页选择《白银之城》游戏位置。", "Hãy chọn thư mục Silver Palace ở trang Chơi trước.").envelope());
             };
+            let paths = gfx_paths(&ctx);
             let memo = silvernia_core::writes::gfx::game_sel::memo_get(&env.user_data, &game.root);
             let saved = memo.get("freeCamIni").and_then(|x| x.as_str()).map(|s| s.to_string());
-            silvernia_core::writes::gfx::freecam::um(&game.bin_dir, saved.as_deref())
+            let resources = paths.resources_dir.is_dir().then_some(paths.resources_dir.as_path());
+            silvernia_core::writes::gfx::freecam::freecam_config_values(&game.root, resources, saved.as_deref())
         }
 "silver:proxy-dll-set" => {
             let mode = a0.get("mode").and_then(|v| v.as_str()).unwrap_or("").to_string();

@@ -1002,3 +1002,60 @@ pub fn auto_repair_log(ctx: &Ctx) -> Value {
     let entries: Vec<Value> = txt.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     json!(entries)
 }
+
+/// Persist an already collected scan. Keeping collection separate allows callers
+/// to supply a fixture report without inspecting the host during tests.
+pub fn auto_repair_export(ctx: &Ctx, version: &str, report: Value) -> std::io::Result<Value> {
+    write_repair_report(&ctx.user_data, version, report, &auto_repair_scan_iso())
+}
+
+fn write_repair_report(user_data: &Path, version: &str, report: Value, exported_at: &str) -> std::io::Result<Value> {
+    use std::io::Write;
+    let dir = user_data.join("silver").join("logs");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = exported_at.chars().take(19).map(|c| if c == ':' || c == '.' { '-' } else { c }).collect::<String>();
+    let summary = report.get("summary").cloned().unwrap_or(Value::Null);
+    let payload = json!({"version": version, "exportedAt": exported_at, "report": report});
+    let bytes = serde_json::to_vec_pretty(&payload).map_err(std::io::Error::other)?;
+    for suffix in 0u32.. {
+        let name = if suffix == 0 { format!("repair-report-{stamp}.json") } else { format!("repair-report-{stamp}-{suffix}.json") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(&bytes) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(json!({"path": path.to_string_lossy(), "summary": summary}));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn exports_fixture_report_without_clobbering_same_second() {
+        let root = std::env::temp_dir().join(format!("silvernia-repair-export-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let report = json!({"summary": {"ok": 1}, "items": [], "actions": []});
+        let timestamp = "2026-12-26T10:11:12.123Z";
+        let first = write_repair_report(&root, "2.0.0", report.clone(), timestamp).unwrap();
+        let second = write_repair_report(&root, "2.0.0", report.clone(), timestamp).unwrap();
+        let a = PathBuf::from(first["path"].as_str().unwrap());
+        let b = PathBuf::from(second["path"].as_str().unwrap());
+        assert_eq!(a.file_name().unwrap(), "repair-report-2026-12-26T10-11-12.json");
+        assert_ne!(a, b);
+        assert_eq!(first["summary"], report["summary"]);
+        for path in [a, b] {
+            let content: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(content, json!({"version": "2.0.0", "exportedAt": timestamp, "report": report}));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

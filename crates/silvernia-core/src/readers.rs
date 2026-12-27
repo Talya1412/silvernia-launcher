@@ -411,42 +411,18 @@ pub fn mod_queue_get(ctx: &Ctx) -> Value {
 }
 
 pub fn freecam_config(ctx: &Ctx) -> Value {
-    let Some(bin) = ctx.bin_dir() else {
+    let Some(game) = ctx.game.as_ref() else {
         return json!({"installed": false, "values": {}, "lastAntiDither": false});
     };
-    let dir = bin.join("ue4ss").join("Mods").join("FreeCamDither");
-    let ini_path = dir.join("freecam.ini");
-    let text = match std::fs::read_to_string(&ini_path) {
-        Ok(t) => t,
-        Err(_) => return json!({"installed": false, "values": {}, "lastAntiDither": false}),
-    };
-    let mut values = serde_json::Map::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(eq) = line.find('=') {
-            let key = line[..eq].trim().to_string();
-            let val = line[eq + 1..].trim();
-            let v = if val == "1" && (key == "anti_dither" || key == "keyboard_hook") {
-                json!(true)
-            } else if val == "0" && (key == "anti_dither" || key == "keyboard_hook") {
-                json!(false)
-            } else if let Ok(n) = val.parse::<i64>() {
-                json!(n)
-            } else if let Ok(f) = val.parse::<f64>() {
-                json!(f)
-            } else {
-                json!(val)
-            };
-            values.insert(key, v);
-        }
-    }
-    let last = std::fs::read_to_string(dir.join("dither_state.txt"))
-        .map(|s| s.trim() == "1" || s.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or_else(|_| values.get("anti_dither").and_then(|v| v.as_bool()).unwrap_or(false));
-    json!({"installed": true, "values": values, "lastAntiDither": last})
+    let paths = crate::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data);
+    let cfg = crate::writes::gfx::orch::MsConfig::load(&paths.data_dir);
+    let memo = cfg.memo(&game.root.to_string_lossy());
+    let saved_ini = memo.get("freeCamIni").and_then(Value::as_str);
+    crate::writes::gfx::freecam::freecam_config_values(
+        &game.root,
+        Some(&paths.resources_dir),
+        saved_ini,
+    )
 }
 
 pub fn agent_bridge_status(ctx: &Ctx) -> Value {
