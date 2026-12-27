@@ -527,23 +527,13 @@ impl HeldExt for &'static std::sync::Mutex<std::collections::HashSet<String>> {
 // ---------- atomic write (MA) ----------
 
 pub fn ma_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    // Routed through the shared atomic writer: the previous `.sp-<nanos>.tmp`
+    // sibling walked no ancestor chain and used no create_new guard.
+    crate::writes::engine::atomic_write(path, bytes)
 }
 
 pub fn ma_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::writes::engine::atomic_write(path, content.as_bytes())
 }
 
 /// reindent serde 2-space pretty json to 4-space (Electron stringify style).
@@ -591,12 +581,6 @@ pub fn encode_for_write(et: Option<&crate::edittext::EditText>, text: &str) -> V
 /// io/undecodable error envelope for a failed read.
 pub fn read_err_envelope(e: &crate::edittext::EditReadError) -> Value {
     crate::writes::engine::err_envelope("io", &format!("读取文件失败：{}", e), &format!("Không đọc được tệp: {}", e))
-}
-
-fn uuid_simple() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{:x}{:x}", nanos, std::process::id())
 }
 
 // ---------- dlss5 install status (wh.status) ----------

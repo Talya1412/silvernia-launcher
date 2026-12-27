@@ -353,6 +353,31 @@ fn validate_open_url(url: &str) -> HostResult<()> {
     Ok(())
 }
 
+/// Validate a path destined for explorer.exe: reject empty/control chars, UNC
+/// paths (\\server\share triggers outbound SMB/NTLM authentication or launches
+/// remote shares), flag injection on non-select paths, and comma/quote injection
+/// that can split the `/select,<path>` argument.
+fn validate_open_target_path(kind: &OpenTargetKind, path: &str) -> HostResult<()> {
+    if path.is_empty() || path.chars().any(|c| c.is_control()) {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // Reject UNC paths (\\server\share, //server/share) so explorer.exe never
+    // triggers outbound SMB/NTLM authentication or launches remote shares.
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // non-select paths are passed bare to explorer.exe: a leading '/' would be
+    // parsed as an explorer flag (flag injection), so reject it there.
+    if *kind != OpenTargetKind::ShowInFolder && path.starts_with('/') {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // ShowInFolder uses `/select,<path>`: commas or quotes can split explorer args.
+    if *kind == OpenTargetKind::ShowInFolder && (path.contains(',') || path.contains('"')) {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    Ok(())
+}
+
 /// PowerShell 5.1 single-quoted literal. Besides ASCII `'`, PowerShell also treats
 /// the Unicode curly single quotes U+2018/U+2019/U+201A/U+201B as string delimiters,
 /// so those are emitted as `'+[char]0xXXXX+'` concatenations to prevent breakout.
@@ -382,6 +407,7 @@ impl Host for RealHost {
     }
     fn open_target(&self, target: &OpenTarget) -> HostResult<()> {
         let path = target.path.to_string_lossy().to_string();
+        validate_open_target_path(&target.kind, &path)?;
         let args = match target.kind {
             OpenTargetKind::ShowInFolder => vec![format!("/select,{}", path)],
             _ => vec![path],

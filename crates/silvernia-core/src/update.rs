@@ -47,7 +47,9 @@ fn parse_authority_host(rest: &str) -> Result<String, String> {
 }
 
 fn assert_https_host(raw: &str) -> Result<String, String> {
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if raw.len() > 2048
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
         return Err("Blocked invalid update URL.".into());
     }
     let rest = raw
@@ -64,7 +66,10 @@ fn assert_https_host(raw: &str) -> Result<String, String> {
 
 fn resolve_update_redirect(current: &str, location: &str) -> Result<String, String> {
     let loc = location.trim();
-    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if loc.is_empty()
+        || loc.len() > 2048
+        || loc.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+    {
         return Err("Blocked invalid redirect location.".into());
     }
     if loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://")
@@ -304,6 +309,13 @@ pub fn app_update_prefs_set(ctx: &crate::readers::Ctx, patch: &Value) -> Value {
 // verification into the temp stage dir, then a detached PowerShell relaunch
 // script that waits for this process to exit before starting the new binary.
 
+fn is_symlink_or_reparse(p: &std::path::Path) -> bool {
+    crate::mods::is_reparse_point(p)
+        || std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+}
+
 pub fn stage_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("SilverniaLauncher-Update")
 }
@@ -311,7 +323,9 @@ pub fn stage_dir() -> std::path::PathBuf {
 /// `_suAssertHttpsHost` plus a loopback relaxation used ONLY by tests.
 fn assert_https_host_with(raw: &str, allow_loopback: bool) -> Result<String, String> {
     if allow_loopback {
-        if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if raw.len() > 2048
+            || raw.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`'))
+        {
             return Err("Blocked invalid update URL.".into());
         }
         if let Some(rest) = raw.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")).map(|_| &raw[7..]) {
@@ -350,13 +364,25 @@ pub fn app_update_download_with(
     let latest_ver = info.get("latestVersion").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let expected_sha = info.get("expectedSha").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
 
+    if crate::mods::has_reparse_ancestor_or_target(stage) {
+        return Err("Refusing to use symlink or junction update stage directory.".into());
+    }
     std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
     let target = stage.join(asset_name);
     let part = {
+        // Unpredictable pid-nanos part name: the previous fixed `<target>.part`
+        // path was pre-plantable as a symlink redirecting the download write.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut s = target.as_os_str().to_os_string();
-        s.push(".part");
+        s.push(format!(".part-{}-{}", std::process::id(), nanos));
         std::path::PathBuf::from(s)
     };
+    if is_symlink_or_reparse(&target) || is_symlink_or_reparse(&part) {
+        return Err("Refusing to write update binary through symlink.".into());
+    }
 
     let result = (|| -> Result<Value, String> {
         let mut resp = get_with_validated_redirects(&url, 300_000, None, allow_loopback)?;
@@ -374,7 +400,11 @@ pub fn app_update_download_with(
             return Err("Update binary exceeds 500 MB safety limit.".into());
         }
         let mut hasher = sha2::Sha256::new();
-        let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|e| e.to_string())?;
         let mut reader = resp.body_mut().as_reader();
         let mut buf = [0u8; 65536];
         let mut got: u64 = 0;
@@ -418,6 +448,13 @@ pub fn app_update_download_with(
             let exp12: String = expected_sha.chars().take(12).collect();
             let act12: String = actual_sha.chars().take(12).collect();
             return Err(format!("SHA-256 mismatch! Expected {}…, got {}…", exp12, act12));
+        }
+        // Re-check after the multi-second download: the .part file or target
+        // could have been swapped for a symlink mid-transfer (TOCTOU). Verify
+        // before the rename ever crosses a junction boundary.
+        if is_symlink_or_reparse(&target) || is_symlink_or_reparse(&part) {
+            let _ = std::fs::remove_file(&part);
+            return Err("Refusing to write update binary through symlink.".into());
         }
         if target.exists() {
             let _ = std::fs::remove_file(&target);

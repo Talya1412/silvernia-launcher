@@ -1361,6 +1361,12 @@ pub fn ue_deploy(game_root: &Path, bin_dir: &Path, res_dir: &Path, install: Opti
     if path_exists(&a) || path_exists(&o) {
         return Err("Phát hiện dấu vết cài đặt Everlight khác. Hãy kiểm tra trước.".to_string());
     }
+    // Walk the FULL ancestor chain — a junctioned Binaries/Win64 ancestor whose
+    // target already contains intermediate dirs would redirect the loader files
+    // outside the game tree.
+    if crate::mods::has_reparse_ancestor_or_target(&loader_dir) {
+        return Err("refusing to deploy through symlink/reparse point".to_string());
+    }
     let mut copied: Vec<PathBuf> = vec![];
     let result = (|| -> Result<(), String> {
         for (rel, dest) in files.iter().rev() {
@@ -1371,10 +1377,16 @@ pub fn ue_deploy(game_root: &Path, bin_dir: &Path, res_dir: &Path, install: Opti
             if path_exists(dest) {
                 return Err(format!("dest exists: {}", dest.display()));
             }
+            if crate::mods::is_reparse_point(&src)
+                || std::fs::symlink_metadata(&src).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+                || crate::mods::has_reparse_ancestor_or_target(dest)
+            {
+                return Err(format!("refusing to copy through symlink/reparse point: {}", dest.display()));
+            }
             std::fs::copy(&src, dest).map_err(|e| format!("copy {}: {}", rel, e))?;
             copied.push(dest.clone());
         }
-        std::fs::write(&a, marker_text()).map_err(|e| e.to_string())?;
+        crate::writes::engine::atomic_write(&a, marker_text().as_bytes()).map_err(|e| e.to_string())?;
         Ok(())
     })();
     if let Err(e) = result {

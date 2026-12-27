@@ -3,9 +3,23 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::path::Path;
 
+fn key_path_blocked(fp: &Path) -> bool {
+    if let Some(dir) = fp.parent() {
+        if crate::mods::is_reparse_point(dir) {
+            return true;
+        }
+    }
+    std::fs::symlink_metadata(fp)
+        .map(|m| m.file_type().is_symlink() || crate::mods::is_reparse_point(fp))
+        .unwrap_or(false)
+}
+
 /// `_secEncWrite(fp, raw)`: trim; empty -> delete file, saved:false.
 /// dpapi available -> "enc:"+base64; else plaintext, encrypted:false.
 pub fn sec_enc_write(fp: &Path, raw: &str) -> Value {
+    if key_path_blocked(fp) {
+        return json!({"saved": false, "encrypted": false});
+    }
     let val = raw.trim();
     if val.is_empty() {
         let _ = std::fs::remove_file(fp);

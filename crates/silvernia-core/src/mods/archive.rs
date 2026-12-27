@@ -230,8 +230,56 @@ pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
     Ok(Listing { kind: ArchiveKind::Folder, entries, encrypted: false })
 }
 
+/// Build an unpredictable temp sibling path for atomic single-entry extraction:
+/// the entry is streamed into this pid+nanos file (opened with `create_new`) and
+/// only swapped into `dest` after a post-extract reparse re-check, so a symlink
+/// planted at `dest` between the initial guard and the write cannot redirect it.
+fn unique_extract_tmp(dest: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = dest.file_name().and_then(|s| s.to_str()).unwrap_or("extract");
+    dest.with_file_name(format!(".{}.sp-ext-{}-{}.tmp", base, std::process::id(), nanos))
+}
+
+/// Atomically move an extracted temp file into `dest` after re-validating the
+/// destination ancestor chain (TOCTOU reparse re-check). Legitimate overwrite of
+/// an existing plain file is preserved; a symlink/reparse destination is refused.
+fn swap_extracted_tmp(tmp: &Path, dest: &Path) -> ModsResult<()> {
+    if super::has_reparse_ancestor_or_target(dest) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(ModsError::Unsafe(format!("refusing to extract into symlink/reparse destination: {}", dest.display())));
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        // Plain existing file: remove then rename so legitimate overwrites still work.
+        let _ = std::fs::remove_file(dest);
+    }
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(ModsError::Io(e.to_string()))
+        }
+    }
+}
+
 pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     let safe_rel = super::sanitize_rel(rel)?;
+    // refuse to write into or through a junction/symlink anywhere along dest's
+    // ancestor chain: a planted reparse point must not redirect the extraction.
+    {
+        let mut cur = Some(dest);
+        while let Some(p) = cur {
+            if std::fs::symlink_metadata(p)
+                .map(|m| m.file_type().is_symlink() || super::is_reparse_point(p))
+                .unwrap_or(false)
+            {
+                return Err(ModsError::Unsafe(format!("refusing to extract into reparse point: {}", dest.display())));
+            }
+            cur = p.parent();
+        }
+    }
     if source.is_dir() {
         let src = source.join(&safe_rel);
         if let Some(parent) = dest.parent() {
@@ -256,14 +304,25 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                         return Err(ModsError::TooLarge(format!("zip entry {} exceeds limit", rel)));
                     }
                     use std::io::Read;
-                    let mut out_f = std::fs::File::create(dest)?;
-                    let written = std::io::copy(&mut zf.take(MAX_UNPACKED.saturating_add(1)), &mut out_f)
-                        .map_err(|e| ModsError::Io(e.to_string()))?;
+                    let tmp = unique_extract_tmp(dest);
+                    let mut out_f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&tmp)?;
+                    let written = match std::io::copy(&mut zf.take(MAX_UNPACKED.saturating_add(1)), &mut out_f) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            drop(out_f);
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(ModsError::Io(e.to_string()));
+                        }
+                    };
                     drop(out_f);
                     if written > MAX_UNPACKED {
-                        let _ = std::fs::remove_file(dest);
+                        let _ = std::fs::remove_file(&tmp);
                         return Err(ModsError::TooLarge(format!("zip entry {} decompressed past limit", rel)));
                     }
+                    swap_extracted_tmp(&tmp, dest)?;
                     return Ok(());
                 }
             }
@@ -287,7 +346,12 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                             too_large = true;
                             return Ok(false);
                         }
-                        let mut out_f = match std::fs::File::create(dest) {
+                        let tmp = unique_extract_tmp(dest);
+                        let mut out_f = match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&tmp)
+                        {
                             Ok(f) => f,
                             Err(e) => {
                                 io_err = Some(e.to_string());
@@ -299,16 +363,24 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                             Ok(written) => {
                                 drop(out_f);
                                 if written > MAX_UNPACKED {
-                                    let _ = std::fs::remove_file(dest);
+                                    let _ = std::fs::remove_file(&tmp);
                                     too_large = true;
                                     return Ok(false);
                                 }
-                                found = true;
-                                return Ok(false);
+                                match swap_extracted_tmp(&tmp, dest) {
+                                    Ok(()) => {
+                                        found = true;
+                                        return Ok(false);
+                                    }
+                                    Err(e) => {
+                                        io_err = Some(e.to_string());
+                                        return Ok(false);
+                                    }
+                                }
                             }
                             Err(e) => {
                                 drop(out_f);
-                                let _ = std::fs::remove_file(dest);
+                                let _ = std::fs::remove_file(&tmp);
                                 io_err = Some(e.to_string());
                                 return Ok(false);
                             }

@@ -49,12 +49,39 @@ pub fn workshop_dismiss(ctx: &Ctx, args: &Value) -> Value {
         map.insert("channel".to_string(), json!("toolbox"));
     }
     // vS.save uses compact JSON.stringify via hA (not _wsWriteJson pretty).
-    let tmp = std::path::PathBuf::from(format!("{}.tmp", path.display()));
+    // Routed through the shared atomic writer: the previous predictable
+    // `<path>.tmp` sibling was pre-plantable as a symlink target.
     let ser = serde_json::to_string(&out).unwrap_or_default();
-    if std::fs::write(&tmp, &ser).is_err() || std::fs::rename(&tmp, &path).is_err() {
+    if crate::writes::engine::atomic_write(&path, ser.as_bytes()).is_err() {
         return super::err_vi("cache write failed");
     }
     json!(null)
+}
+
+/// Untrusted-URL gate for open-in-browser: only canonical http(s) URLs with a
+/// non-empty authority and no userinfo pass. Rejects overlong (>2048), backslash
+/// authority smuggling, embedded quotes, control/whitespace, and any
+/// scheme other than http/https (checked case-insensitively with the `//`
+/// separator, unlike the old `starts_with("http")` prefix test).
+fn is_safe_http_url(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > 2048
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\' || c == '"')
+    {
+        return false;
+    }
+    let rest = if let Some(r) = raw.get(..8).filter(|p| p.eq_ignore_ascii_case("https://")).map(|_| &raw[8..]) {
+        r
+    } else if let Some(r) = raw.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")).map(|_| &raw[7..]) {
+        r
+    } else {
+        return false;
+    };
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..auth_end];
+    // authority must be non-empty and carry no userinfo — `https://evil@trusted.com`
+    // would otherwise masquerade as trusted.com to a naive reader.
+    !auth.is_empty() && !auth.contains('@')
 }
 
 /// silver:workshop-open(id, src?): resolve the item's url and open it in the
@@ -95,7 +122,7 @@ pub fn workshop_open(ctx: &Ctx, args: &[Value], host: &dyn Host) -> Value {
             .or_else(|| item.get("pageUrl").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .or_else(|| item.get("gbModUrl").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .unwrap_or_default();
-        if !url.to_lowercase().starts_with("http") {
+        if !is_safe_http_url(&url) {
             url.clear();
         }
     }
@@ -117,6 +144,9 @@ pub fn workshop_open(ctx: &Ctx, args: &[Value], host: &dyn Host) -> Value {
             Some(u) if !u.is_empty() => url = u,
             _ => return super::err_vi("Liên kết tải đã hết hạn. Hãy làm mới kho mod."),
         }
+    }
+    if !is_safe_http_url(&url) {
+        return super::err_vi("Liên kết tải đã hết hạn. Hãy làm mới kho mod.");
     }
     match host.open_url(&url) {
         Ok(()) => json!(null),

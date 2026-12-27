@@ -166,6 +166,12 @@ fn tmp_sibling(dst: &Path) -> PathBuf {
 }
 
 fn ensure_parent(p: &Path) -> PR<()> {
+    // Walk the FULL ancestor chain before creating anything — a junctioned
+    // grandparent of the game Win64 dir would otherwise have the write land in
+    // the junction target outside the game tree.
+    if crate::mods::has_reparse_ancestor_or_target(p) {
+        return Err(P::new("unsafe-path", "拒绝写入符号链接路径。", "Từ chối ghi vào đường dẫn liên kết."));
+    }
     if let Some(par) = p.parent() {
         if !ga(par) {
             std::fs::create_dir_all(par).map_err(|e| io_p("mkdir", p, &e))?;

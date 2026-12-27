@@ -340,6 +340,12 @@ fn copy_dir(src: &Path, dst: &Path) -> ModsResult<()> {
     if super::is_reparse_point(src) {
         return Err(ModsError::Unsafe(format!("symlink in dir: {}", src.display())));
     }
+    // refuse to write into or through a symlink/junction: walk the FULL ancestor
+    // chain so a junctioned grandparent whose target already contains the child
+    // cannot redirect copied paks outside the intended tree.
+    if super::has_reparse_ancestor_or_target(dst) {
+        return Err(ModsError::Unsafe(format!("reparse point in dst: {}", dst.display())));
+    }
     std::fs::create_dir_all(dst)?;
     let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0usize)];
     while let Some((cur_src, cur_dst, depth)) = stack.pop() {

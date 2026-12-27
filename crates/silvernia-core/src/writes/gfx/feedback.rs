@@ -467,7 +467,11 @@ pub fn export_feedback_zip_in_layout(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     ));
     let write_result = (|| -> PR<()> {
-        let file = std::fs::File::create(&tmp).map_err(|e| io_err("create", &tmp, &e))?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| io_err("create", &tmp, &e))?;
         let mut zw = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in &entries {
@@ -480,6 +484,14 @@ pub fn export_feedback_zip_in_layout(
     if let Err(e) = write_result {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
+    }
+    if crate::mods::has_reparse_ancestor_or_target(out_zip) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(P::new(
+            "io",
+            format!("refusing to write feedback zip through symlink/reparse point: {}", out_zip.display()),
+            format!("refusing to write feedback zip through symlink/reparse point: {}", out_zip.display()),
+        ));
     }
     if let Err(e) = std::fs::rename(&tmp, out_zip) {
         let _ = std::fs::remove_file(&tmp);

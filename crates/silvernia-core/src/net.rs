@@ -248,7 +248,11 @@ fn cleanup_parts(dst: &Path) {
 /// are accepted; everything else is blocked.
 fn resolve_redirect_url(current: &str, location: &str) -> Result<String, String> {
     let loc = location.trim();
-    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if loc.is_empty()
+        || loc.len() > 2048
+        || loc.contains('\\')
+        || loc.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+    {
         return Err("redirect-blocked: invalid redirect location".into());
     }
     if loc.starts_with("https://") || loc.starts_with("http://") {
@@ -270,6 +274,12 @@ fn resolve_redirect_url(current: &str, location: &str) -> Result<String, String>
     Err(format!("redirect-blocked: unsupported redirect location: {}", loc))
 }
 
+/// Validate an HTTP header value for outbound requests: non-empty, bounded,
+/// and free of control characters (blocks CRLF header-splitting smuggling).
+fn valid_http_header_val(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 512 && !v.chars().any(|c| c.is_control())
+}
+
 /// One HTTP attempt. Ok((bytes written this attempt, etag)) or Err.
 fn attempt(
     opts: &DownloadOpts,
@@ -286,13 +296,19 @@ fn attempt(
         let mut req = agent.get(&cur_url);
         if cur_host == initial_host {
             for (k, v) in &opts.extra_headers {
-                req = req.header(k, v);
+                if !k.is_empty()
+                    && k.len() <= 128
+                    && !k.chars().any(|c| c.is_control() || c.is_whitespace())
+                    && valid_http_header_val(v)
+                {
+                    req = req.header(k, v);
+                }
             }
         }
         if have > 0 {
             req = req.header("Range", &format!("bytes={}-", have));
             if let Some(tag) = etag {
-                if !tag.is_empty() {
+                if valid_http_header_val(tag) {
                     req = req.header("If-Range", tag);
                 }
             }
@@ -422,6 +438,15 @@ pub fn download(opts: &DownloadOpts) -> Result<u64, String> {
     host_allowed(&opts.url)?;
     if opts.dst.as_os_str().is_empty() {
         return Err("empty destination".into());
+    }
+    // Walk the FULL ancestor chain — a junctioned grandparent whose target
+    // already contains the child directory would bypass a first-existing-ancestor
+    // check, silently redirecting the download into attacker-controlled space.
+    if crate::mods::has_reparse_ancestor_or_target(&opts.dst) {
+        return Err(format!(
+            "refusing to write through symlink/reparse point download destination: {}",
+            opts.dst.display()
+        ));
     }
     if let Some(parent) = opts.dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;

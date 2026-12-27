@@ -252,6 +252,51 @@ fn walkdir(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Remove a filesystem entry without ever deleting through a symlink or
+/// junction/reparse point: the link itself is unlinked, never its target.
+/// Directory trees are walked iteratively in post-order so a junction planted
+/// *inside* the tree cannot redirect the wipe — bare `remove_dir_all` would
+/// follow it and delete the attacker's target.
+pub(crate) fn safe_remove_entry(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || super::is_reparse_point(p) {
+                std::fs::remove_dir(p).or_else(|_| std::fs::remove_file(p))
+            } else if meta.is_dir() {
+                let mut stack: Vec<(std::path::PathBuf, bool)> = vec![(p.to_path_buf(), false)];
+                while let Some((dir, visited)) = stack.pop() {
+                    if visited {
+                        std::fs::remove_dir(&dir)?;
+                        continue;
+                    }
+                    stack.push((dir.clone(), true));
+                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                        for ent in rd.flatten() {
+                            let cp = ent.path();
+                            let cm = match std::fs::symlink_metadata(&cp) {
+                                Ok(m) => m,
+                                Err(_) => continue,
+                            };
+                            if cm.file_type().is_symlink() || super::is_reparse_point(&cp) {
+                                let _ = std::fs::remove_dir(&cp).or_else(|_| std::fs::remove_file(&cp));
+                            } else if cm.is_dir() {
+                                stack.push((cp, false));
+                            } else {
+                                let _ = std::fs::remove_file(&cp);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            } else {
+                std::fs::remove_file(p)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// move with a verified cross-volume fallback: rename when possible; otherwise
 /// copy, sha256-verify every file, then remove the source "atomically" — rename
 /// it to a sibling `.sp-tx-gone-*` marker and delete that best-effort. A crash
@@ -285,18 +330,10 @@ fn move_verified(from: &Path, to: &Path) -> std::io::Result<()> {
     ));
     // a stale marker from an earlier crash must not block the rename
     if gone.exists() {
-        if gone.is_dir() {
-            let _ = std::fs::remove_dir_all(&gone);
-        } else {
-            let _ = std::fs::remove_file(&gone);
-        }
+        let _ = safe_remove_entry(&gone);
     }
     std::fs::rename(from, &gone)?;
-    if gone.is_dir() {
-        let _ = std::fs::remove_dir_all(&gone);
-    } else {
-        let _ = std::fs::remove_file(&gone);
-    }
+    let _ = safe_remove_entry(&gone);
     Ok(())
 }
 
@@ -310,11 +347,7 @@ fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
             }
             if to.exists() {
                 // the backup move already captured the pre-state; clear the way
-                if to.is_dir() {
-                    std::fs::remove_dir_all(to)?;
-                } else {
-                    std::fs::remove_file(to)?;
-                }
+                safe_remove_entry(to)?;
             }
             move_verified(from, to)?;
         }
@@ -506,7 +539,7 @@ fn execute_ops(run: &TxRun, journal_path: &Path, backup_root: &Path, ops: &[FsOp
                 std::fs::rename(target, bp).or_else(|_| -> std::io::Result<()> {
                     if target.is_dir() {
                         copy_dir_into(target, bp).map_err(std::io::Error::other)?;
-                        std::fs::remove_dir_all(target)
+                        safe_remove_entry(target)
                     } else {
                         std::fs::copy(target, bp)?;
                         std::fs::remove_file(target)
@@ -585,7 +618,7 @@ fn post_commit_cleanup(run: &TxRun, backup_root: &Path, ops: &[FsOp]) -> ModsRes
     // or explicitly allow_replaced; disabled-file backups are hash-verified copies of
     // files that remain in the library.)
     if backup_root.exists() {
-        std::fs::remove_dir_all(backup_root)?;
+        safe_remove_entry(backup_root)?;
         prune_tx_parent(backup_root);
     }
     if let Some(e) = first_err {
@@ -743,7 +776,7 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
                     .or_else(|_| {
                         if bp.is_dir() {
                             copy_dir_into(bp, target).map_err(|e| std::io::Error::other(e.to_string()))?;
-                            std::fs::remove_dir_all(bp)
+                            safe_remove_entry(bp)
                         } else {
                             std::fs::copy(bp, target)?;
                             std::fs::remove_file(bp)
@@ -787,11 +820,7 @@ fn rollback_one(_seq: usize, kind: &str, target: &Path, pre: &Value, backup: Opt
 }
 
 fn remove_path(target: &Path) -> Result<(), String> {
-    if target.is_dir() {
-        std::fs::remove_dir_all(target).map_err(|e| format!("remove {}: {}", target.display(), e))
-    } else {
-        std::fs::remove_file(target).map_err(|e| format!("remove {}: {}", target.display(), e))
-    }
+    safe_remove_entry(target).map_err(|e| format!("remove {}: {}", target.display(), e))
 }
 
 // Crash recovery entry point: scan journals, finish committed cleanups (incl.
@@ -861,7 +890,7 @@ fn recover_one(journal_path: &Path, backup_volume_root: &Path, trash: &dyn Trash
             }
         }
         if backup_root.exists() {
-            let _ = std::fs::remove_dir_all(&backup_root);
+            let _ = safe_remove_entry(&backup_root);
         }
         prune_tx_parent(&backup_root);
         let _ = std::fs::remove_file(journal_path);

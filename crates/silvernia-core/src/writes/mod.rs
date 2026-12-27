@@ -20,7 +20,7 @@ pub mod spf;
 pub mod gfx;
 
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn read_json(path: &Path, default: Value) -> Value {
     match std::fs::read_to_string(path) {
@@ -30,21 +30,12 @@ pub fn read_json(path: &Path, default: Value) -> Value {
 }
 
 /// Electron `_wsWriteJson`: mkdir -p, write tmp, rename. Atomic on the same volume.
+/// Routed through the shared atomic writer: the previous `fp + ".tmp"` sibling
+/// name was fixed and pre-plantable as a symlink target, and the write walked no
+/// ancestor chain. `atomic_write` uses an unpredictable pid-nanos-seq temp name
+/// and refuses reparse-point ancestors/targets.
 pub fn write_json(path: &Path, val: &Value) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // Electron `_wsWriteJson` uses `fp + ".tmp"` exactly
-    let tmp = path_with_tmp_suffix(path);
-    std::fs::write(&tmp, serde_json::to_string_pretty(val)?)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-fn path_with_tmp_suffix(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_os_string();
-    s.push(".tmp");
-    PathBuf::from(s)
+    crate::writes::engine::atomic_write(path, serde_json::to_string_pretty(val)?.as_bytes())
 }
 
 /// Electron error shape: thrown Error with a Vietnamese-only message becomes

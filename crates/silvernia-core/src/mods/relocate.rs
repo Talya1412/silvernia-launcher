@@ -25,6 +25,12 @@ pub fn validate(game_root: &Path, target: &Path, current: &Path, settings_dir: &
     if !target.is_absolute() {
         return Err(ModsError::Invalid("Hãy chọn thư mục mod trên ổ đĩa cục bộ.".into()));
     }
+    // Walk the FULL ancestor chain — a junctioned grandparent whose target
+    // already contains the child directory would bypass a first-existing-ancestor
+    // check, silently redirecting the mod library into attacker-controlled space.
+    if super::has_reparse_ancestor_or_target(target) {
+        return Err(ModsError::Invalid("Hãy chọn thư mục mod trên ổ đĩa cục bộ.".into()));
+    }
     // gA: local real directory — create if missing, reject reparse points/files
     if lexists(target) {
         let md = std::fs::symlink_metadata(target).map_err(|e| ModsError::Io(e.to_string()))?;

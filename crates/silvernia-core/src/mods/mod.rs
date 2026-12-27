@@ -279,6 +279,26 @@ pub fn is_reparse_point(p: &std::path::Path) -> bool {
     }
 }
 
+/// True when `p` itself or any ancestor in its chain is a symlink or Windows
+/// junction/reparse point. Walks the entire ancestor chain without stopping
+/// at the first existing directory (which would miss a junctioned grandparent
+/// whose target already contains the child directory).
+pub fn has_reparse_ancestor_or_target(p: &std::path::Path) -> bool {
+    let mut cur = Some(p);
+    while let Some(c) = cur {
+        if c.as_os_str().is_empty() {
+            break;
+        }
+        if std::fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+            || is_reparse_point(c)
+        {
+            return true;
+        }
+        cur = c.parent();
+    }
+    false
+}
+
 #[cfg(test)]
 pub mod tests;
 #[cfg(test)]

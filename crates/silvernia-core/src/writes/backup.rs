@@ -303,7 +303,7 @@ pub fn backup_delete(ctx: &Ctx, args: &Value) -> Value {
     if !id_ok(id) {
         return super::err_vi("Mã bản sao lưu không hợp lệ.");
     }
-    let _ = std::fs::remove_dir_all(backup_root(ctx).join(id));
+    let _ = crate::mods::tx::safe_remove_entry(&backup_root(ctx).join(id));
     json!({ "ok": true, "items": list(ctx) })
 }
 

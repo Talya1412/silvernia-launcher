@@ -1029,8 +1029,25 @@ fn ts_slug() -> String {
     auto_repair_scan_iso().replace([':', '.'], "-")[..19].to_string()
 }
 
+/// Copy a file to a backup destination only when neither side crosses a
+/// symlink/reparse boundary anywhere in the ancestor chain.
+fn safe_copy_backup(src: &Path, dst: &Path) -> bool {
+    let src_bad = crate::mods::is_reparse_point(src)
+        || std::fs::symlink_metadata(src).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    if src_bad || crate::mods::has_reparse_ancestor_or_target(dst) {
+        return false;
+    }
+    std::fs::copy(src, dst).is_ok()
+}
+
 fn append_repair_log(user_data: &Path, entry: &Value) {
     let lp = user_data.join("silver").join("logs").join("auto-repair.log");
+    // never write the log through a symlink/junction anywhere in the chain —
+    // a junctioned user_data or silver dir would redirect the append outside
+    // the intended tree.
+    if crate::mods::has_reparse_ancestor_or_target(&lp) {
+        return;
+    }
     if let Some(parent) = lp.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1055,17 +1072,20 @@ pub fn save_rolling_config_backup(user_data: &Path, cfg: &Value) -> bool {
     }
     let pretty = serde_json::to_string_pretty(cfg).unwrap_or_default();
     let lg = user_data.join("silver").join("config.lastgood.json");
-    if let Some(p) = lg.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    if std::fs::write(&lg, &pretty).is_err() {
+    // routed through the shared atomic writer (junction/reparse-aware) and the
+    // user_data chain is verified up-front so a junctioned profile dir fails closed.
+    if crate::mods::has_reparse_ancestor_or_target(user_data)
+        || crate::writes::engine::atomic_write(&lg, pretty.as_bytes()).is_err()
+    {
         return false;
     }
     let bd = user_data.join("silver").join("backups");
     let _ = std::fs::create_dir_all(&bd);
     let bp = bd.join(format!("config-{}.json", ts_slug()));
-    if !bp.exists() {
-        let _ = std::fs::write(&bp, &pretty);
+    if !crate::mods::has_reparse_ancestor_or_target(&bd) {
+        if std::fs::symlink_metadata(&bp).is_err() {
+            let _ = crate::writes::engine::atomic_write(&bp, pretty.as_bytes());
+        }
     }
     if let Ok(rd) = std::fs::read_dir(&bd) {
         let mut names: Vec<String> = rd
@@ -1199,7 +1219,7 @@ pub fn auto_repair_run_with_running(ctx: &Ctx, opts: &Value, host: &dyn crate::h
         let mut fixed = false;
         if can_fix("config_backup") {
             if cfg_path.is_file() {
-                let _ = std::fs::copy(&cfg_path, cfg_path.with_file_name(format!("config.json.pre-repair-{}", ts)));
+                let _ = safe_copy_backup(&cfg_path, &cfg_path.with_file_name(format!("config.json.pre-repair-{}", ts)));
             }
             let cur_lang = cur_cfg.as_ref().and_then(|c| c.get("lang")).and_then(|v| v.as_str());
             let bak_lang = data.get("lang").and_then(|v| v.as_str());
@@ -1547,7 +1567,7 @@ pub fn auto_repair_run_with_running(ctx: &Ctx, opts: &Value, host: &dyn crate::h
                 if can_fix("reshade_ini") && !running {
                     if !raw.trim().is_empty() {
                         let bak = w.join(format!("ReShade.ini.bak-{}", ts));
-                        let _ = std::fs::copy(&ini_path, &bak);
+                        let _ = safe_copy_backup(&ini_path, &bak);
                     }
                     if issues.contains(&"empty") {
                         let snaps_dir = ctx.user_data.join("snapshots");
@@ -1682,7 +1702,7 @@ pub fn auto_repair_run_with_running(ctx: &Ctx, opts: &Value, host: &dyn crate::h
                 let mut all_ok = true;
                 let mut names: Vec<&str> = vec![];
                 for (nm, fp) in &bad_inis {
-                    let _ = std::fs::copy(fp, fp.with_file_name(format!("{}.bak-{}", nm, ts)));
+                    let _ = safe_copy_backup(fp, &fp.with_file_name(format!("{}.bak-{}", nm, ts)));
                     if let Ok(buf) = std::fs::read(fp) {
                         let cleaned: Vec<u8> = buf.into_iter().filter(|b| *b != 0).collect();
                         if std::fs::write(fp, &cleaned).is_ok() {

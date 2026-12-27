@@ -103,7 +103,7 @@ fn google_translate_vi(agent: &ureq::Agent, text: &str, sl: &str) -> Result<Stri
         trimmed.to_string()
     };
     let (protected, tokens) = protect_tokens(&pre);
-    let url = format!("{}&sl={}&q={}", translate_base(), sl, percent_encode(&protected));
+    let url = format!("{}&sl={}&q={}", translate_base(), percent_encode(sl), percent_encode(&protected));
     let mut last_err = String::new();
     for attempt in 0..3 {
         if attempt > 0 {
@@ -538,17 +538,34 @@ fn should_skip_translate(s: &str) -> bool {
         })
 }
 
+/// API keys are interpolated into HTTP request headers verbatim
+/// (`x-goog-api-key`, `apikey`). A key carrying CR/LF or other control/whitespace
+/// characters (corrupted or attacker-planted key file / env var) would smuggle
+/// additional headers or break the request, so only clean printable key material
+/// within a sane length bound is acceptable.
+fn valid_api_key_header(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 512
+        && !key.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn load_gemini_key(cache_path: &Path) -> Option<String> {
     if let Ok(k) = std::env::var("GEMINI_API_KEY") {
         let t = k.trim().to_string();
-        if t.len() >= 16 {
+        if t.len() >= 16 && valid_api_key_header(&t) {
             return Some(t);
         }
     }
     let key_file = cache_path.parent()?.join("gemini-api-key.txt");
+    // refuse to read a symlink/reparse/oversized key file: the key feeds an HTTP
+    // header, so a redirected or bloated file must never be trusted.
+    let md = std::fs::symlink_metadata(&key_file).ok()?;
+    if md.file_type().is_symlink() || crate::mods::is_reparse_point(&key_file) || !md.is_file() || md.len() > 16 * 1024 {
+        return None;
+    }
     let raw = fs::read_to_string(key_file).ok()?;
     let t = raw.trim().to_string();
-    if t.len() >= 16 && !t.chars().any(|c| c.is_whitespace()) {
+    if t.len() >= 16 && valid_api_key_header(&t) {
         Some(t)
     } else {
         None
@@ -1626,6 +1643,11 @@ pub fn download_nexus_mod(
     let key = api_key.trim();
     if key.is_empty() {
         return Err("NEXUS_KEY_REQUIRED".into());
+    }
+    // the key is sent verbatim in the `apikey` header on both Nexus requests —
+    // a key carrying control/whitespace would smuggle headers, so reject it here.
+    if !valid_api_key_header(key) {
+        return Err("Invalid Nexus API key.".into());
     }
     let agent = build_agent(120);
     let nexus_api = crate::testenv::var("SILVERNIA_NEXUS_API_BASE").unwrap_or_else(|| "https://api.nexusmods.com/v1".to_string());

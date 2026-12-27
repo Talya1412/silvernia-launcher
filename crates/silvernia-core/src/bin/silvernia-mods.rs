@@ -133,8 +133,79 @@ fn make_extractor(source: &Path) -> impl Fn(&str, &Path) -> ModsResult<()> + '_ 
     move |rel: &str, dest: &Path| silvernia_core::mods::archive::extract_one(source, rel, dest)
 }
 
+/// Build an unpredictable temp sibling path for atomic single-entry extraction.
+fn unique_extract_tmp(dest: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = dest.file_name().and_then(|s| s.to_str()).unwrap_or("extract");
+    dest.with_file_name(format!(".{}.sp-ext-{}-{}.tmp", base, std::process::id(), nanos))
+}
+
+/// Atomically move an extracted temp file into `dest` after re-validating the
+/// destination ancestor chain (TOCTOU reparse re-check).
+fn swap_extracted_tmp(tmp: &Path, dest: &Path) -> ModsResult<()> {
+    if silvernia_core::mods::has_reparse_ancestor_or_target(dest) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(ModsError::Unsafe(format!("refusing to extract into symlink/reparse destination: {}", dest.display())));
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        let _ = std::fs::remove_file(dest);
+    }
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(ModsError::Io(e.to_string()))
+        }
+    }
+}
+
+/// Guard against 7z argument injection on a single archive entry:
+/// - leading `@` triggers 7z listfile expansion (arbitrary local file read)
+/// - leading `-` could be misparsed as an option
+/// - `*` and `?` wildcards would extract multiple archive entries instead of one
+fn validate_7z_entry_arg(rel_fwd: &str) -> ModsResult<()> {
+    if rel_fwd.is_empty()
+        || rel_fwd.starts_with('@')
+        || rel_fwd.starts_with('-')
+        || rel_fwd.contains('*')
+        || rel_fwd.contains('?')
+        || rel_fwd.chars().any(|c| c.is_control())
+    {
+        return Err(ModsError::Unsafe(format!("unsafe archive entry argument: {}", rel_fwd)));
+    }
+    Ok(())
+}
+
+/// Copy an extracted artifact into the game tree only when it is a plain
+/// regular file within the global unpacked-size cap — 7z can materialize
+/// symlink entries even when extracting a single named member.
+fn copy_regular_bounded(src: &Path, dest: &Path) -> ModsResult<()> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() || silvernia_core::mods::is_reparse_point(src) || !meta.is_file() {
+        return Err(ModsError::Invalid("extracted entry is not a regular file".into()));
+    }
+    if meta.len() > silvernia_core::mods::MAX_UNPACKED {
+        return Err(ModsError::TooLarge(format!(
+            "extracted entry {} bytes exceeds {}",
+            meta.len(),
+            silvernia_core::mods::MAX_UNPACKED
+        )));
+    }
+    if silvernia_core::mods::has_reparse_ancestor_or_target(dest) {
+        return Err(ModsError::Unsafe(format!("refusing to copy into reparse point: {}", dest.display())));
+    }
+    std::fs::copy(src, dest)?;
+    Ok(())
+}
+
 pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     let safe_rel = silvernia_core::mods::sanitize_rel(rel)?;
+    if silvernia_core::mods::has_reparse_ancestor_or_target(dest) {
+        return Err(ModsError::Unsafe(format!("refusing to extract into reparse point: {}", dest.display())));
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -159,14 +230,25 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                         return Err(ModsError::TooLarge(format!("zip entry {} exceeds limit", rel)));
                     }
                     use std::io::Read;
-                    let mut out_f = std::fs::File::create(dest)?;
-                    let written = std::io::copy(&mut zf.take(max.saturating_add(1)), &mut out_f)
-                        .map_err(|e| ModsError::Io(e.to_string()))?;
+                    let tmp = unique_extract_tmp(dest);
+                    let mut out_f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&tmp)?;
+                    let written = match std::io::copy(&mut zf.take(max.saturating_add(1)), &mut out_f) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            drop(out_f);
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(ModsError::Io(e.to_string()));
+                        }
+                    };
                     drop(out_f);
                     if written > max {
-                        let _ = std::fs::remove_file(dest);
+                        let _ = std::fs::remove_file(&tmp);
                         return Err(ModsError::TooLarge(format!("zip entry {} decompressed past limit", rel)));
                     }
+                    swap_extracted_tmp(&tmp, dest)?;
                     found = true;
                     break;
                 }
@@ -202,13 +284,17 @@ fn extract_with_7z(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
         res.join("silver").join("bin").join("7z.exe"),
         res.join("bin").join("7z.exe"),
     ] {
-        if cand.is_file() {
+        let is_plain_file = std::fs::symlink_metadata(&cand)
+            .map(|m| !m.file_type().is_symlink() && !silvernia_core::mods::is_reparse_point(&cand) && m.is_file())
+            .unwrap_or(false);
+        if is_plain_file {
             exe = Some(cand);
             break;
         }
     }
     let exe = exe.ok_or_else(|| ModsError::Unsupported("7z.exe not bundled".into()))?;
     let rel_fwd = safe_rel.to_string_lossy().replace('\\', "/");
+    validate_7z_entry_arg(&rel_fwd)?;
     let out = std::process::Command::new(&exe)
         .args(["x", "-y", &format!("-o{}", tmp.display())])
         .arg("--")
@@ -226,7 +312,7 @@ fn extract_with_7z(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
         find_file_case(&tmp, &rel_native, &mut found);
         match found {
             Some(f) => {
-                std::fs::copy(&f, dest)?;
+                copy_regular_bounded(&f, dest)?;
                 return Ok(());
             }
             None => {
@@ -234,7 +320,7 @@ fn extract_with_7z(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
             }
         }
     }
-    std::fs::copy(&extracted, dest)?;
+    copy_regular_bounded(&extracted, dest)?;
     Ok(())
 }
 

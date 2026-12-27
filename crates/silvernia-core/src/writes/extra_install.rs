@@ -442,6 +442,49 @@ fn walk_xfiles(root: &Path) -> Vec<XFile> {
     out
 }
 
+/// Remove a directory entry without ever traversing a junction/symlink.
+/// A bare `remove_dir_all` would recurse through any junction planted *inside*
+/// the tree and wipe the attacker's target, so nested entries are unlinked with
+/// an iterative post-order walk instead of recursive descent.
+fn safe_remove_dir_entry(p: &Path) {
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    if meta.file_type().is_symlink() || crate::mods::is_reparse_point(p) {
+        let _ = std::fs::remove_dir(p).or_else(|_| std::fs::remove_file(p));
+        return;
+    }
+    if !meta.is_dir() {
+        let _ = std::fs::remove_file(p);
+        return;
+    }
+    let mut stack: Vec<(std::path::PathBuf, bool)> = vec![(p.to_path_buf(), false)];
+    while let Some((dir, visited)) = stack.pop() {
+        if visited {
+            let _ = std::fs::remove_dir(&dir);
+            continue;
+        }
+        stack.push((dir.clone(), true));
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let cp = ent.path();
+                let cm = match std::fs::symlink_metadata(&cp) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if cm.file_type().is_symlink() || crate::mods::is_reparse_point(&cp) {
+                    let _ = std::fs::remove_dir(&cp).or_else(|_| std::fs::remove_file(&cp));
+                } else if cm.is_dir() {
+                    stack.push((cp, false));
+                } else {
+                    let _ = std::fs::remove_file(&cp);
+                }
+            }
+        }
+    }
+}
+
 /// `_wsInstallExtraFromPath(gameDir, srcPath, displayTitle, autoEnable, workshopModId)`.
 /// Returns `{item, updated, queued}`; enable/deploy goes through the existing
 /// extra_set_enabled in engine.rs; game-running enable goes to the queue.
@@ -543,15 +586,15 @@ pub fn install_extra_from_path(
         let stage_dir = extra_root.join(format!(".{}.stage-{}", id, pid));
         let old_dir = extra_root.join(format!(".{}.old-{}", id, pid));
         // best-effort cleanup of leftovers from a previously crashed install
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        let _ = std::fs::remove_dir_all(&old_dir);
+        safe_remove_dir_entry(&stage_dir);
+        safe_remove_dir_entry(&old_dir);
         std::fs::create_dir_all(&stage_dir).map_err(|e| ModsError::Io(e.to_string()))?;
         // if anything below errors out, the stage dir is removed and the
         // existing store_dir is never touched.
         struct StageCleanup(PathBuf);
         impl Drop for StageCleanup {
             fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
+                safe_remove_dir_entry(&self.0);
             }
         }
         let _stage_guard = StageCleanup(stage_dir.clone());
@@ -591,7 +634,7 @@ pub fn install_extra_from_path(
             return Err(ModsError::Io(format!("store swap in: {}", e)));
         }
         if had_old {
-            let _ = std::fs::remove_dir_all(&old_dir);
+            safe_remove_dir_entry(&old_dir);
         }
         // re-read list because extra_set_enabled may have written it
         let mut list2 = crate::writes::engine::read_json_or(&list_file, json!([]));
@@ -630,7 +673,7 @@ pub fn install_extra_from_path(
         }
         Ok(json!({"item": final_item, "updated": updated, "queued": queued}))
     })();
-    let _ = std::fs::remove_dir_all(&tmp);
+    safe_remove_dir_entry(&tmp);
     result
 }
 

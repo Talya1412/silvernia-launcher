@@ -28,6 +28,29 @@ fn sha256_file(p: &Path) -> String {
     crate::status::sha256_file(p)
 }
 
+fn is_symlink_or_reparse(p: &Path) -> bool {
+    crate::mods::is_reparse_point(p)
+        || std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// Copy one payload file into the game tree, refusing any symlink/reparse
+/// source or destination ancestor. A junctioned grandparent of the Win64 dir
+/// would otherwise redirect the copy into attacker-controlled space.
+fn copy_file_guarded(src: &Path, dst: &Path) -> PR<()> {
+    if is_symlink_or_reparse(src) || crate::mods::has_reparse_ancestor_or_target(dst) {
+        return Err(super::dlss5::P::new(
+            "io",
+            format!("refusing to copy through symlink/reparse point: {}", dst.display()),
+            format!("refusing to copy through symlink/reparse point: {}", dst.display()),
+        ));
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| super::dlss5::io_p("mkdir", parent, &e))?;
+    }
+    std::fs::copy(src, dst).map_err(|e| super::dlss5::io_p("copy", dst, &e))?;
+    Ok(())
+}
+
 pub fn utc_timestamp_14() -> String {
     iso_ts14()
 }
@@ -348,9 +371,22 @@ fn backup_phase(game_root: &Path, payload: &[String], payload_src: &Path) -> PR<
     let mut backed_up: Vec<String> = vec![];
     let mut added: Vec<String> = vec![];
     std::fs::create_dir_all(&dir).map_err(|e| super::dlss5::io_p("mkdir", &dir, &e))?;
+    // The backup root lives inside the game tree; refuse it when junctioned so
+    // backed-up bytes never land outside the intended tree.
+    if crate::mods::has_reparse_ancestor_or_target(&dir) {
+        return Err(super::dlss5::io_p("mkdir", &dir, &std::io::Error::other("reparse point in backup path")));
+    }
     for rel in payload {
         let target = join_rel(game_root, rel);
         if file_exists(&target) {
+            // never read backup bytes through a planted symlink in the game tree
+            if is_symlink_or_reparse(&target) {
+                return Err(super::dlss5::P::new(
+                    "io",
+                    format!("refusing to back up through symlink/reparse point: {}", target.display()),
+                    format!("refusing to back up through symlink/reparse point: {}", target.display()),
+                ));
+            }
             let bk = join_rel(&dir, rel);
             if let Some(parent) = bk.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -369,6 +405,13 @@ fn backup_phase(game_root: &Path, payload: &[String], payload_src: &Path) -> PR<
     ] {
         let target = join_rel(game_root, extra);
         if file_exists(&target) {
+            if is_symlink_or_reparse(&target) {
+                return Err(super::dlss5::P::new(
+                    "io",
+                    format!("refusing to back up through symlink/reparse point: {}", target.display()),
+                    format!("refusing to back up through symlink/reparse point: {}", target.display()),
+                ));
+            }
             let bk = join_rel(&dir, extra);
             if let Some(parent) = bk.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -404,10 +447,7 @@ pub fn install_files(ctx: &MfgCtx) -> PR<()> {
     for rel in &files {
         let src = join_rel(&payload_dir, rel);
         let dst = join_rel(ctx.game_root, rel);
-        if let Some(parent) = dst.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        std::fs::copy(&src, &dst).map_err(|e| super::dlss5::io_p("copy", &dst, &e))?;
+        copy_file_guarded(&src, &dst)?;
     }
     // ReShade.ini surgery
     let reshade = ctx.bin_dir.join("ReShade.ini");
@@ -528,10 +568,7 @@ pub fn uninstall(ctx: &MfgCtx) -> PR<()> {
                 let src = join_rel(Path::new(&dir_str), h);
                 let dst = join_rel(ctx.game_root, h);
                 if file_exists(&src) {
-                    if let Some(parent) = dst.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| super::dlss5::io_p("mkdir", parent, &e))?;
-                    }
-                    std::fs::copy(&src, &dst).map_err(|e| super::dlss5::io_p("copy", &dst, &e))?;
+                    copy_file_guarded(&src, &dst)?;
                 }
             }
         }
