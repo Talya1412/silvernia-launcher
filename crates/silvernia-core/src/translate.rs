@@ -257,6 +257,15 @@ fn read_gemini_key(ctx: &crate::readers::Ctx) -> String {
 }
 
 fn gemini_translate(txt: &str, key: &str, tl: &str) -> String {
+    // The key is interpolated into the `?key=` query parameter. A key carrying
+    // control/whitespace (e.g. corrupted or attacker-planted gemini-api-key.txt)
+    // would corrupt the request URL, so reject control/whitespace and oversize keys.
+    if key.is_empty()
+        || key.len() > 512
+        || key.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return String::new();
+    }
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key={}",
         urlenc(key)
@@ -288,14 +297,29 @@ fn urlenc(s: &str) -> String {
     out
 }
 
-fn gtx_translate(text: &str, sl: &str, tl: &str) -> Option<String> {
+fn gtx_url(text: &str, sl: &str, tl: &str) -> Option<String> {
     fn gl(l: &str) -> &str { if l == "zh" { "zh-CN" } else { l } }
-    let url = format!(
+    // sl/tl come from the caller's IPC args and are interpolated into the query
+    // string. Percent-encode them like the text and reject control/whitespace or
+    // overlong values so a crafted lang tag cannot break out of the parameter.
+    for l in [sl, tl] {
+        if l.is_empty()
+            || l.len() > 32
+            || l.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return None;
+        }
+    }
+    Some(format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
-        gl(sl),
-        gl(tl),
+        urlenc(gl(sl)),
+        urlenc(gl(tl)),
         urlenc(text)
-    );
+    ))
+}
+
+fn gtx_translate(text: &str, sl: &str, tl: &str) -> Option<String> {
+    let url = gtx_url(text, sl, tl)?;
     let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_millis(6500))).build().new_agent();
     let mut resp = agent.get(&url).header("User-Agent", "Mozilla/5.0").call().ok()?;
     if resp.status() != 200 {
@@ -479,6 +503,38 @@ mod tests {
         assert!(!has_letters("1234"));
         assert!(!has_letters("ab"));
         assert!(has_letters("中文测试"));
+    }
+
+    #[test]
+    fn gtx_url_validates_lang_tags_and_encodes() {
+        // valid lang tags produce an encoded url
+        let u = gtx_url("hello world", "en", "vi").expect("valid url");
+        assert!(u.contains("sl=en"), "got: {}", u);
+        assert!(u.contains("tl=vi"), "got: {}", u);
+        assert!(u.contains("q=hello%20world"), "text encoded, got: {}", u);
+        // zh maps to zh-CN
+        let u = gtx_url("x", "en", "zh").expect("zh url");
+        assert!(u.contains("tl=zh-CN"), "got: {}", u);
+        // control/whitespace lang tags rejected
+        assert!(gtx_url("x", "en\r\n", "vi").is_none(), "control in sl");
+        assert!(gtx_url("x", "en", "vi vi").is_none(), "whitespace in tl");
+        // empty / overlong rejected
+        assert!(gtx_url("x", "", "vi").is_none(), "empty sl");
+        assert!(gtx_url("x", &"e".repeat(33), "vi").is_none(), "overlong sl");
+        // boundary: 32 chars accepted
+        assert!(gtx_url("x", &"e".repeat(32), "vi").is_some(), "32-char sl accepted");
+    }
+
+    #[test]
+    fn gemini_key_guard_rejects_control_whitespace_and_oversize() {
+        // The guard is the first thing in gemini_translate; invalid keys must bail
+        // to empty before any network work. Valid-shape keys pass the guard (the
+        // network call itself fails offline, which is fine — we only assert the
+        // guard does not panic and returns a String).
+        assert_eq!(gemini_translate("hi", "", "vi"), "", "empty key");
+        assert_eq!(gemini_translate("hi", &"k".repeat(513), "vi"), "", "oversize key");
+        assert_eq!(gemini_translate("hi", "key\r\nX-Injected: 1", "vi"), "", "CRLF key");
+        assert_eq!(gemini_translate("hi", "key with space", "vi"), "", "whitespace key");
     }
 
     #[test]

@@ -788,6 +788,12 @@ fn build_status() -> Value {
     let bridge_live = bridge.as_ref().and_then(|b| {
         let port = b.get("port").and_then(|x| x.as_u64())?;
         let token = b.get("token").and_then(|x| x.as_str())?;
+        if !(1..=65535).contains(&port) {
+            return None;
+        }
+        if !valid_bridge_token(token) {
+            return None;
+        }
         let url = format!("http://127.0.0.1:{}/v1/health", port);
         let cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(800))).build();
         let ag = ureq::Agent::new_with_config(cfg);
@@ -948,11 +954,38 @@ fn graphics_set(args: &[String]) -> Result<Value, String> {
     Ok(json!({ "ok": true, "changed": changed, "graphics": build_graphics_get() }))
 }
 
+fn valid_bridge_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 512
+        && !token.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_bridge_route(route: &str) -> bool {
+    route.starts_with('/')
+        && route.len() <= 512
+        && !route.contains('\\')
+        && !route.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn call_bridge(method: &str, route: &str, body: Option<Value>) -> Result<Value, String> {
     let st = read_json_safe(&bridge_state_path())
         .ok_or("Agent Bridge is offline (is Silvernia Launcher running with Agent Bridge enabled?).")?;
     let port = st.get("port").and_then(|x| x.as_u64()).ok_or("Invalid bridge port.")?;
     let token = st.get("token").and_then(|x| x.as_str()).ok_or("Invalid bridge token.")?;
+    // Validate before use: the token is read from agent-bridge.json (writable by any
+    // local process) and is interpolated into an Authorization header — a token with
+    // embedded CR/LF would smuggle extra headers. The route is formatted raw into the
+    // URL; anything not starting with '/' or containing whitespace/control/backslash
+    // could break out of the loopback path or inject a query/authority.
+    if !(1..=65535).contains(&port) {
+        return Err("Invalid bridge port.".into());
+    }
+    if !valid_bridge_token(token) {
+        return Err("Invalid bridge token.".into());
+    }
+    if !valid_bridge_route(route) {
+        return Err("Invalid bridge route.".into());
+    }
     let url = format!("http://127.0.0.1:{}{}", port, route);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))

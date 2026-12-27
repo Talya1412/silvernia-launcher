@@ -51,8 +51,24 @@ fn wd_url<'a, T: Wd<'a>>(v: T) -> String {
     wd_url_str(&s)
 }
 
-fn wd_url_str(s: &str) -> String {
-    if s.starts_with("https://") { s.to_string() } else { String::new() }
+pub(crate) fn wd_url_str(s: &str) -> String {
+    // Hardened: the previous bare `starts_with("https://")` accepted userinfo
+    // smuggling (`https://good.com@evil.com/x`), empty authorities, embedded
+    // whitespace/control chars, quotes, backslashes, and arbitrarily long URLs —
+    // all of which the webview would then navigate to or display as a trusted
+    // download/avatar/image link. Anything suspicious sanitizes to empty.
+    if s.len() > 2048 || !s.starts_with("https://") {
+        return String::new();
+    }
+    if s.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`')) {
+        return String::new();
+    }
+    let rest = &s["https://".len()..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return String::new();
+    }
+    s.to_string()
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -1124,5 +1140,28 @@ mod tests {
         let v = json!("<p>line1</p><p>line2<br>line3</p>");
         assert_eq!(wd_text(&v), "line1\nline2\nline3");
         assert_eq!(wd_plain_html(&json!("a<b>\nc")), "a&lt;b&gt;<br>c");
+    }
+
+    #[test]
+    fn wd_url_str_rejects_smuggling_userinfo_controls_and_oversize() {
+        // valid https url passes verbatim
+        assert_eq!(wd_url_str("https://gamebanana.com/mods/1"), "https://gamebanana.com/mods/1");
+        // non-https rejected
+        assert_eq!(wd_url_str("http://gamebanana.com/x"), "");
+        // empty authority rejected
+        assert_eq!(wd_url_str("https://"), "");
+        assert_eq!(wd_url_str("https:///path"), "");
+        // userinfo smuggling rejected
+        assert_eq!(wd_url_str("https://good.com@evil.com/x"), "");
+        // backslash smuggling rejected
+        assert_eq!(wd_url_str("https://evil.com\\good.com/x"), "");
+        // control chars and whitespace rejected
+        assert_eq!(wd_url_str("https://a.com/x\r\n"), "");
+        assert_eq!(wd_url_str("https://a.com/x y"), "");
+        // quote injection rejected
+        assert_eq!(wd_url_str("https://a.com/\"x"), "");
+        // oversize rejected (2049 chars)
+        let long = format!("https://a.com/{}", "x".repeat(2048));
+        assert_eq!(wd_url_str(&long), "");
     }
 }

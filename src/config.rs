@@ -64,13 +64,92 @@ pub fn load_prefs() -> AppPreferences {
         .unwrap_or_default()
 }
 
-pub fn save_prefs(prefs: &AppPreferences) -> Result<(), String> {
-    let p = prefs_path();
+#[cfg(windows)]
+pub(crate) fn is_reparse_point_cfg(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    fs::symlink_metadata(p)
+        .map(|m| m.file_attributes() & 0x400 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_reparse_point_cfg(p: &Path) -> bool {
+    fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+pub(crate) fn safe_write_file(p: &Path, data: &[u8]) -> Result<(), String> {
+    // Walk the full ancestor chain — a junctioned grandparent directory would
+    // otherwise be silently traversed by create_dir_all, redirecting the write.
+    {
+        let mut cur = Some(p);
+        while let Some(c) = cur {
+            let is_sym = fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+            if is_sym || is_reparse_point_cfg(c) {
+                return Err(format!("Refusing to write through symlink or reparse point: {}", c.display()));
+            }
+            cur = c.parent();
+        }
+    }
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    if let Ok(md) = fs::symlink_metadata(p) {
+        if md.file_type().is_symlink() || is_reparse_point_cfg(p) {
+            return Err(format!("Refusing to overwrite symlink: {}", p.display()));
+        }
+    }
+    static TMP_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = p.with_file_name(format!("{}.{}.{}.{}.tmp", fname, std::process::id(), nanos, seq));
+    if let Ok(md) = fs::symlink_metadata(&tmp) {
+        if md.file_type().is_symlink() || is_reparse_point_cfg(&tmp) {
+            return Err(format!("Refusing to write temp symlink: {}", tmp.display()));
+        }
+    }
+    {
+        use std::io::Write as _;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = f.write_all(data) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+    }
+    // Re-walk the ancestor chain immediately before the rename: a junction swapped
+    // in during the write must not redirect the final rename target (TOCTOU guard).
+    {
+        let mut cur = Some(p);
+        while let Some(c) = cur {
+            let is_sym = fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+            if is_sym || is_reparse_point_cfg(c) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("Refusing to write through symlink or reparse point: {}", c.display()));
+            }
+            cur = c.parent();
+        }
+    }
+    if let Err(e) = fs::rename(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+pub fn save_prefs(prefs: &AppPreferences) -> Result<(), String> {
+    let p = prefs_path();
     let body = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-    fs::write(p, body).map_err(|e| e.to_string())
+    safe_write_file(&p, body.as_bytes())
 }
 
 #[derive(Debug, Clone)]
@@ -290,7 +369,7 @@ pub fn write_graphics_settings(game_dir: &Path, cfg: &GraphicsSettings) -> Resul
             ("LatencyGuardMode", "2".into()),
         ],
     );
-    fs::write(&reshade_path, merged).map_err(|e| format!("Failed to save ReShade.ini: {}", e))?;
+    safe_write_file(&reshade_path, merged.as_bytes()).map_err(|e| format!("Failed to save ReShade.ini: {}", e))?;
 
     let ada_path = win64.join("MFGAdaUnlock.ini");
     let existing_ada = fs::read_to_string(&ada_path).unwrap_or_else(|_| default_mfg_ada_ini());
@@ -310,7 +389,7 @@ pub fn write_graphics_settings(game_dir: &Path, cfg: &GraphicsSettings) -> Resul
         ],
     );
     let ada = ini_merge_section(&ada, "FrameWarp", &[("Enabled", "0".into())]);
-    fs::write(&ada_path, ada).map_err(|e| format!("Failed to save MFGAdaUnlock.ini: {}", e))?;
+    safe_write_file(&ada_path, ada.as_bytes()).map_err(|e| format!("Failed to save MFGAdaUnlock.ini: {}", e))?;
 
     Ok(())
 }
@@ -386,7 +465,7 @@ pub fn set_ray_tracing(game_dir: &Path, enabled: bool) -> Result<(), String> {
             if enabled { "True" } else { "False" }.into(),
         )],
     );
-    fs::write(&ini_path, merged).map_err(|e| format!("Failed to update GameUserSettings.ini: {}", e))?;
+    safe_write_file(&ini_path, merged.as_bytes()).map_err(|e| format!("Failed to update GameUserSettings.ini: {}", e))?;
 
     let gfx_path = saved.join("LocalCache").join("GraphicsQuality.json");
     if gfx_path.is_file() {
@@ -395,7 +474,7 @@ pub fn set_ray_tracing(game_dir: &Path, enabled: bool) -> Result<(), String> {
                 if let Some(obj) = json.as_object_mut() {
                     obj.insert("RayTracingEnabled".into(), serde_json::Value::Bool(enabled));
                     if let Ok(out) = serde_json::to_string_pretty(&json) {
-                        let _ = fs::write(&gfx_path, out);
+                        let _ = safe_write_file(&gfx_path, out.as_bytes());
                     }
                 }
             }
@@ -417,5 +496,84 @@ mod tests {
         assert_eq!(ini_get(&merged, "RenoDX.DLSS5", "NRPasses").as_deref(), Some("2"));
         assert_eq!(ini_get(&merged, "RenoDX.DLSS5", "NeuralUplift").as_deref(), Some("1"));
         assert_eq!(ini_get(&merged, "RenoDX.MFGUnlock", "ForceMultiplier").as_deref(), Some("6"));
+    }
+
+    #[test]
+    fn safe_write_file_refuses_grandparent_junction() {
+        // A junctioned GRANDPARENT directory must not be traversed — the write
+        // would silently land in the junction target outside the intended tree.
+        let dir = std::env::temp_dir().join(format!(
+            "sln-cfgw-grand-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        #[cfg(windows)]
+        {
+            let outside = dir.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let base = dir.join("base");
+            fs::create_dir_all(&base).unwrap();
+            let grand = base.join("grand");
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&grand)
+                .arg(&outside)
+                .output()
+                .unwrap();
+            if st.status.success() && grand.exists() {
+                let res = safe_write_file(&grand.join("sub").join("cfg.ini"), b"bad");
+                assert!(res.is_err(), "grandparent junction must be refused");
+                assert!(!outside.join("sub").exists(), "must not create dirs inside junction target");
+                let _ = fs::remove_dir(&grand);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_write_file_refuses_junction_parent_and_writes_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "sln-cfgw-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let clean = dir.join("clean");
+        let fp = clean.join("settings.json");
+        safe_write_file(&fp, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read(&fp).unwrap(), b"{\"a\":1}");
+        // no leftover temp files after a clean write
+        let leftovers: Vec<_> = fs::read_dir(&clean)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no tmp leftovers: {:?}", leftovers);
+
+        #[cfg(windows)]
+        {
+            let outside = dir.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let junc = dir.join("junc");
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junc)
+                .arg(&outside)
+                .output()
+                .unwrap();
+            if st.status.success() && junc.exists() {
+                let res = safe_write_file(&junc.join("settings.json"), b"bad");
+                assert!(res.is_err(), "junction parent must be refused");
+                assert!(!outside.join("settings.json").exists(), "must not write into junction target");
+                let _ = fs::remove_dir(&junc);
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
