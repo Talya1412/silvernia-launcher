@@ -326,7 +326,7 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
         }
         "sp:toolbox:window" | "toolbox:window" => {
             let action = args.first().and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_window("main") {
                 match action {
                     "minimize" => {
                         let _ = w.minimize();
@@ -344,7 +344,7 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
         }
         "silver:clipboard-write" => {
             #[cfg(windows)]
-            let owner = app.get_webview_window("main")
+            let owner = app.get_window("main")
                 .and_then(|window| window.hwnd().ok())
                 .map_or(0, |hwnd| hwnd.0 as isize);
             #[cfg(not(windows))]
@@ -665,9 +665,17 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
 }
 
 #[tauri::command]
-pub async fn ipc(app: AppHandle, window: tauri::WebviewWindow, channel: String, args: Vec<Value>) -> Value {
+pub async fn ipc(app: AppHandle, webview: tauri::Webview, channel: String, args: Vec<Value>) -> Value {
+    // multi-webview window: once webtabs add_child()s the Wiki/SP-Tools webviews
+    // into the main window, extracting tauri::WebviewWindow fails for every call
+    // ("current webview is not a WebviewWindow"). Webview extraction works for
+    // any caller; the label check keeps the remote child webviews out — only the
+    // local main UI and the mod-overlay panel may drive ipc.
+    let label = webview.label().to_string();
+    if label != "main" && label != "mod-overlay" {
+        return json!({"ok":false,"error":{"code":"unsupported","message":{"zh":"无权访问。","en":"Không có quyền truy cập."}}});
+    }
     let app2 = app.clone();
-    let label = window.label().to_string();
     tauri::async_runtime::spawn_blocking(move || dispatch_with_window(&app2, &channel, args, &label))
         .await
         .unwrap_or_else(|_| json!({"ok":false,"error":{"code":"internal","message":{"zh":"内部错误。","en":"Lỗi nội bộ."}}}))

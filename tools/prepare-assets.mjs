@@ -22,6 +22,7 @@ import { upgradeFooterVersion } from './footer-version-upgrade.mjs';
 import { upgradeAccountDateLocale } from './account-date-locale.mjs';
 import { upgradeLangSwitcher } from './lang-switcher-upgrade.mjs';
 import { upgradeWorkshopRenderer } from './workshop-markup-upgrade.mjs';
+import { upgradeStatusChipsI18n } from './status-chips-i18n.mjs';
 
 const appDir = process.argv[2];
 if (!appDir) { console.error('usage: prepare-assets.mjs <appDir>'); process.exit(2); }
@@ -109,6 +110,9 @@ for (const k of renderer) {
   if (buf.includes('function spHtmlUnits(html)')) {
     files.set(k, Buffer.from(upgradeWorkshopRenderer(files.get(k).toString('utf8'), workshopTemplate)));
   }
+  if (buf.includes('status.lowLatency ? "Độ trễ thấp"') || buf.includes('t2("低延迟", "Độ trễ thấp")')) {
+    files.set(k, Buffer.from(upgradeStatusChipsI18n(files.get(k).toString('utf8'))));
+  }
   if (buf.includes('className: "about-sub", children: [')) {
     files.set(k, Buffer.from(upgradeAboutVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
     files.set(k, Buffer.from(upgradeFooterVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
@@ -143,9 +147,9 @@ console.log('ui prepared:', renderer.length + 1, 'files,', Math.round((fs.statSy
 // ---------- part 2: silver payloads ----------
 const manifest = loadManifest();
 const silverOut = path.join(repoRoot, 'app', 'resources', 'silver');
-fs.rmSync(silverOut, { recursive: true, force: true });
+fs.rmSync(silverOut, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
 
-const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x', 'filters', 'addons', 'scripts'];
+const trees = ['mod-loader', 'HotReload', 'freecam-dither', 'anti-dither', 'mfg6x', 'filters', 'addons', 'scripts', 'archiver', 'bilibili', 'licenses'];
 const written = new Map();
 for (const tree of trees) {
   const srcDir = path.join(appDir, 'resources', 'silver', tree);
@@ -165,6 +169,14 @@ for (const tree of trees) {
       written.set(rel, sha256(bytes));
     }
   })(srcDir);
+}
+
+// icon.ico: single file at the silver root, same manifest verification
+{
+  const bytes = fs.readFileSync(path.join(appDir, 'resources', 'silver', 'icon.ico'));
+  const dest = path.join(silverOut, 'icon.ico');
+  fs.writeFileSync(dest, bytes);
+  written.set('icon.ico', sha256(bytes));
 }
 
 // embedded binaries: the `_r` table in the bundle (base64) + the lua template literal
@@ -233,11 +245,34 @@ for (const rel of written.keys()) {
   if (!manifest.has(rel)) { console.error('produced file missing from manifest:', rel); bad++; }
 }
 if (bad) {
-  fs.rmSync(silverOut, { recursive: true, force: true });
+  fs.rmSync(silverOut, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
   console.error('silver payload verification failed — output removed');
   process.exit(1);
 }
 console.log('silver payloads prepared:', written.size, 'files, all sha256-verified');
+
+// ---------- top-level resources/licenses ----------
+// electron ships resources/licenses (7-zip, optiscaler, reshade) alongside
+// resources/silver/licenses — copy byte-for-byte from the same clean tree.
+{
+  const licSrc = path.join(appDir, 'resources', 'licenses');
+  const licOut = path.join(repoRoot, 'app', 'resources', 'licenses');
+  if (!fs.statSync(licSrc, { throwIfNoEntry: false })?.isDirectory()) {
+    console.error('missing licenses tree:', licSrc);
+    process.exit(1);
+  }
+  fs.rmSync(licOut, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
+  (function walk(d) {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) { walk(p); continue; }
+      const dest = path.join(licOut, path.relative(licSrc, p));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(p, dest);
+    }
+  })(licSrc);
+  console.log('licenses prepared');
+}
 
 // ---------- our own sp-helper build (not part of the sha manifest) ----------
 {

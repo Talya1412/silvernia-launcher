@@ -20,7 +20,36 @@
   const electronShim = {
     ipcRenderer: {
       invoke: async (channel, ...args) => {
-        const v = await TAURI.core.invoke("ipc", { channel, args });
+        let v;
+        try {
+          v = await TAURI.core.invoke("ipc", { channel, args });
+        } catch (e) {
+          if (Array.isArray(window.__ctInvokes)) {
+            try {
+              window.__ctInvokes.push({
+                channel,
+                args: [],
+                ok: false,
+                error: "rejected",
+                message: String((e && e.message) || e).slice(0, 300)
+              });
+            } catch {}
+          }
+          throw e;
+        }
+        // harness observability: dormant unless the click-through pre-creates
+        // window.__ctInvokes (never present in production).
+        if (Array.isArray(window.__ctInvokes)) {
+          try {
+            window.__ctInvokes.push({
+              channel,
+              args: JSON.parse(JSON.stringify(args ?? null, (k, x) => typeof x === "string" && x.length > 200 ? x.slice(0, 200) + "…" : x)),
+              ok: !(v && typeof v === "object" && v.ok === false),
+              error: v && typeof v === "object" && v.ok === false ? ((v.error && (v.error.code || JSON.stringify(v.error))) || "unknown") : undefined,
+              message: v && typeof v === "object" && v.ok === false ? (v.error && v.error.message) : undefined,
+            });
+          } catch (e) {}
+        }
         // backend zod-validation sentinel -> the same rejection ipcRenderer raises
         // in Electron when the main-process handler throws (zod parse errors).
         const sentinel = (v && typeof v === "object")
@@ -60,8 +89,11 @@
     if (name === "electron") return electronShim;
     throw new Error("require not available: " + name);
   }
+  const isOverlayWindow = (() => {
+    try { return TAURI.window.getCurrentWindow().label === "mod-overlay"; } catch (e) { return false; }
+  })();
   const shimProcess = {
-    argv: ["--game=silver", "--edition=silver"],
+    argv: isOverlayWindow ? ["--game=silver", "--edition=silver", "--mod-overlay"] : ["--game=silver", "--edition=silver"],
     platform: "win32",
     env: {},
   };

@@ -81,6 +81,19 @@ async function cdpConnect(port) {
   const report = { pages: {}, failures: [], channels: {}, errors: [] };
   try {
     const { browser, page } = await cdpConnect(port);
+    // failure detection (lead item 3): console errors, page errors, error
+    // toasts, status-bar error text and event-log error lines all count.
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        const t = msg.text() || '';
+        // webview2 noise that carries no app meaning
+        if (/favicon|net::ERR_INTERNET_DISCONNECTED|net::ERR_NAME_NOT_RESOLVED|net::ERR_CONNECTION|ERR_ABORTED|Autofill|swiftshader|GroupMarkerNotSet/i.test(t)) return;
+        report.errors.push({ kind: 'console', text: t.slice(0, 400) });
+      }
+    });
+    page.on('pageerror', (err) => {
+      report.errors.push({ kind: 'pageerror', text: String(err && err.message || err).slice(0, 400) });
+    });
     // instrument invoke: bridge.js records every ipcRenderer.invoke into
     // window.__ctInvokes when the array pre-exists (dormant in production).
     await page.evaluate(() => { window.__ctInvokes = []; });
@@ -122,6 +135,40 @@ async function cdpConnect(port) {
       report.errors.push('target-closed-mid-run');
       flush();
     };
+    // scan the live dom for visible error signals: error toasts, status-bar
+    // error text, event-log error lines. returns a list of findings.
+    const scanDomErrors = async (where, control) => {
+      const found = await page.evaluate(() => {
+        const out = [];
+        const vis = (el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width < 2 || r.height < 2) return false;
+          const st = getComputedStyle(el);
+          return st.visibility !== 'hidden' && st.display !== 'none';
+        };
+        for (const el of document.querySelectorAll('.sp-toast.tone-error')) {
+          if (vis(el)) out.push({ kind: 'error-toast', text: el.textContent.trim().slice(0, 200) });
+        }
+        const ERRRE = /(失败|错误|无法|未能|error|failed|failure|lỗi|thất bại|không thể)/i;
+        const OKRE = /(không có|暂无|no events|chưa có)/i;
+        for (const el of document.querySelectorAll('.log-line')) {
+          if (!vis(el)) continue;
+          const t = el.textContent.trim();
+          if (ERRRE.test(t) && !OKRE.test(t)) out.push({ kind: 'event-log-error', text: t.slice(0, 200) });
+        }
+        const footer = document.querySelector('.footer.status-bar');
+        if (footer && vis(footer)) {
+          const t = footer.textContent.trim();
+          if (ERRRE.test(t)) out.push({ kind: 'statusbar-error', text: t.slice(0, 200) });
+        }
+        return out;
+      }).catch(() => []);
+      for (const f of found) {
+        report.errors.push({ ...f, page: where, control: control || null });
+      }
+      return found;
+    };
+
     const visitPage = async (sel, label) => {
       const before = await drainInvokes();
       void before;
@@ -130,6 +177,7 @@ async function cdpConnect(port) {
         await page.click(sel, { timeout: 2500 }).catch(() => {});
         await settle(1400);
       } catch {}
+      await scanDomErrors(label, '(nav)');
       // React re-renders detach elements after every click — re-enumerate the
       // live DOM on each iteration and track clicked controls by a stable key.
       const seen = new Set();
@@ -144,7 +192,7 @@ async function cdpConnect(port) {
             return st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled;
           };
           const out = [];
-          for (const el of document.querySelectorAll('button,[role="button"],input[type="checkbox"],input[type="radio"],select')) {
+          for (const el of document.querySelectorAll('button,[role="button"],[role="tab"],input[type="checkbox"],input[type="radio"],select')) {
             if (!vis(el)) continue;
             if (el.closest('.titlebar-actions')) continue;
             if (el.closest('nav') || el.classList.contains('nav-item') || el.classList.contains('sidebar-toggle')) continue;
@@ -166,7 +214,7 @@ async function cdpConnect(port) {
             const st = getComputedStyle(el);
             return st.visibility !== 'hidden' && st.display !== 'none' && !el.disabled;
           };
-          for (const el of document.querySelectorAll('button,[role="button"],input[type="checkbox"],input[type="radio"],select')) {
+          for (const el of document.querySelectorAll('button,[role="button"],[role="tab"],input[type="checkbox"],input[type="radio"],select')) {
             if (!vis(el)) continue;
             if (el.closest('.titlebar-actions')) continue;
             if (el.closest('nav') || el.classList.contains('nav-item') || el.classList.contains('sidebar-toggle')) continue;
@@ -203,6 +251,7 @@ async function cdpConnect(port) {
             report.failures.push({ page: label, control: next.label, channel: iv.channel, error: iv.error, message: iv.message });
           }
         }
+        await scanDomErrors(label, next.label);
         pageRep.clicks.push({ control: next.label, modal: modalAction, invokes: invs.map((x) => x.channel + (x.ok ? '' : ' ERR:' + x.error)) });
       }
       const navInvs = await drainInvokes();
@@ -222,9 +271,112 @@ async function cdpConnect(port) {
       }
     }
 
+    // explicit workshop detail coverage (lead item 3): open the detail view
+    // of one gamebanana, one nexus and one modulus workshop card. cards are
+    // matched by source hints in their text/markup; falls back to distinct
+    // cards when a source cannot be identified.
+    try {
+      const modsNav = navTargets.find((t) => /mod/i.test(t.label) && !/dlss|filter|preset/i.test(t.label));
+      if (modsNav) {
+        await page.click(modsNav.sel, { timeout: 2500 }).catch(() => {});
+        await settle(1500);
+        // activate the warehouse tab — the workshop cards render there, not on
+        // the default mods tab. match by the channels the tab is known to
+        // invoke, fallback to text hints in any of the three locales.
+        await page.evaluate(() => {
+          const HINTS = /kho mod|仓库|workshop|warehouse/i;
+          for (const el of document.querySelectorAll('button,[role="tab"],[role="button"]')) {
+            const t = (el.textContent || '').trim();
+            if (HINTS.test(t) && t.length < 40) { el.click(); return; }
+          }
+        }).catch(() => {});
+        await settle(1800);
+        const cards = await page.evaluate(() => {
+          const out = [];
+          let i = 0;
+          for (const el of document.querySelectorAll('.ws-card')) {
+            el.setAttribute('data-ct-ws', String(i));
+            const txt = (el.textContent || '').slice(0, 240);
+            const html = el.outerHTML.slice(0, 1200).toLowerCase();
+            let source = null;
+            if (/gamebanana|gb/.test(html)) source = 'gamebanana';
+            else if (/nexus/.test(html)) source = 'nexus';
+            else if (/modulus/.test(html)) source = 'modulus';
+            out.push({ sel: `[data-ct-ws="${i}"]`, source, text: txt.slice(0, 60) });
+            i++;
+          }
+          return out;
+        }).catch(() => []);
+        report.workshopCards = cards.length;
+        const picked = [];
+        for (const want of ['gamebanana', 'nexus', 'modulus']) {
+          const hit = cards.find((c) => c.source === want && !picked.includes(c));
+          if (hit) picked.push(hit);
+        }
+        for (const c of cards) {
+          if (picked.length >= 3) break;
+          if (!picked.includes(c)) picked.push(c);
+        }
+        for (const c of picked.slice(0, 3)) {
+          if (dead) break;
+          await drainInvokes();
+          await page.click(c.sel, { timeout: 2500 }).catch(() => {});
+          await settle(1600);
+          if (dead) break;
+          const invs = await drainInvokes();
+          for (const iv of invs) {
+            report.channels[iv.channel] = (report.channels[iv.channel] || 0) + 1;
+            if (!iv.ok) {
+              report.failures.push({ page: 'workshop-detail', control: (c.source || '?') + ':' + c.text, channel: iv.channel, error: iv.error, message: iv.message });
+            }
+          }
+          await scanDomErrors('workshop-detail', (c.source || '?') + ':' + c.text);
+          // scan the detail view's own controls shallowly: toggle each visible
+          // tab once so detail sub-panels render at least once
+          const detailTabs = await page.evaluate(() => {
+            const out = [];
+            let i = 0;
+            for (const el of document.querySelectorAll('[role="tab"]')) {
+              el.setAttribute('data-ct-dtab', String(i));
+              out.push({ sel: `[data-ct-dtab="${i}"]`, label: (el.textContent || '').trim().slice(0, 40) });
+              i++;
+            }
+            return out;
+          }).catch(() => []);
+          for (const dt of detailTabs.slice(0, 6)) {
+            if (dead) break;
+            await drainInvokes();
+            await page.click(dt.sel, { timeout: 1500 }).catch(() => {});
+            await settle(700);
+            const tinvs = await drainInvokes();
+            for (const iv of tinvs) {
+              report.channels[iv.channel] = (report.channels[iv.channel] || 0) + 1;
+              if (!iv.ok) {
+                report.failures.push({ page: 'workshop-detail-tab', control: dt.label, channel: iv.channel, error: iv.error, message: iv.message });
+              }
+            }
+            await scanDomErrors('workshop-detail-tab', dt.label);
+          }
+          await page.keyboard.press('Escape').catch(() => {});
+          await settle(400);
+          // some details are panels, not modals — click a close control if any
+          await page.evaluate(() => {
+            const b = document.querySelector('.ws-detail-close,.mod-detail-close,[class*="detail"] button[class*="close"],button[aria-label*="lose" i]');
+            if (b) b.click();
+          }).catch(() => {});
+          await settle(400);
+        }
+      }
+    } catch (e) {
+      report.errors.push({ kind: 'workshop-detail-probe', text: String(e && e.message || e).slice(0, 200) });
+    }
+
     fs.writeFileSync(OUT, JSON.stringify(report, null, 1));
     log('report written to', OUT);
-    console.log('CLICK-THROUGH pages=' + Object.keys(report.pages).length + ' failures=' + report.failures.length + ' channels=' + Object.keys(report.channels).length);
+    console.log('CLICK-THROUGH pages=' + Object.keys(report.pages).length + ' failures=' + report.failures.length + ' errors=' + report.errors.length + ' channels=' + Object.keys(report.channels).length);
+    for (const e of report.errors.slice(0, 60)) {
+      console.log('  ERR', e.kind, '|', e.page || '', '|', (e.control || ''), '|', (e.text || '').slice(0, 120));
+    }
     for (const f of report.failures.slice(0, 60)) {
       console.log('  FAIL', f.page, '|', f.control, '|', f.channel, '|', f.error);
     }

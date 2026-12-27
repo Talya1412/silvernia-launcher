@@ -212,7 +212,11 @@ pub fn apply_with_registry(
         }
     }
     let clock_now = tx.clock.now_ms();
-    let uniq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(clock_now as u128);
+    // nanos share the ~15.6ms Windows timer granularity across concurrent calls —
+    // two parallel installs can land identical clock_now+pid+nanos and one guard
+    // would delete the other's staging mid-extraction. atomic seq cannot collide.
+    static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let uniq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let staging = std::env::temp_dir().join(format!("sln-stage-{}-{}-{}", clock_now, std::process::id(), uniq));
     std::fs::create_dir_all(&staging)?;
     struct StageGuard(PathBuf);
@@ -507,10 +511,11 @@ pub fn apply_extras(
         let stem = ex.get("stem").and_then(|v| v.as_str()).unwrap_or("extra");
         let files = ex.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         // stage the unit files into a temp dir, then hand the primary file to the registry
+        static EXTRA_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let staging = std::env::temp_dir().join(format!(
             "sln-extra-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000
+            EXTRA_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&staging)?;
         struct G(PathBuf);

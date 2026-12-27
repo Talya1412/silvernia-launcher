@@ -1,6 +1,12 @@
 // tools/contract/shots.cjs — capture each main page of the app in vi/en/zh
 // against the fixture profile. Usage: node tools/contract/shots.cjs <exePath> <outDir>
 // The exe MUST be a testing-feature build so AZUR_USERDATA etc. redirect.
+//
+// Language is switched through the REAL UI dropdown (.sp-lang-btn -> .sp-lang-opt),
+// never through the ipc channel: the renderer keeps its own localStorage copy and
+// store, so only the menu reproduces what a user sees. After switching we assert
+// the document language and sample nav text before shooting. Wrong-language
+// strings are scanned per locale (audit_i18n style) and reported.
 const { spawn, execSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -24,6 +30,22 @@ function cpdir(src, dst) {
   }
 }
 
+// wrong-language heuristics per target locale: scripts that must not dominate
+// visible UI text. vi uses latin+ext (ăâđêôơư plus tone marks); zh is han-only;
+// en is ascii latin — han or vietnamese-specific letters are wrong-language.
+function wrongLanguageScan(lang, text) {
+  const han = /[一-鿿]/;
+  const viet = /[ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/;
+  const out = [];
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l.length > 1);
+  for (const l of lines) {
+    if (lang === 'en' && (han.test(l) || viet.test(l))) out.push(l);
+    if (lang === 'zh' && viet.test(l)) out.push(l);
+    if (lang === 'vi' && han.test(l)) out.push(l);
+  }
+  return out;
+}
+
 (async () => {
   fs.rmSync(WORK, { recursive: true, force: true });
   fs.mkdirSync(COPY, { recursive: true });
@@ -43,6 +65,7 @@ function cpdir(src, dst) {
   await new Promise((r) => setTimeout(r, 1000));
 
   const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
   env.AZUR_USERDATA = path.join(COPY, 'profile');
   env.SP_DOCUMENTS_DIR = path.join(COPY, 'documents');
   env.SILVERNIA_DOCUMENTS_DIR = path.join(COPY, 'documents');
@@ -50,15 +73,15 @@ function cpdir(src, dst) {
   env.SLN_HELPER_RECORD = path.join(COPY, 'hostlog.jsonl');
   env.SLN_HOST_LOG = path.join(COPY, 'hostlog.jsonl');
   env.TEMP = env.TMP = path.join(WORK, 'tmp');
-  env.SILVERNIA_RESOURCES = path.join(path.dirname(EXE), 'resources');
+  env.SILVERNIA_RESOURCES = path.join(path.dirname(path.resolve(EXE)), 'resources');
   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
   env.WEBVIEW2_USER_DATA_FOLDER = path.join(COPY, 'webview2');
   for (const d of [env.LOCALAPPDATA, env.TEMP]) fs.mkdirSync(d, { recursive: true });
-  const child = spawn(EXE, [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
+  const child = spawn(path.resolve(EXE), [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
 
   try {
     const playwrightPath = require('path').join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');
-const { chromium } = require(playwrightPath);
+    const { chromium } = require(playwrightPath);
     let browser = null;
     for (let i = 0; i < 60 && !browser; i++) {
       try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); } catch { await new Promise((r) => setTimeout(r, 500)); }
@@ -73,61 +96,112 @@ const { chromium } = require(playwrightPath);
     await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
     await page.waitForTimeout(4000);
 
-    // discover nav selectors once
-    await page.evaluate(() => {
+    const LANGS = [
+      { code: 'vi', short: 'VI' },
+      { code: 'en', short: 'EN' },
+      { code: 'zh', short: '中文' },
+    ];
+
+    // switch language through the real dropdown menu, exactly like a user
+    const switchLang = async (short) => {
+      await page.click('button.sp-lang-btn', { timeout: 4000 });
+      await page.waitForTimeout(400);
+      const clicked = await page.evaluate((want) => {
+        for (const el of document.querySelectorAll('button.sp-lang-opt')) {
+          const code = (el.querySelector('.sp-lang-code') || el).textContent.trim();
+          if (code === want) { el.click(); return true; }
+        }
+        return false;
+      }, short);
+      if (!clicked) throw new Error('lang option not found: ' + short);
+      await page.waitForTimeout(1500);
+    };
+
+    const audit = {};
+    const navInfo = await page.evaluate(() => {
+      const out = [];
       let i = 0;
       for (const el of document.querySelectorAll('button.nav-item')) {
         el.setAttribute('data-shot-nav', String(i));
+        out.push({ sel: `[data-shot-nav="${i}"]`, id: 'nav' + String(i).padStart(2, '0') });
         i++;
-      }
-    });
-    const navTargets = await page.evaluate(() => {
-      const out = [];
-      for (const el of document.querySelectorAll('button.nav-item')) {
-        const idx = el.getAttribute('data-shot-nav');
-        const label = ((el.querySelector('.nav-label') || el).textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30);
-        if (idx !== null) out.push({ sel: `[data-shot-nav="${idx}"]`, key: label || idx });
       }
       return out;
     });
-    console.log('nav targets:', navTargets.length, JSON.stringify(navTargets.map((t) => t.key)));
+    console.log('nav targets:', navInfo.length);
 
-    const invoke = async (channel, args) => {
-      return await page.evaluate(async ([ch, a]) => {
-        try { return await window.__TAURI__.core.invoke(ch, a); } catch (e) { return { err: String(e) }; }
-      }, [channel, args]);
-    };
+    for (const L of LANGS) {
+      await switchLang(L.short);
+      // assert document language actually switched before shooting anything
+      const assertRes = await page.evaluate(() => {
+        return {
+          htmlLang: document.documentElement.lang || '',
+          navText: Array.from(document.querySelectorAll('button.nav-item')).slice(0, 3).map((el) => (el.textContent || '').trim()).join('|'),
+        };
+      });
+      console.log(`lang ${L.code}: htmlLang=${assertRes.htmlLang} nav=${assertRes.navText.slice(0, 60)}`);
+      const expectHan = L.code === 'zh';
+      const navHasHan = /[一-鿿]/.test(assertRes.navText);
+      if (expectHan !== navHasHan && navInfo.length > 0) {
+        console.log(`LANG-ASSERT-FAIL ${L.code}: nav script mismatch`);
+        audit[L.code + '-assert'] = ['nav script mismatch: ' + assertRes.navText.slice(0, 80)];
+      }
 
-    for (const lang of ['vi', 'en', 'zh']) {
-      await invoke('sp:toolbox:set-lang', { lang });
-      await page.waitForTimeout(300);
-      await page.evaluate(() => location.reload());
-      await page.waitForTimeout(3500);
+      // hide the promo toast / update banners via injected css — removing dom
+      // nodes does not help, react re-renders them; the sheet persists across
+      // spa navigations
       await page.evaluate(() => {
-        let i = 0;
-        for (const el of document.querySelectorAll('button.nav-item')) {
-          el.setAttribute('data-shot-nav', String(i));
-          i++;
+        if (!document.getElementById('shots-hide-promo')) {
+          const st = document.createElement('style');
+          st.id = 'shots-hide-promo';
+          st.textContent = '.home-notices,.home-notice-deck,.home-notice,.sp-toast,.update-banner,.wsx-toast-dock,.new-mods-banner{display:none!important}';
+          document.head.appendChild(st);
         }
       });
-      // home
-      await page.screenshot({ path: path.join(OUTDIR, `${lang}-home.png`) });
-      for (const t of navTargets) {
+      // the current page carries over across languages — return to the first
+      // nav page before the home shot
+      try {
+        await page.click(navInfo[0].sel, { timeout: 2000 });
+        await page.waitForTimeout(1200);
+      } catch {}
+      await page.screenshot({ path: path.join(OUTDIR, `${L.code}-home.png`) });
+
+      for (const t of navInfo) {
         try {
           await page.click(t.sel, { timeout: 2000 });
           await page.waitForTimeout(1200);
-          const safe = String(t.key).replace(/[^\w-]+/g, '_').slice(0, 40);
-          await page.screenshot({ path: path.join(OUTDIR, `${lang}-${safe}.png`) });
+          await page.screenshot({ path: path.join(OUTDIR, `${L.code}-${t.id}.png`) });
         } catch (e) {
-          console.log('nav click fail', lang, t.key, e.message.slice(0, 80));
+          console.log('nav skip', t.id, String(e).slice(0, 60));
         }
       }
+
+      // audit_i18n-style scan of the last-rendered pages: revisit each page and
+      // collect visible text, flag wrong-language strings for this locale
+      const wrong = [];
+      for (const t of navInfo) {
+        try {
+          await page.click(t.sel, { timeout: 2000 });
+          await page.waitForTimeout(600);
+          const text = await page.evaluate(() => document.body.innerText || '');
+          for (const line of wrongLanguageScan(L.code, text)) {
+            if (wrong.length < 30) wrong.push(t.id + ': ' + line.slice(0, 90));
+          }
+        } catch {}
+      }
+      audit[L.code] = wrong;
     }
+
+    fs.writeFileSync(path.join(OUTDIR, 'i18n-audit.json'), JSON.stringify(audit, null, 1));
+    const totalWrong = Object.values(audit).reduce((n, a) => n + (a ? a.length : 0), 0);
+    console.log('i18n audit wrong-language lines:', totalWrong);
     console.log('SHOTS-DONE', OUTDIR);
     await browser.close().catch(() => {});
+  } catch (e) {
+    console.error('SHOTS-ERROR', String(e && e.message || e).slice(0, 300));
+    process.exitCode = 2;
   } finally {
     try { child.kill(); } catch {}
-    killByPath(EXE);
+    killByPath(path.resolve(EXE));
   }
-  process.exit(0);
-})().catch((e) => { console.error('SHOTS-ERROR', e && e.message); process.exit(1); });
+})();

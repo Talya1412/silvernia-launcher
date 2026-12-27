@@ -9,7 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn tmpdir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sln-mods-test-{}-{}", tag, std::process::id()));
+    // parallel test threads share the process: tag+pid alone collides when two
+    // tests pick the same tag, and nanos quantize to ~15.6ms on Windows.
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let uniq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("sln-mods-test-{}-{}-{}", tag, std::process::id(), uniq));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -48,8 +52,15 @@ pub struct FakeTrash(pub std::sync::Mutex<Vec<PathBuf>>);
 
 impl super::tx::TrashBin for FakeTrash {
     fn trash(&self, path: &Path) -> ModsResult<()> {
-        // fake recycle bin: move OUTSIDE the tree being torn down (like the real bin)
-        let bin = std::env::temp_dir().join(format!("sln-fake-trash-{}", std::process::id()));
+        // fake recycle bin: move OUTSIDE the tree being torn down (like the real bin).
+        // unique per call — a pid-only bin is shared across parallel test threads and
+        // the exists()-then-move dedup races (one mover overwrites the other's file).
+        static TRASH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let bin = std::env::temp_dir().join(format!(
+            "sln-fake-trash-{}-{}",
+            std::process::id(),
+            TRASH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&bin)?;
         let mut target = bin.join(path.file_name().unwrap_or_default());
         let mut n = 0usize;

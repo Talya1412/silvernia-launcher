@@ -41,22 +41,35 @@ function measureMemory(exeResolved, udf) {
   const script = `
     $exe = $env:MM_EXE; $udf = $env:MM_UDF;
     $procs = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $exe -or ($_.Name -like 'msedgewebview2*' -and $_.CommandLine -like ('*' + $udf.Replace('\\','\\') + '*')) };
-    $total = 0; $count = 0;
+    $total = 0; $count = 0; $byType = @{};
     foreach ($p in $procs) {
       $pm = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue);
-      if ($pm) { $total += $pm.PrivateMemorySize64; $count++ }
+      if ($pm) {
+        $total += $pm.PrivateMemorySize64; $count++;
+        $t = 'app';
+        if ($p.CommandLine -match '--type=([a-z-]+)') { $t = $Matches[1] }
+        elseif ($p.Name -like 'msedgewebview2*') { $t = 'browser' }
+        if (-not $byType.ContainsKey($t)) { $byType[$t] = 0 }
+        $byType[$t] += $pm.PrivateMemorySize64
+      }
     }
-    Write-Output "$total $count"
+    $parts = @(); foreach ($k in $byType.Keys) { $parts += ($k + '=' + $byType[$k]) }
+    Write-Output "$total $count $($parts -join ' ')"
   `;
   try {
     const out = execSync(`powershell -NoProfile -Command "${script.replace(/\n/g, ' ')}"`, {
       env: { ...process.env, MM_EXE: exeResolved, MM_UDF: udf },
       timeout: 20000,
     }).toString().trim();
-    const [bytes, count] = out.split(/\s+/);
-    return { bytes: parseInt(bytes, 10) || 0, processes: parseInt(count, 10) || 0 };
+    const [bytes, count, ...rest] = out.split(/\s+/);
+    const breakdown = {};
+    for (const kv of rest) {
+      const m = kv.match(/^([a-z-]+)=(\d+)$/);
+      if (m) breakdown[m[1]] = Math.round(parseInt(m[2], 10) / 1048576);
+    }
+    return { bytes: parseInt(bytes, 10) || 0, processes: parseInt(count, 10) || 0, breakdown };
   } catch {
-    return { bytes: 0, processes: 0 };
+    return { bytes: 0, processes: 0, breakdown: {} };
   }
 }
 
@@ -72,6 +85,7 @@ function measureMemory(exeResolved, udf) {
     await new Promise((r) => setTimeout(r, 800));
 
     const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
     env.AZUR_USERDATA = path.join(WORK, 'profile');
     env.SP_DOCUMENTS_DIR = path.join(WORK, 'documents');
     env.SILVERNIA_DOCUMENTS_DIR = path.join(WORK, 'documents');
@@ -80,7 +94,7 @@ function measureMemory(exeResolved, udf) {
     env.SLN_HOST_LOG = path.join(WORK, 'hostlog.jsonl');
     env.TEMP = env.TMP = path.join(WORK, 'tmp');
     env.SILVERNIA_RESOURCES = RES;
-    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
+    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}` + (process.env.SLN_EXTRA_BROWSER_ARGS ? ' ' + process.env.SLN_EXTRA_BROWSER_ARGS : '');
     env.WEBVIEW2_USER_DATA_FOLDER = path.join(WORK, 'webview2');
     for (const d of [env.LOCALAPPDATA, env.TEMP]) fs.mkdirSync(d, { recursive: true });
 
@@ -114,8 +128,8 @@ function measureMemory(exeResolved, udf) {
         await new Promise((r) => setTimeout(r, 6000));
       }
       const mem = measureMemory(path.resolve(EXE), path.join(WORK, 'webview2'));
-      runs.push({ run: i + 1, firstContentMs, memBytes: mem.bytes, memMB: Math.round(mem.bytes / 1048576), processes: mem.processes });
-      log(`run ${i + 1}: firstContent=${firstContentMs}ms mem=${Math.round(mem.bytes / 1048576)}MB procs=${mem.processes}`);
+      runs.push({ run: i + 1, firstContentMs, memBytes: mem.bytes, memMB: Math.round(mem.bytes / 1048576), processes: mem.processes, breakdown: mem.breakdown });
+      log(`run ${i + 1}: firstContent=${firstContentMs}ms mem=${Math.round(mem.bytes / 1048576)}MB procs=${mem.processes} byType=${JSON.stringify(mem.breakdown)}`);
       if (browser) await browser.close().catch(() => {});
     } catch (e) {
       runs.push({ run: i + 1, error: String(e).slice(0, 120) });

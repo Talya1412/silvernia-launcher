@@ -16,7 +16,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
@@ -38,25 +38,15 @@ fn main() {
             webtabs::webtab_can_go_back
         ])
         .setup(|app| {
-            // P5: one-time migration of known UI localStorage keys from the
-            // Electron v1 LevelDB store. Read-only against the legacy data.
-            {
+            // P5: one-time migration of the Electron v1 localStorage keys.
+            // Extracted before the window exists so the values ride the
+            // initialization script — they land before any page script runs,
+            // never 1.2s after the UI already read its defaults.
+            let ls_init_script = {
                 let ud = crate::ipc::user_data_dir();
-                if let Some(import_file) = silvernia_core::lsmigrate::migrate_once(&ud) {
-                    if let Ok(body) = std::fs::read_to_string(&import_file) {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let script = format!(
-                                "(function(){{try{{var kv={body};for(var k in kv){{if(localStorage.getItem(k)===null)localStorage.setItem(k,kv[k]);}}}}catch(_){{}}}})();"
-                            );
-                            let w2 = win.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(1200));
-                                let _ = w2.eval(&script);
-                            });
-                        }
-                    }
-                }
-            }
+                silvernia_core::lsmigrate::migrate_once(&ud)
+                    .map(|kv| silvernia_core::lsmigrate::injection_script(&kv))
+            };
 
             // Mod overlay: global hotkey thread + the debounced mods watcher
             // (the panel window itself is created lazily on first open, like Electron).
@@ -147,7 +137,11 @@ fn main() {
             let height = 840.0f64.min(logical_work_h - 32.0).max(680.0);
             let pos_x = (work_x / scale) + (logical_work_w - width) / 2.0;
             let pos_y = (work_y / scale) + (logical_work_h - height) / 2.0;
-            let mut builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+            let mut builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()));
+            if let Some(script) = &ls_init_script {
+                builder = builder.initialization_script(script);
+            }
+            let mut builder = builder
                 .title("Silvernia Launcher")
                 .inner_size(width, height)
                 .min_inner_size(1080.0, 680.0)

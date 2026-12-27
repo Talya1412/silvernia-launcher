@@ -1,15 +1,22 @@
-//! Legacy localStorage migration (P5): import known UI keys once from the
-//! Electron v1 LevelDB localStorage store, read-only. Electron stores
-//! localStorage in `<userData>/Local Storage/leveldb` as log/sstable files;
-//! records for `file://` origins carry the raw key bytes followed by a
-//! one-byte encoding tag (\x01 = utf8, \x00 = utf16le) and the value. We scan
-//! leniently for the known key strings — for small UI-pref values this is
-//! reliable in practice, and failure is non-fatal: worst case the user
-//! re-picks a view preference.
+//! Legacy localStorage migration (P5): import the Electron v1 localStorage
+//! keys once, read-only, from the legacy LevelDB store.
+//!
+//! Chromium localStorage LevelDB record layout (verified against an electron-
+//! written fixture store):
+//!   key   = "_" + origin + "\x00\x01" + storage-key      e.g. "_file://\x00\x01silvernia.ui.language"
+//!   value = "\x01" + utf8  |  "\x00" + utf16le
+//! Parsing goes through rusty-leveldb (pure rust, snappy-aware — compressed
+//! .ldb blocks decode properly) against a temporary COPY of the directory:
+//! opening a LevelDB writes LOCK/LOG bookkeeping, which must never touch the
+//! legacy data. Iterating the opened db yields the latest sequence's value
+//! for each key by construction.
 
+use rusty_leveldb::LdbIterator;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Keys we know the v1 UI used; the migration imports every key of the app
+/// origin, this list is kept for the unit tests and documentation.
 pub const KNOWN_KEYS: [&str; 8] = [
     "silvernia.ui.language",
     "sp_fast_launch",
@@ -21,126 +28,212 @@ pub const KNOWN_KEYS: [&str; 8] = [
     "sp_ws_auto_update",
 ];
 
-fn scan_blob(blob: &[u8], out: &mut serde_json::Map<String, serde_json::Value>) {
-    for key in KNOWN_KEYS {
-        if out.contains_key(key) {
-            continue;
-        }
-        let kb = key.as_bytes();
-        let mut pos = 0usize;
-        while pos + kb.len() + 2 <= blob.len() {
-            let Some(off) = blob[pos..].windows(kb.len()).position(|w| w == kb).map(|p| p + pos) else {
-                break;
-            };
-            // value follows the key after the leveldb record framing: skip ahead
-            // looking for the utf8 tag \x01 or utf16 tag \x00 within a small window.
-            let after = off + kb.len();
-            let mut found: Option<String> = None;
-            for skip in 0..=8usize {
-                let tagp = after + skip;
-                if tagp + 2 > blob.len() {
-                    break;
-                }
-                let tag = blob[tagp];
-                if tag == 1 {
-                    // utf8: read printable run up to 512 bytes
-                    let mut end = tagp + 1;
-                    let max = (tagp + 1 + 512).min(blob.len());
-                    while end < max && blob[end] >= 0x09 && blob[end] != 0x00 {
-                        end += 1;
-                    }
-                    if let Ok(s) = std::str::from_utf8(&blob[tagp + 1..end]) {
-                        let t = s.trim_end_matches(['\0', '\u{1}']).trim();
-                        if !t.is_empty() && t.len() < 400 {
-                            found = Some(t.to_string());
-                            break;
-                        }
-                    }
-                } else if tag == 0 && tagp + 3 < blob.len() {
-                    // utf16le: ascii-ish chars interleaved with zero bytes
-                    let mut chars = Vec::new();
-                    let mut p = tagp + 1;
-                    while p + 1 < blob.len() && chars.len() < 256 {
-                        if blob[p + 1] == 0 && blob[p] >= 0x20 && blob[p] < 0x7f {
-                            chars.push(blob[p]);
-                            p += 2;
-                        } else {
-                            break;
-                        }
-                    }
-                    if chars.len() >= 1 {
-                        if let Ok(s) = String::from_utf8(chars) {
-                            let t = s.trim();
-                            if !t.is_empty() {
-                                found = Some(t.to_string());
-                                break;
-                            }
-                        }
-                    }
-                }
+const MAX_VALUE_BYTES: usize = 256 * 1024;
+
+fn decode_value(raw: &[u8]) -> Option<String> {
+    if raw.is_empty() || raw.len() > MAX_VALUE_BYTES {
+        return None;
+    }
+    match raw[0] {
+        1 => std::str::from_utf8(&raw[1..]).ok().map(|s| s.to_string()),
+        0 => {
+            let mut units = Vec::with_capacity((raw.len() - 1) / 2);
+            for pair in raw[1..].chunks_exact(2) {
+                units.push(u16::from_le_bytes([pair[0], pair[1]]));
             }
-            if let Some(v) = found {
-                out.insert(key.to_string(), serde_json::Value::String(v));
-                break;
-            }
-            pos = after;
+            String::from_utf16(&units).ok()
         }
+        _ => None,
     }
 }
 
-/// Extract known keys from an electron leveldb dir. Never writes to the source.
-pub fn extract_known_keys(leveldb_dir: &Path) -> serde_json::Map<String, serde_json::Value> {
-    let mut out = serde_json::Map::new();
-    let Ok(rd) = fs::read_dir(leveldb_dir) else {
-        return out;
-    };
+/// Parse one localStorage leveldb key into (origin, storage-key).
+/// Layout: `_` origin `\x00` `\x01` key — the key bytes are utf8.
+fn parse_ls_key(raw: &[u8]) -> Option<(String, String)> {
+    if raw.first().copied() != Some(b'_') {
+        return None;
+    }
+    let sep = raw.iter().position(|b| *b == 0)?;
+    // the tag byte must immediately follow the zero separator
+    if raw.get(sep + 1).copied() != Some(1) {
+        return None;
+    }
+    let origin = std::str::from_utf8(&raw[1..sep]).ok()?.to_string();
+    let key = std::str::from_utf8(&raw[sep + 2..]).ok()?.to_string();
+    if key.is_empty() {
+        return None;
+    }
+    Some((origin, key))
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    let rd = fs::read_dir(src).map_err(|e| e.to_string())?;
     for ent in rd.flatten() {
-        let name = ent.file_name().to_string_lossy().to_string();
-        if !(name.ends_with(".log") || name.ends_with(".ldb") || name.ends_with(".sst")) {
-            continue;
-        }
-        if let Ok(blob) = fs::read(ent.path()) {
-            scan_blob(&blob, &mut out);
+        let name = ent.file_name();
+        let ft = ent.file_type().map_err(|e| e.to_string())?;
+        if ft.is_file() {
+            fs::copy(ent.path(), dst.join(&name)).map_err(|e| e.to_string())?;
         }
     }
-    out
+    Ok(())
 }
 
-/// Run the once-only migration. Returns the path of the import file when one
-/// was written. Idempotent via the sentinel file `.ls-migration-done`.
-pub fn migrate_once(user_data: &Path) -> Option<PathBuf> {
+/// Extract every localStorage entry of the given app origin from an electron
+/// leveldb dir. Never writes to the source: the db is opened on a temp copy.
+pub fn extract_origin_keys(leveldb_dir: &Path, origin: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("sln-ldb-{}-{}", std::process::id(), nanos));
+    copy_dir(leveldb_dir, &tmp)?;
+    // lock/files cleanup best-effort both ways out
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _g = Guard(tmp.clone());
+
+    let mut opt = rusty_leveldb::Options::default();
+    opt.create_if_missing = false;
+    opt.error_if_exists = false;
+    let mut db = rusty_leveldb::DB::open(&tmp, opt).map_err(|e| format!("leveldb open: {e}"))?;
+
+    let mut out = serde_json::Map::new();
+    let mut it = db.new_iter().map_err(|e| format!("leveldb iter: {e}"))?;
+    while it.advance() {
+        if let Some((k, v)) = it.current() {
+            if let Some((o, key)) = parse_ls_key(k.as_ref()) {
+                if o == origin {
+                    if let Some(val) = decode_value(v.as_ref()) {
+                        out.insert(key, serde_json::Value::String(val));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Run the once-only migration. Returns the key/value map to inject when the
+/// legacy store existed and parsed. The sentinel is written only after a
+/// successful extraction (or when there is nothing to migrate); a corrupt or
+/// unreadable store leaves it absent so the next launch retries.
+pub fn migrate_once(user_data: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
     let sentinel = user_data.join(".ls-migration-done");
     if sentinel.exists() {
         return None;
     }
-    let _ = fs::write(&sentinel, b"1");
     let ldb = user_data.join("Local Storage").join("leveldb");
     if !ldb.is_dir() {
+        let _ = fs::write(&sentinel, b"1");
         return None;
     }
-    let extracted = extract_known_keys(&ldb);
-    if extracted.is_empty() {
-        return None;
+    match extract_origin_keys(&ldb, "file://") {
+        Ok(map) => {
+            let _ = fs::write(&sentinel, b"1");
+            if map.is_empty() {
+                None
+            } else {
+                Some(map)
+            }
+        }
+        Err(_) => None,
     }
-    let target = user_data.join("migrated-localstorage.json");
-    let body = serde_json::to_string_pretty(&serde_json::Value::Object(extracted)).ok()?;
-    fs::write(&target, body).ok()?;
-    Some(target)
+}
+
+/// The initialization-script body for the migrated keys: fill only keys the
+/// new store does not have yet, so user's v2 choices always win.
+pub fn injection_script(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    let body = serde_json::to_string(&serde_json::Value::Object(map.clone())).unwrap_or_else(|_| "{}".into());
+    format!(
+        "(function(){{try{{var kv={body};for(var k in kv){{if(localStorage.getItem(k)===null)localStorage.setItem(k,kv[k]);}}}}catch(_){{}}}})();"
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn write_ls_record(dbdir: &Path, key: &str, value: &str) {
+        let mut opt = rusty_leveldb::Options::default();
+        opt.create_if_missing = true;
+        let mut db = rusty_leveldb::DB::open(dbdir, opt).unwrap();
+        let mut k = b"_file://\x00\x01".to_vec();
+        k.extend_from_slice(key.as_bytes());
+        let mut v = vec![1u8];
+        v.extend_from_slice(value.as_bytes());
+        db.put(&k, &v).unwrap();
+        db.flush().unwrap();
+        drop(db);
+    }
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("sln-lsmig-{}-{}-{}", tag, std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
-    fn scans_utf8_record() {
-        let mut blob = Vec::new();
-        blob.extend_from_slice(b"\x00\x01_junk\x00\x01");
-        blob.extend_from_slice(b"silvernia.ui.language");
-        blob.extend_from_slice(b"\x01vi\x00\x01other");
-        let mut out = serde_json::Map::new();
-        scan_blob(&blob, &mut out);
-        let v = out.get("silvernia.ui.language").and_then(|v| v.as_str()).unwrap_or("");
-        assert!(v.starts_with("vi"), "got {v:?}");
+    fn roundtrip_extracts_utf8_values() {
+        let dir = tmpdir("utf8");
+        let dbdir = dir.join("leveldb");
+        fs::create_dir_all(&dbdir).unwrap();
+        write_ls_record(&dbdir, "silvernia.ui.language", "vi");
+        write_ls_record(&dbdir, "sp_mods_view", "grid");
+        let map = extract_origin_keys(&dbdir, "file://").unwrap();
+        assert_eq!(map.get("silvernia.ui.language").and_then(|v| v.as_str()), Some("vi"));
+        assert_eq!(map.get("sp_mods_view").and_then(|v| v.as_str()), Some("grid"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignores_other_origins_and_meta_keys() {
+        let dir = tmpdir("origins");
+        let dbdir = dir.join("leveldb");
+        fs::create_dir_all(&dbdir).unwrap();
+        write_ls_record(&dbdir, "silvernia.ui.language", "en");
+        // a different origin's same key must not leak in
+        let mut opt = rusty_leveldb::Options::default();
+        opt.create_if_missing = true;
+        let mut db = rusty_leveldb::DB::open(&dbdir, opt).unwrap();
+        let mut k = b"_https://evil.example\x00\x01".to_vec();
+        k.extend_from_slice(b"silvernia.ui.language");
+        db.put(&k, b"\x01zz").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        let map = extract_origin_keys(&dbdir, "file://").unwrap();
+        assert_eq!(map.get("silvernia.ui.language").and_then(|v| v.as_str()), Some("en"));
+        assert_eq!(map.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_fixture_shaped_log_layout() {
+        // key bytes exactly as observed in an electron-written fixture store
+        let raw = b"_file://\x00\x01silvernia.ui.language";
+        let (origin, key) = parse_ls_key(raw).unwrap();
+        assert_eq!(origin, "file://");
+        assert_eq!(key, "silvernia.ui.language");
+        assert_eq!(decode_value(b"\x01en"), Some("en".into()));
+        // utf16le tagged value: 'v' 'i' as utf16le units
+        assert_eq!(decode_value(b"\x00v\x00i\x00"), Some("vi".into()));
+    }
+
+    #[test]
+    fn injection_script_escapes_and_fills_missing_only() {
+        let mut map = serde_json::Map::new();
+        map.insert("k".into(), serde_json::Value::String("v\"\\".into()));
+        let s = injection_script(&map);
+        assert!(s.contains("localStorage.getItem(k)===null"));
+        assert!(s.contains("\\\"\\\\"));
     }
 }
