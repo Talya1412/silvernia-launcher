@@ -69,7 +69,10 @@ pub fn load_state(user_data: &Path) -> Option<BisectState> {
 }
 
 pub fn clear_state(user_data: &Path) {
-    let _ = std::fs::remove_file(state_path(user_data));
+    let p = state_path(user_data);
+    if !super::has_reparse_ancestor_or_target(&p) {
+        let _ = std::fs::remove_file(&p);
+    }
 }
 
 fn enabled_entries(game: &GameLayout2) -> Vec<LibraryEntry> {

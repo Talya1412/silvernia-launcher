@@ -208,6 +208,9 @@ pub fn be(src: &Path, dst: &Path, expect: Option<&str>) -> PR<()> {
 
 /// `WA` — unlink, ignoring ENOENT.
 pub fn wa(p: &Path) -> PR<()> {
+    if crate::mods::has_reparse_ancestor_or_target(p) {
+        return Err(P::new("io", "目标路径包含符号链接，已拒绝删除。", "Refusing to unlink through symlink/reparse point."));
+    }
     match std::fs::remove_file(p) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -746,6 +749,9 @@ pub fn eo(rec: &Record, dirs: &Dirs, state_dir: &Path, strict: bool, log: &mut d
 
 /// `Rs` — rmdir if empty.
 fn rs_rmdir(p: &Path) {
+    if crate::mods::has_reparse_ancestor_or_target(p) {
+        return;
+    }
     if let Ok(mut rd) = std::fs::read_dir(p) {
         if rd.next().is_none() {
             let _ = std::fs::remove_dir(p);
@@ -757,6 +763,9 @@ fn rs_rmdir(p: &Path) {
 pub fn eh(game_dir: &Path, state_dir: &Path) -> PR<()> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let target = j(game_dir, &format!("{}.stale-{}", STATE_DIR, now))?;
+    if crate::mods::has_reparse_ancestor_or_target(state_dir) || crate::mods::has_reparse_ancestor_or_target(&target) {
+        return Err(P::new("io", "目标路径包含符号链接，已拒绝移动。", "Refusing to move through symlink/reparse point."));
+    }
     if std::fs::rename(state_dir, &target).is_err() {
         return Err(P::new(
             "state",
@@ -1081,12 +1090,14 @@ impl<'a> Wh<'a> {
         if keep_backup {
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             let aside = state.with_file_name(format!("{}.kept-{}", state.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ".sp-dlss5".into()), ms));
-            match std::fs::rename(&state, &aside) {
-                Ok(()) => log(&format!("Some files could not be restored; their backups were kept in {}", aside.display())),
-                Err(_) => {
-                    // rename failed: leave the state dir in place rather than wiping backups
-                    log(&format!("Some files could not be restored; their backups were kept in {}", state.display()));
-                }
+            let moved = !crate::mods::has_reparse_ancestor_or_target(&state)
+                && !crate::mods::has_reparse_ancestor_or_target(&aside)
+                && std::fs::rename(&state, &aside).is_ok();
+            if moved {
+                log(&format!("Some files could not be restored; their backups were kept in {}", aside.display()));
+            } else {
+                // rename failed or refused: leave the state dir in place rather than wiping backups
+                log(&format!("Some files could not be restored; their backups were kept in {}", state.display()));
             }
         } else {
             bs(&rec, &state)?;

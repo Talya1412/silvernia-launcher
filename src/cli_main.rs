@@ -155,7 +155,7 @@ fn save_rolling_backup(cfg_val: &Value) -> Result<PathBuf, String> {
             names.sort();
             while names.len() > 5 {
                 if let Some(old) = names.first().cloned() {
-                    if !is_symlink_or_reparse(&old) {
+                    if !has_reparse_in_chain(&old) {
                         let _ = fs::remove_file(old);
                     }
                 }

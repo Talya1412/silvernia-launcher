@@ -480,9 +480,9 @@ impl<'a> TiEnv<'a> {
             let off_has_startup = off.iter().any(|it| crate::mods::ti::is_bili_startup(it.get("stem").and_then(|x| x.as_str()).unwrap_or("")));
             let on_has_startup = on.iter().any(|it| crate::mods::ti::is_bili_startup(it.get("stem").and_then(|x| x.as_str()).unwrap_or("")));
             if off_has_startup {
-                let _ = std::fs::write(&marker, "manual-off");
+                let _ = crate::writes::engine::atomic_write(&marker, b"manual-off");
             }
-            if on_has_startup {
+            if on_has_startup && !super::has_reparse_ancestor_or_target(&marker) {
                 let _ = std::fs::remove_file(&marker);
             }
         }

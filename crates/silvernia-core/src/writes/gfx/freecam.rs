@@ -1017,8 +1017,12 @@ fn run_freecam(bin: &Path, resources_dir: &Path, enable: bool, saved_ini: Option
                 ma(&mods_txt, &updated)
             } else {
                 clear_readonly(&mods_txt);
-                std::fs::remove_file(&mods_txt)
-                    .map_err(|e| io_err("无法更新 mods.txt。", "Không cập nhật được mods.txt.", e))
+                if crate::mods::has_reparse_ancestor_or_target(&mods_txt) {
+                    Err(io_err("无法更新 mods.txt。", "Không cập nhật được mods.txt.", std::io::Error::new(std::io::ErrorKind::PermissionDenied, "reparse point")))
+                } else {
+                    std::fs::remove_file(&mods_txt)
+                        .map_err(|e| io_err("无法更新 mods.txt。", "Không cập nhật được mods.txt.", e))
+                }
             };
             if let Err(e) = write {
                 if had_mod {
@@ -1044,7 +1048,10 @@ fn run_freecam(bin: &Path, resources_dir: &Path, enable: bool, saved_ini: Option
                 }
                 if added.contains(rel) && matches_payload(&target, &res_at(resources_dir, rel)) {
                     clear_readonly(&target);
-                    if std::fs::remove_file(&target).is_ok() && rel == "ue4ss/UE4SS.dll" {
+                    if !crate::mods::has_reparse_ancestor_or_target(&target)
+                        && std::fs::remove_file(&target).is_ok()
+                        && rel == "ue4ss/UE4SS.dll"
+                    {
                         removed_ue4ss_dll = true;
                     }
                 }
@@ -1052,12 +1059,16 @@ fn run_freecam(bin: &Path, resources_dir: &Path, enable: bool, saved_ini: Option
             if rec.is_some() {
                 let rec_path = ue4ss.join(RECORD_FILE);
                 clear_readonly(&rec_path);
-                let _ = std::fs::remove_file(rec_path);
+                if !crate::mods::has_reparse_ancestor_or_target(&rec_path) {
+                    let _ = std::fs::remove_file(rec_path);
+                }
             }
             if removed_ue4ss_dll {
                 let log_path = ue4ss.join("UE4SS.log");
                 clear_readonly(&log_path);
-                let _ = std::fs::remove_file(log_path);
+                if !crate::mods::has_reparse_ancestor_or_target(&log_path) {
+                    let _ = std::fs::remove_file(log_path);
+                }
             }
             // prune empty dirs (best-effort, empty-only)
             for d in [
@@ -1065,7 +1076,9 @@ fn run_freecam(bin: &Path, resources_dir: &Path, enable: bool, saved_ini: Option
                 ue4ss.join("UE4SS_SDK_Backends"),
                 ue4ss.clone(),
             ] {
-                let _ = std::fs::remove_dir(&d);
+                if !crate::mods::has_reparse_ancestor_or_target(&d) {
+                    let _ = std::fs::remove_dir(&d);
+                }
             }
         }
         return Ok(SetFreeCamResult { enabled: false, saved_ini: ini_text });

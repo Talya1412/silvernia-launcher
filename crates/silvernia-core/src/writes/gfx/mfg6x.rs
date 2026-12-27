@@ -37,7 +37,7 @@ fn is_symlink_or_reparse(p: &Path) -> bool {
 /// source or destination ancestor. A junctioned grandparent of the Win64 dir
 /// would otherwise redirect the copy into attacker-controlled space.
 fn copy_file_guarded(src: &Path, dst: &Path) -> PR<()> {
-    if is_symlink_or_reparse(src) || crate::mods::has_reparse_ancestor_or_target(dst) {
+    if crate::mods::has_reparse_ancestor_or_target(src) || crate::mods::has_reparse_ancestor_or_target(dst) {
         return Err(super::dlss5::P::new(
             "io",
             format!("refusing to copy through symlink/reparse point: {}", dst.display()),
@@ -98,6 +98,11 @@ fn file_exists(p: &Path) -> bool {
 }
 
 fn rm_force(p: &Path) {
+    // Walk the full ancestor chain — removing through a junctioned grandparent
+    // would delete attacker-controlled files outside the game tree.
+    if crate::mods::has_reparse_ancestor_or_target(p) {
+        return;
+    }
     if p.exists() {
         #[cfg(target_os = "windows")]
         {
