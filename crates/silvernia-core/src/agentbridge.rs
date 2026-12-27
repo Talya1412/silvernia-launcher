@@ -17,6 +17,18 @@ pub struct BridgeInfo {
     pub stop_flag: Option<Arc<AtomicBool>>,
 }
 
+static AGENT_EMIT: std::sync::OnceLock<Box<dyn Fn(&str, Value) + Send + Sync>> = std::sync::OnceLock::new();
+
+pub fn set_agent_emit(f: Box<dyn Fn(&str, Value) + Send + Sync>) {
+    let _ = AGENT_EMIT.set(f);
+}
+
+fn agent_emit(channel: &str, payload: Value) {
+    if let Some(f) = AGENT_EMIT.get() {
+        f(channel, payload);
+    }
+}
+
 fn slot() -> &'static Mutex<BridgeInfo> {
     static SLOT: Mutex<BridgeInfo> = Mutex::new(BridgeInfo {
         enabled: false,
@@ -120,6 +132,12 @@ fn handle_request(req: &str, port: u16, token: &str, ctx: &Ctx) -> (u16, String)
         return (401, json!({"ok": false, "error": "Unauthorized"}).to_string());
     }
     let route = format!("{} {}", method, path.split('?').next().unwrap_or("/"));
+    let body_text = req.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_string();
+    let body_json: Value = if body_text.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&body_text).unwrap_or_else(|_| json!({}))
+    };
     match route.as_str() {
         "GET /v1/health" => (
             200,
@@ -153,6 +171,142 @@ fn handle_request(req: &str, port: u16, token: &str, ctx: &Ctx) -> (u16, String)
         "GET /v1/doctor" => {
             let rep = crate::repair::auto_repair_scan(ctx);
             (200, json!({"ok": true, "report": rep}).to_string())
+        }
+        "GET /v1/mods" => {
+            let inst = read_json_file(&ctx.user_data.join("silver-workshop-installed.json")).unwrap_or_else(|| json!({}));
+            let cfg = read_json_file(&ctx.user_data.join("silver").join("config.json"));
+            let game_dir = cfg
+                .as_ref()
+                .and_then(|c| c.get("gameExe"))
+                .and_then(|v| v.as_str())
+                .and_then(|e| std::path::Path::new(e).parent().and_then(|p| p.parent()).map(|p| p.to_string_lossy().to_string()))
+                .unwrap_or_default();
+            let count_paks = |dir: &std::path::Path, depth: u32| -> u64 {
+                fn walk(dir: &std::path::Path, depth: u32) -> u64 {
+                    if depth > 3 {
+                        return 0;
+                    }
+                    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+                    let mut c = 0;
+                    for e in rd.flatten() {
+                        let ft = match e.file_type() { Ok(f) => f, Err(_) => continue };
+                        if ft.is_dir() {
+                            c += walk(&e.path(), depth + 1);
+                        } else if e.file_name().to_string_lossy().to_lowercase().ends_with(".pak") {
+                            c += 1;
+                        }
+                    }
+                    c
+                }
+                let _ = depth;
+                walk(dir, 0)
+            };
+            let mut aurora = 0u64;
+            let mut splocal = 0u64;
+            let mut tilde = 0u64;
+            if !game_dir.is_empty() {
+                let root = std::path::Path::new(&game_dir);
+                aurora = count_paks(&root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods"), 0);
+                splocal = count_paks(&root.join("SilverPalace").join("Mods").join("SpLocalContent").join("Content").join("Paks").join("WindowsClient"), 0);
+                tilde = count_paks(&root.join("SilverPalace").join("Content").join("Paks").join("~mods"), 0);
+            }
+            let ws_count = inst.as_object().map(|o| o.len()).unwrap_or(0);
+            let workshop: Vec<Value> = inst
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .map(|(id, v)| {
+                            json!({"id": id, "modName": v.get("modName").and_then(|x| x.as_str()).unwrap_or(""), "version": v.get("version").and_then(|x| x.as_str()).unwrap_or("")})
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                200,
+                json!({"ok": true, "counts": {"workshopInstalled": ws_count, "auroraPaks": aurora, "spLocalPaks": splocal, "tildePaks": tilde}, "workshop": workshop}).to_string(),
+            )
+        }
+        "GET /v1/graphics" => {
+            let cfg = read_json_file(&ctx.user_data.join("silver").join("config.json"));
+            let bin_dir = cfg
+                .as_ref()
+                .and_then(|c| c.get("gameExe"))
+                .and_then(|v| v.as_str())
+                .and_then(|e| std::path::Path::new(e).parent().map(|p| p.to_path_buf()));
+            let raw = bin_dir
+                .as_ref()
+                .and_then(|b| std::fs::read_to_string(b.join("ReShade.ini")).ok())
+                .unwrap_or_default();
+            let pa = |sec: &str, key: &str| -> String {
+                crate::ini::Ini::parse(&raw).get(sec, key).unwrap_or("").to_string()
+            };
+            let empty = raw.is_empty();
+            let _ = empty;
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "hasReshadeIni": !raw.is_empty(),
+                    "overlay": {
+                        "showFps": pa("OVERLAY", "ShowFPS") == "1",
+                        "showFrameTime": pa("OVERLAY", "ShowFrameTime") == "1",
+                        "fpsPosition": pa("OVERLAY", "FPSPosition").parse::<f64>().unwrap_or(0.0),
+                        "fpsScale": pa("STYLE", "FPSScale").parse::<f64>().unwrap_or(1.0),
+                    },
+                    "dlss5": {
+                        "neuralUplift": pa("RenoDX.DLSS5", "NeuralUplift") == "1",
+                        "nrPasses": pa("RenoDX.DLSS5", "NRPasses").parse::<f64>().unwrap_or(2.0),
+                        "nrToggleKey": if pa("RenoDX.DLSS5", "NRToggleKey").is_empty() { json!("35") } else { json!(pa("RenoDX.DLSS5", "NRToggleKey")) },
+                    },
+                    "mfg": {
+                        "enabled": pa("RenoDX.MFGUnlock", "Enabled") == "1",
+                        "forceMultiplier": pa("RenoDX.MFGUnlock", "ForceMultiplier").parse::<f64>().unwrap_or(0.0),
+                        "dynamicMfg": pa("RenoDX.MFGUnlock", "DynamicMFG") == "1",
+                    }
+                })
+                .to_string(),
+            )
+        }
+        "POST /v1/repair" => {
+            let only: Option<Vec<String>> = body_json.get("only").and_then(|v| v.as_array()).map(|a| {
+                a.iter().filter_map(|x| x.as_str().map(|s| s.chars().take(40).collect::<String>())).take(20).collect()
+            });
+            let mut opts = json!({"dryRun": body_json.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false)});
+            if let Some(o) = only {
+                opts.as_object_mut().unwrap().insert("only".into(), json!(o));
+            }
+            let host = crate::host::select_host();
+            let rep = crate::repair::auto_repair_run(ctx, &opts, host.as_ref());
+            (200, json!({"ok": true, "report": rep}).to_string())
+        }
+        "POST /v1/config/backup" => {
+            let cfg = read_json_file(&ctx.user_data.join("silver").join("config.json"));
+            let saved = cfg.as_ref().map(|c| crate::repair::save_rolling_config_backup(&ctx.user_data, c)).unwrap_or(false);
+            (200, json!({"ok": saved, "path": ctx.user_data.join("silver").join("config.lastgood.json").to_string_lossy().to_string()}).to_string())
+        }
+        "POST /v1/ui/navigate" => {
+            const ALLOWED: [&str; 11] = ["home", "frame", "filters", "mods", "presets", "sptools", "wikivn", "keys", "diag", "restore", "update"];
+            let page = body_json.get("page").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // electron's set has 12 entries incl "about"; keep both lists aligned
+            const ALLOWED_FULL: [&str; 12] = ["home", "frame", "filters", "mods", "presets", "sptools", "wikivn", "keys", "diag", "restore", "update", "about"];
+            let _ = ALLOWED;
+            if !ALLOWED_FULL.contains(&page.as_str()) {
+                (400, json!({"ok": false, "error": "Invalid page"}).to_string())
+            } else {
+                agent_emit("silver:agent-command", json!({"type": "navigate", "page": page}));
+                (200, json!({"ok": true, "page": page}).to_string())
+            }
+        }
+        "POST /v1/ui/toast" => {
+            let tone_raw = body_json.get("tone").and_then(|v| v.as_str()).unwrap_or("info");
+            let tone = if ["ok", "warn", "info"].contains(&tone_raw) { tone_raw } else { "info" };
+            let message: String = body_json.get("message").and_then(|v| v.as_str()).unwrap_or("").chars().take(200).collect();
+            if message.is_empty() {
+                (400, json!({"ok": false, "error": "Empty message"}).to_string())
+            } else {
+                agent_emit("silver:agent-command", json!({"type": "toast", "tone": tone, "message": message}));
+                (200, json!({"ok": true, "tone": tone, "message": message}).to_string())
+            }
         }
         _ => (404, json!({"ok": false, "error": "Unknown route"}).to_string()),
     }
@@ -217,12 +371,26 @@ pub fn start(ctx: Ctx) {
             std::thread::spawn(move || {
                 let mut buf = [0u8; 65536];
                 let mut data = vec![];
+                // content-length aware: stop only when the POST body is complete
+                // (Electron `_abReadBody` caps at 16384 bytes).
                 loop {
                     match s.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
                             data.extend_from_slice(&buf[..n]);
-                            if data.windows(4).any(|w| w == b"\r\n\r\n") || data.len() > 60000 {
+                            if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&data[..pos]).to_lowercase();
+                                let mut want = 0usize;
+                                for line in head.lines() {
+                                    if let Some(cl) = line.strip_prefix("content-length:") {
+                                        want = cl.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                                if data.len() >= pos + 4 + want || data.len() > 60000 {
+                                    break;
+                                }
+                            }
+                            if data.len() > 60000 {
                                 break;
                             }
                         }

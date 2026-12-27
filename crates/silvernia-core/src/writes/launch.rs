@@ -598,7 +598,14 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
     let silver = resources.join("silver");
     let root = Path::new(&lcx.game_root);
     let result = (|| -> Result<(), P> {
-        let scan = super::loader::ts_scan(root, &lcx.bin_dir, &silver);
+        let scan = match super::loader::ts_scan(root, &lcx.bin_dir, &silver) {
+            Ok(scan) => scan,
+            Err(io) => {
+                // electron: the repair io error propagates out of tS into
+                // checkModLoader's log-and-rethrow catch.
+                return Err(P::new("io", io.clone(), io));
+            }
+        };
         let joined = scan
             .files
             .iter()

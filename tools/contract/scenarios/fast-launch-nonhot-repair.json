@@ -1,0 +1,15 @@
+{
+ "channel": "sp:toolbox:fast-launch",
+ "name": "fast-launch-nonhot-repair",
+ "seedGameDelete": [
+  "SilverPalace/Binaries/Win64/ue4ss/Mods/AutoReload/installed-by-toolbox.json",
+  "SilverPalace/Binaries/Win64/.sp-hot-reload"
+ ],
+ "seedGame": [
+  {
+   "rel": "SilverPalace/Binaries/Win64/Everlight/installed-by-silverpalace-toolbox.txt",
+   "text": "silverpalace toolbox mod loader\r\n\r\n这个文件夹是「白银之城画面工具箱」安装的 Mod 加载器（Everlight）。可从「Mod 启动与设置」打开当前游戏 Mod 目录。\r\n要卸载，请在工具箱的 Mod 页关闭加载器，不要手动删除这里的文件。\r\n\r\nThis folder is the Mod loader (Everlight) installed by the Silver Palace Graphics Toolbox. It lets the game load the\r\nPAK Mods. Open the active folder in Launch & settings. To remove it, turn the loader off in the toolbox.\r\n"
+  }
+ ],
+ "expect": "ok"
+}

@@ -92,14 +92,12 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 pub fn enqueue(ctx: &Ctx, op: Value) -> Result<Vec<Value>, String> {
     let q = read_queue(ctx);
     let key = queue_key(&op);
-    let id = format!(
-        "mq-{:x}-{:x}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-        rand_u16()
-    );
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    // Electron: `mq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,6)}`
+    let id = format!("mq-{}-{}", base36(millis as u64), rand_base36_4());
     // id goes FIRST in Electron: {id: ..., ...op, queuedAt: ...}
     let mut ordered = serde_json::Map::new();
     ordered.insert("id".to_string(), json!(id));
@@ -133,6 +131,38 @@ pub fn enqueue(ctx: &Ctx, op: Value) -> Result<Vec<Value>, String> {
     filtered.push(item);
     write_queue(ctx, &filtered).map_err(|e| e.to_string())?;
     Ok(filtered)
+}
+
+fn base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    let mut out = Vec::new();
+    while n > 0 {
+        let d = (n % 36) as u8;
+        out.push(if d < 10 { b'0' + d } else { b'a' + (d - 10) });
+        n /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn rand_base36_4() -> String {
+    // Math.random().toString(36).slice(2,6): four chars, uniform over [0-9a-z].
+    let mut out = String::new();
+    while out.len() < 4 {
+        for b in rand_u16().to_le_bytes() {
+            // rejection sampling: accept bytes < 252 (36*7) so mod-36 is uniform
+            if b < 252 {
+                let d = b % 36;
+                out.push(if d < 10 { (b'0' + d) as char } else { (b'a' + (d - 10)) as char });
+                if out.len() == 4 {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn rand_u16() -> u16 {

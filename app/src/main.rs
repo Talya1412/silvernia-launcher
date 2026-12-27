@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod events;
+mod overlay;
 mod ipc;
 mod writes_dispatch;
 mod webtabs;
@@ -8,11 +9,22 @@ mod webtabs;
 use tauri::Manager;
 
 fn main() {
+    // P5: missing/old WebView2 — clear native message with the download link,
+    // never a silent download or a bare crash.
+    if !silvernia_core::webview2check::ensure_or_message() {
+        std::process::exit(2);
+    }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
+            }
+            // Electron `second-instance`: forward a silvernia:// deep link to the
+            // renderer as `silver:oneclick` and remember it as pending.
+            if let Some(oc) = silvernia_core::oneclick::parse(&args) {
+                silvernia_core::oneclick::set_pending(oc.clone());
+                crate::events::emit("silver:oneclick", oc);
             }
         }))
         .invoke_handler(tauri::generate_handler![
@@ -26,7 +38,41 @@ fn main() {
             webtabs::webtab_can_go_back
         ])
         .setup(|app| {
+            // P5: one-time migration of known UI localStorage keys from the
+            // Electron v1 LevelDB store. Read-only against the legacy data.
+            {
+                let ud = crate::ipc::user_data_dir();
+                if let Some(import_file) = silvernia_core::lsmigrate::migrate_once(&ud) {
+                    if let Ok(body) = std::fs::read_to_string(&import_file) {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let script = format!(
+                                "(function(){{try{{var kv={body};for(var k in kv){{if(localStorage.getItem(k)===null)localStorage.setItem(k,kv[k]);}}}}catch(_){{}}}})();"
+                            );
+                            let w2 = win.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(1200));
+                                let _ = w2.eval(&script);
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Mod overlay: global hotkey thread + the debounced mods watcher
+            // (the panel window itself is created lazily on first open, like Electron).
+            {
+                overlay::spawn_hotkey_thread(app.handle().clone());
+                overlay::spawn_watcher(app.handle().clone());
+            }
             ipc::init(app.handle());
+            // Electron startup: `_auPendingOc = _auParseOneClick(process.argv)` —
+            // a deep link in the initial argv is delivered on the first mod-meta-get.
+            {
+                let argv: Vec<String> = std::env::args().collect();
+                if let Some(oc) = silvernia_core::oneclick::parse(&argv) {
+                    silvernia_core::oneclick::set_pending(oc);
+                }
+            }
             // silver mod queue watcher (Electron `_wsEnsureQueueWatcher`): while the
             // queue file is non-empty, poll every 2.5 s; once the game is no longer
             // running flush it with reason "game-exit" and emit the applied summary.
@@ -148,6 +194,15 @@ fn main() {
                 let win2 = win.clone();
                 crate::events::set_emitter(Box::new(move |channel: &str, payload: serde_json::Value| {
                     let _ = tauri::Emitter::emit(&win2, "ipc-event", serde_json::json!({
+                        "channel": channel,
+                        "payload": payload
+                    }));
+                }));
+                // agent bridge ui/* routes forward to the same multiplexer as
+                // `webContents.send("silver:agent-command", ...)` in Electron.
+                let win3 = win.clone();
+                silvernia_core::agentbridge::set_agent_emit(Box::new(move |channel: &str, payload: serde_json::Value| {
+                    let _ = tauri::Emitter::emit(&win3, "ipc-event", serde_json::json!({
                         "channel": channel,
                         "payload": payload
                     }));

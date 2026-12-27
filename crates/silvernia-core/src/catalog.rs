@@ -46,6 +46,11 @@ pub fn semver_cmp(a: &str, b: &str) -> i64 {
 }
 
 fn http_get(url: &str, version: &str) -> Result<String, String> {
+    // harness parity: electron's test copy makes every fetch throw under
+    // SP_TEST_OFFLINE — the catalog must fail the same way in recording tests.
+    if crate::test_offline() {
+        return Err("offline".to_string());
+    }
     const MAX_BODY: u64 = 4 * 1024 * 1024;
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(10)))
@@ -411,13 +416,27 @@ pub fn module_offers(catalog: &Catalog, installed: &[InstalledModule], version: 
     json!({ "offers": offers })
 }
 
+/// Electron `VA()` — the update-server network failure envelope, verbatim.
+fn va_network() -> serde_json::Value {
+    json!({
+        "ok": false,
+        "error": {
+            "code": "network",
+            "message": {
+                "zh": "无法连接更新服务器或更新数据无效。请稍后重试。",
+                "en": "Could not reach the update server, or the update data is invalid. Try again later."
+            }
+        }
+    })
+}
+
 pub fn check_modules_sp(ctx: &Ctx, version: &str) -> Value {
     match sp_catalog(version) {
         Ok(cat) => {
             let inst = installed_modules(ctx);
             module_offers(&cat, &inst, version, &MODULE_IDS)
         }
-        Err(e) => json!({ "error": { "kind": "network", "message": e } }),
+        Err(_e) => return va_network(),
     }
 }
 
@@ -427,7 +446,7 @@ pub fn check_modules_azur(ctx: &Ctx, version: &str) -> Value {
             let inst = installed_modules(ctx);
             module_offers(&cat, &inst, version, &AZUR_MODULE_IDS)
         }
-        Err(e) => json!({ "error": { "kind": "network", "message": e } }),
+        Err(_e) => return va_network(),
     }
 }
 
@@ -459,7 +478,7 @@ pub fn filters_check(ctx: &Ctx, version: &str, sp: bool) -> Value {
     let cat = if sp { sp_catalog(version) } else { azur_catalog(version) };
     let cat = match cat {
         Ok(c) => c,
-        Err(e) => return json!({ "error": { "kind": "network", "message": e } }),
+        Err(_e) => return va_network(),
     };
     let mut avail: Vec<CatalogEntry> = cat.filters.iter().filter(|e| e.edition.as_deref() != Some("full")).cloned().collect();
     avail.sort_by(|a, b| semver_cmp(&b.version, &a.version).cmp(&0));

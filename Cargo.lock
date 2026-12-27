@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "silvernia"
-version = "2.0.0"
+version = "2.0.0-preview.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3298,6 +3298,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "url",
+ "windows 0.58.0",
 ]
 
 [[package]]

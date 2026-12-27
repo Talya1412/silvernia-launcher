@@ -293,6 +293,17 @@ fn wrap_write_response(channel: &str, v: Value) -> Value {
 }
 
 pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>) -> Value {
+    dispatch_with_window(app, channel, args, "main")
+}
+
+pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>, window_label: &str) -> Value {
+    // the overlay command needs the source window (main vs panel) for its
+    // action permission rules — intercepted before the read/write routers.
+    if channel == "sp:toolbox:mod-overlay" {
+        let a0 = args.first().cloned().unwrap_or_else(|| json!({}));
+        return json!({"ok":true,"value":crate::overlay::command(app, window_label == "main", &a0)});
+    }
+
     // Preference requests never need a resolved game, a host, or an update check.
     if let Some(method) = silvernia_core::update_prefs::Method::parse(channel) {
         let state = app.state::<IpcState>();
@@ -516,6 +527,15 @@ fn envelope(value: Value) -> Value {
     json!({"ok": true, "value": value})
 }
 
+/// catalog channels produce their own va() failure envelope on network
+/// errors — pass those through instead of double-wrapping in ok:true.
+fn envelope_or_passthrough(value: Value) -> Value {
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(false) && value.get("error").is_some() {
+        return value;
+    }
+    envelope(value)
+}
+
 /// Parse a workshop mod id from IPC args. Negative or non-integer values are
 /// rejected to 0 instead of wrapping through `as u64` into a huge id.
 fn parse_mod_id(a0: &Value) -> u64 {
@@ -547,7 +567,17 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
         "mods:workshop-updates" => return Some(envelope(silvernia_core::workshop::mods_workshop_updates(&ctx))),
         "workshop:account" => return Some(envelope(Value::Null)),
         "sp:toolbox:mods" => return Some(envelope(silvernia_core::mods_scan::mods_action_list(&ctx))),
-        "silver:mod-meta-get" => return Some(envelope(silvernia_core::mods_scan::mod_meta_get(&ctx))),
+        "silver:mod-meta-get" => {
+            // Electron: a pending one-click deep link is consumed here and emitted
+            // to the renderer after 300 ms.
+            if let Some(oc) = silvernia_core::oneclick::take_pending() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    crate::events::emit("silver:oneclick", oc);
+                });
+            }
+            return Some(envelope(silvernia_core::mods_scan::mod_meta_get(&ctx)));
+        }
         "silver:mod-conflicts" => return Some(envelope(silvernia_core::mods_scan::mod_conflicts(&ctx))),
         "sp:toolbox:freecam-config" => return Some(envelope(r::freecam_config(&ctx))),
         "silver:agent-bridge-status" => return Some(envelope(silvernia_core::agentbridge::status(&ctx))),
@@ -556,14 +586,14 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
         "sp:toolbox:diagnostics" | "toolbox:diagnostics" => return Some(envelope(silvernia_core::diagnostics::toolbox_diagnostics(&ctx))),
         "silver:translate-text" => return Some(envelope(silvernia_core::translate::translate_text(&ctx, _args))),
         "sp:presets:status" => return Some(envelope(silvernia_core::presets::presets_status(&ctx))),
-        "sp:toolbox:check-modules" => return Some(envelope(silvernia_core::catalog::check_modules_sp(&ctx, silvernia_core::status::APP_VERSION))),
-        "toolbox:check-modules" => return Some(envelope(silvernia_core::catalog::check_modules_azur(&ctx, silvernia_core::status::APP_VERSION))),
-        "sp:filters:check" => return Some(envelope(silvernia_core::catalog::filters_check(&ctx, silvernia_core::status::APP_VERSION, true))),
+        "sp:toolbox:check-modules" => return Some(envelope_or_passthrough(silvernia_core::catalog::check_modules_sp(&ctx, silvernia_core::status::APP_VERSION))),
+        "toolbox:check-modules" => return Some(envelope_or_passthrough(silvernia_core::catalog::check_modules_azur(&ctx, silvernia_core::status::APP_VERSION))),
+        "sp:filters:check" => return Some(envelope_or_passthrough(silvernia_core::catalog::filters_check(&ctx, silvernia_core::status::APP_VERSION, true))),
         "sp:filters:status" => return Some(envelope(silvernia_core::filters::filters_status(&ctx))),
         "silver:auto-repair-scan" => return Some(envelope(silvernia_core::repair::auto_repair_scan(&ctx))),
         "silver:auto-repair-log" => return Some(envelope(silvernia_core::repair::auto_repair_log(&ctx))),
         "sp:filters:previews" => return Some(envelope(silvernia_core::filters::filters_previews(&ctx))),
-        "filters:check" => return Some(envelope(silvernia_core::catalog::filters_check(&ctx, silvernia_core::status::APP_VERSION, false))),
+        "filters:check" => return Some(envelope_or_passthrough(silvernia_core::catalog::filters_check(&ctx, silvernia_core::status::APP_VERSION, false))),
         "silver:workshop-auto-download" => {
             let a0 = _args.first().cloned().unwrap_or_else(|| serde_json::json!({}));
             let v = silvernia_core::workshop::workshop_auto_download(&ctx, &a0);
@@ -592,7 +622,7 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
                 Err(e) => serde_json::json!({"ok": false, "error": {"code": "workshop-comments", "message": {"zh": e.clone(), "en": e}}}),
             });
         }
-        "silver:gh-star-status" => return Some(envelope(silvernia_core::misc::gh_star_status(&ctx))),
+        "silver:gh-star-status" => return Some(envelope(silvernia_core::misc::gh_star_status(&ctx, silvernia_core::host::select_host().as_ref()))),
         "silver:app-update-check" => return Some(match silvernia_core::update::app_update_check(&ctx) {
             Ok(v) => envelope(v),
             Err(e) => serde_json::json!({"ok": false, "error": {"code": "update-check", "message": {"zh": e.clone(), "en": e}}}),
@@ -635,9 +665,10 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
 }
 
 #[tauri::command]
-pub async fn ipc(app: AppHandle, channel: String, args: Vec<Value>) -> Value {
+pub async fn ipc(app: AppHandle, window: tauri::WebviewWindow, channel: String, args: Vec<Value>) -> Value {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || dispatch(&app2, &channel, args))
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || dispatch_with_window(&app2, &channel, args, &label))
         .await
         .unwrap_or_else(|_| json!({"ok":false,"error":{"code":"internal","message":{"zh":"内部错误。","en":"Lỗi nội bộ."}}}))
 }

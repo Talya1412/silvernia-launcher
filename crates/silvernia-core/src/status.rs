@@ -2,7 +2,7 @@ use crate::readers::Ctx;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.0.0-preview.1";
 
 fn path_exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()

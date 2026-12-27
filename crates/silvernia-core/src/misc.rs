@@ -14,43 +14,29 @@ fn read_enc_file(fp: &std::path::Path) -> String {
     raw.to_string()
 }
 
-fn gh_cli_ok(args: &[&str], timeout_ms: u64) -> Result<(), i32> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let child = std::process::Command::new("gh")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(_) => return Err(-1),
+/// gh probes go through the Host seam like every other spawn — recorded in
+/// test builds, real in production. The host has no timeout semantics; the
+/// electron 4s/5s timeouts only matter when gh hangs, documented deviation.
+fn gh_cli_ok(host: &dyn crate::host::Host, args: &[&str], _timeout_ms: u64) -> Result<(), i32> {
+    let req = crate::host::SpawnRequest {
+        exe: "gh".into(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        elevated: false,
+        wait: true,
     };
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) => {
-                return if st.success() { Ok(()) } else { Err(st.code().unwrap_or(1)) };
-            }
-            Ok(None) => {
-                if start.elapsed().as_millis() as u64 > timeout_ms {
-                    let _ = child.kill();
-                    return Err(-1);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(_) => return Err(-1),
-        }
+    match host.spawn(&req) {
+        Ok(Some(0)) => Ok(()),
+        Ok(Some(c)) => Err(c),
+        Ok(None) => Err(-1),
+        Err(_) => Err(-1),
     }
 }
 
-fn gh_has_auth() -> bool {
-    gh_cli_ok(&["auth", "status"], 4000).is_ok()
+fn gh_has_auth(host: &dyn crate::host::Host) -> bool {
+    gh_cli_ok(host, &["auth", "status"], 4000).is_ok()
 }
 
-pub fn gh_star_status(ctx: &crate::readers::Ctx) -> Value {
+pub fn gh_star_status(ctx: &crate::readers::Ctx, host: &dyn crate::host::Host) -> Value {
     let state_file = ctx.user_data.join("silvernia-star.json");
     let local_starred = std::fs::read_to_string(&state_file)
         .ok()
@@ -75,8 +61,8 @@ pub fn gh_star_status(ctx: &crate::readers::Ctx) -> Value {
             }
         }
     }
-    if gh_has_auth() {
-        return match gh_cli_ok(&["api", &format!("user/starred/{}", GH_STAR_REPO)], 5000) {
+    if gh_has_auth(host) {
+        return match gh_cli_ok(host, &["api", &format!("user/starred/{}", GH_STAR_REPO)], 5000) {
             Ok(()) => json!({"starred": true, "method": "gh", "canDirect": true}),
             Err(code) => {
                 let mut o = json!({"starred": false, "method": "gh", "canDirect": true});
@@ -133,7 +119,7 @@ pub fn gh_star_repo_with(ctx: &crate::readers::Ctx, host: &dyn crate::host::Host
                 }
             }
         }
-        if gh_has_auth() && gh_cli_ok(&["api", "-X", "PUT", &format!("user/starred/{}", GH_STAR_REPO)], 8000).is_ok() {
+        if gh_has_auth(host) && gh_cli_ok(host, &["api", "-X", "PUT", &format!("user/starred/{}", GH_STAR_REPO)], 8000).is_ok() {
             write_state(json!({"starred": true, "at": now, "method": "gh"}));
             return json!({"ok": true, "starred": true, "method": "gh"});
         }

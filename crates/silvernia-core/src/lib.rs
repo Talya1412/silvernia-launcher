@@ -34,6 +34,9 @@ pub mod net;
 pub mod workshopdl;
 
 pub mod syncextra;
+pub mod lsmigrate;
+pub mod oneclick;
+pub mod webview2check;
 
 pub fn test_offline() -> bool {
     match crate::testenv::var("SP_TEST_OFFLINE") {

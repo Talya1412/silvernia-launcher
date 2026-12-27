@@ -45,7 +45,7 @@ const norm = (v, key) => {
       if (/elapsedMs/i.test(k) && typeof x === 'number') { out[k] = 0; continue; }
       if (/^(downloadCount|likes|views|endorsements)$/i.test(k) && typeof x === 'number') { out[k] = 0; continue; }
       if (k === 'port' && typeof x === 'number') { out[k] = 0; continue; }
-      if ((k === 'version' || k === 'currentVersion') && (x === '1.7.6.11' || x === '2.0.0')) { out[k] = '<APPV>'; continue; }
+      if ((k === 'version' || k === 'currentVersion') && (x === '1.7.6.11' || x === '2.0.0' || x === '2.0.0-preview.1')) { out[k] = '<APPV>'; continue; }
       if (k === 'viVersion' && typeof x === 'string') { out[k] = '<VIV>'; continue; }
       if (CUR_CH === 'silver:workshop-detail') {
         if (k === 'stats' || k === 'comments') { out[k] = '<LIVE>'; continue; }

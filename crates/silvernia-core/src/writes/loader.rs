@@ -342,10 +342,9 @@ pub struct LoaderScan {
     pub files: Vec<PathBuf>,
 }
 
-/// `tS` hot-mode branch — the verification scan. The non-hot Everlight copy/swap
-/// repair machinery is follow-up work; currently the non-hot branch reports the
-/// same changed/ok classification without performing repairs.
-pub fn ts_scan(root: &Path, bin_dir: &Path, resources: &Path) -> LoaderScan {
+/// `tS` — hot mode runs the verification scan; non-hot runs the copy/swap
+/// repair. Repair io errors propagate like Electron's rethrow.
+pub fn ts_scan(root: &Path, bin_dir: &Path, resources: &Path) -> Result<LoaderScan, String> {
     let hot = ve(bin_dir);
     if !hot {
         return ts_scan_classic(root, bin_dir, resources);
@@ -362,36 +361,145 @@ pub fn ts_scan(root: &Path, bin_dir: &Path, resources: &Path) -> LoaderScan {
     if l != "enabled" {
         a.push(join_rel(bin_dir, FE));
     }
-    LoaderScan {
+    Ok(LoaderScan {
         state: if a.is_empty() { "ok".to_string() } else { "changed".to_string() },
         files: a,
-    }
+    })
 }
 
-/// classic (non-hot) branch — verification-only classification. The copy/swap
-/// repair (`n`/`s` lists, `.sp-new`/`.sp-old` renames, legacy migration) is
-/// follow-up work documented in P1P2_STATE.md.
-fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> LoaderScan {
+/// `Tg`/`AS` — the first-line install-marker identities.
+pub const TG_MARKER: &str = "silverpalace toolbox mod loader";
+pub const AS_LEGACY: &str = "aurora silver palace pak chain";
+pub const UN_MARKER_FILE: &str = "installed-by-silverpalace-toolbox.txt";
+pub const MA_LEGACY_FILE: &str = "installed-by-aurora-chain.txt";
+
+/// `Ng` — the marker file body written for current installs (CRLF-joined).
+pub fn ng_marker_text() -> String {
+    [
+        TG_MARKER,
+        "",
+        "这个文件夹是「白银之城画面工具箱」安装的 Mod 加载器（Everlight）。可从「Mod 启动与设置」打开当前游戏 Mod 目录。",
+        "要卸载，请在工具箱的 Mod 页关闭加载器，不要手动删除这里的文件。",
+        "",
+        "This folder is the Mod loader (Everlight) installed by the Silver Palace Graphics Toolbox. It lets the game load the",
+        "PAK Mods. Open the active folder in Launch & settings. To remove it, turn the loader off in the toolbox.",
+        "",
+    ]
+    .join("\r\n")
+}
+
+fn first_line_trimmed(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.split('\n').next().unwrap_or("");
+    Some(line.trim_end_matches('\r').trim().to_string())
+}
+
+/// `za` — install-marker classification of the loader dir: "current" when the
+/// silverpalace marker matches, "legacy" for the aurora-chain marker.
+pub fn za_marker_kind(dir: &Path) -> Option<&'static str> {
+    if first_line_trimmed(&dir.join(UN_MARKER_FILE)).as_deref() == Some(TG_MARKER) {
+        return Some("current");
+    }
+    if first_line_trimmed(&dir.join(MA_LEGACY_FILE)).as_deref() == Some(AS_LEGACY) {
+        return Some("legacy");
+    }
+    None
+}
+
+/// classic (non-hot) branch — verbatim port of the copy/swap repair: missing
+/// files copy exclusive-create, known-old files swap through `.sp-new`/`.sp-old`
+/// with reverse-order rollback, foreign files abort to `changed` without any
+/// repair, then the legacy aurora-chain marker migrates to the current one.
+fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> Result<LoaderScan, String> {
     let ye = crate::deploy::ye_hot_reload(root);
-    let mut missing: Vec<PathBuf> = Vec::new();
+    let mut n_list: Vec<(PathBuf, PathBuf)> = Vec::new(); // (source, target) missing
+    let mut s_list: Vec<(PathBuf, PathBuf)> = Vec::new(); // (source, target) old
     let mut foreign: Vec<PathBuf> = Vec::new();
+    // electron pushes the HI component conflicts BEFORE the ka-loop results
+    // whenever the hot-reload record is present — in both hot and non-hot scans.
+    if ye {
+        foreign.extend(hi_scan(bin_dir));
+    }
     for (rel, target) in ka(root, bin_dir, false) {
         if ye && rel == GE {
             continue;
         }
         if !target.exists() {
-            missing.push(target);
+            n_list.push((kt(resources, &rel), target));
         } else {
-            if er(&rel, &target, resources, false) == "foreign" {
-                foreign.push(target);
+            match er(&rel, &target, resources, false) {
+                "old" => s_list.push((kt(resources, &rel), target)),
+                "foreign" => foreign.push(target),
+                _ => {}
             }
         }
     }
     if !foreign.is_empty() {
-        return LoaderScan { state: "changed".to_string(), files: foreign };
+        return Ok(LoaderScan { state: "changed".to_string(), files: foreign });
     }
-    if !missing.is_empty() {
-        return LoaderScan { state: "changed".to_string(), files: missing };
+
+    // repair execution — copy missing, swap old; any failure rolls back.
+    let mut copied: Vec<PathBuf> = Vec::new();
+    let mut swapped: Vec<PathBuf> = Vec::new();
+    let result = (|| -> Result<(), std::io::Error> {
+        for (source, target) in &n_list {
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            // COPYFILE_EXCL semantics: fail when the target already exists.
+            if target.exists() {
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "target exists"));
+            }
+            std::fs::copy(source, target)?;
+            copied.push(target.clone());
+        }
+        for (source, target) in &s_list {
+            let sp_new = target.with_file_name(format!("{}.sp-new", target.file_name().unwrap().to_string_lossy()));
+            let sp_old = target.with_file_name(format!("{}.sp-old", target.file_name().unwrap().to_string_lossy()));
+            std::fs::copy(source, &sp_new)?;
+            std::fs::rename(target, &sp_old)?;
+            swapped.push(target.clone());
+            std::fs::rename(&sp_new, target)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for target in &swapped {
+            let sp_old = target.with_file_name(format!("{}.sp-old", target.file_name().unwrap().to_string_lossy()));
+            let _ = std::fs::remove_file(target);
+            let _ = std::fs::rename(&sp_old, target);
+        }
+        for (_, target) in &s_list {
+            let sp_new = target.with_file_name(format!("{}.sp-new", target.file_name().unwrap().to_string_lossy()));
+            let _ = std::fs::remove_file(&sp_new);
+        }
+        for target in &copied {
+            let _ = std::fs::remove_file(target);
+        }
+        // electron rethrows the io error — it propagates through
+        // checkModLoader's log-and-rethrow catch.
+        return Err(e.to_string());
     }
-    LoaderScan { state: "ok".to_string(), files: vec![] }
+    for target in &swapped {
+        let sp_old = target.with_file_name(format!("{}.sp-old", target.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_file(&sp_old);
+    }
+
+    // legacy migration: rewrite the aurora-chain marker as the current one.
+    let marker_dir = bin_dir.join("Everlight");
+    if za_marker_kind(&marker_dir) == Some("legacy") {
+        let un = marker_dir.join(UN_MARKER_FILE);
+        if !un.exists() {
+            if std::fs::write(&un, ng_marker_text()).is_ok() {
+                let _ = std::fs::remove_file(marker_dir.join(MA_LEGACY_FILE));
+            }
+        }
+    }
+
+    let mut files: Vec<PathBuf> = copied.clone();
+    files.extend(swapped.clone());
+    Ok(LoaderScan {
+        state: if files.is_empty() { "ok".to_string() } else { "repaired".to_string() },
+        files,
+    })
 }

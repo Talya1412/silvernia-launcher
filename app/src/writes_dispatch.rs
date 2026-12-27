@@ -824,10 +824,129 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             out
         }
         "silver:mod-queue-apply-restart" => {
-            let out = engine::mod_queue_apply_restart(&env, &a0);
+            // Electron `_wsApplyAndRestart` verbatim: kill game processes,
+            // flush the queue, then relaunch through the real MS.launch /
+            // MS.fastLaunch port (canFast = useFast && helper exe exists).
+            let use_fast = a0.get("useFast").and_then(|v| v.as_bool()).unwrap_or(true);
+            if silvernia_core::writes::queue::QUEUE_RESTARTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Some(json!({"ok":false,"error":{"code":"io","message":{"zh":"Đang thực hiện áp dụng & khởi động lại game…","en":"Đang thực hiện áp dụng & khởi động lại game…"}}}));
+            }
+            struct RestartGuard;
+            impl Drop for RestartGuard {
+                fn drop(&mut self) {
+                    silvernia_core::writes::queue::QUEUE_RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _restart_guard = RestartGuard;
+            if env.game_running() {
+                for exe in ["silverpalaceclient-win64-shipping.exe", "silverpalaceclient.exe"] {
+                    let _ = env.host.spawn(&silvernia_core::host::SpawnRequest {
+                        exe: "taskkill.exe".into(),
+                        args: vec!["/IM".into(), exe.into()],
+                        elevated: false,
+                        wait: true,
+                    });
+                }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
+                while env.game_running() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                if env.game_running() {
+                    for exe in ["silverpalaceclient-win64-shipping.exe", "silverpalaceclient.exe"] {
+                        let _ = env.host.spawn(&silvernia_core::host::SpawnRequest {
+                            exe: "taskkill.exe".into(),
+                            args: vec!["/F".into(), "/IM".into(), exe.into(), "/T".into()],
+                            elevated: false,
+                            wait: true,
+                        });
+                    }
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
+                    while env.game_running() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                }
+                if env.game_running() {
+                    return Some(json!({"ok":false,"error":{"code":"io","message":{"zh":"Không thể đóng game Silver Palace tự động — hãy đóng game thủ công rồi thử lại.","en":"Không thể đóng game Silver Palace tự động — hãy đóng game thủ công rồi thử lại."}}}));
+                }
+            }
+            // Electron sweeps leftover silverpalace processes and then sleeps
+            // 400ms unconditionally before flushing (the sweep itself is a
+            // no-op through the recording host — no matching processes exist).
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let mut out = engine::flush_queue(&env, "apply-restart");
+            // the flush completion log precedes any launch-internal lines.
+            emit_queue_flush_log(&out);
+            // relaunch: canFast = useFast && helper exe present; otherwise
+            // launch-enabled-tools first, exactly like Electron. Both paths go
+            // through the verbatim MS launch port; errors become launchErr.
+            let res_dir = silvernia_core::status::resources_dir();
+            let helper = res_dir.as_ref().map(|r| r.join("silver").join("bin").join("sp-helper.exe"));
+            let can_fast = use_fast && helper.as_ref().map(|h| h.is_file()).unwrap_or(false);
+            if !can_fast {
+                for (zh, vi) in engine::ws_launch_enabled_tools(&env, host) {
+                    filter_events().log(&zh, &vi);
+                }
+            }
+            let mut relaunched = false;
+            let mut fast_launch = false;
+            let mut launch_err = String::new();
+            if let Some(game) = env.game.as_ref() {
+                use silvernia_core::writes::launch as lp;
+                let cfg = silvernia_core::writes::gfx::orch::MsConfig::load(&silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data).data_dir);
+                let root_str = game.root.to_string_lossy().to_string();
+                let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en").to_string();
+                let tier = silvernia_core::writes::gfx::settings::active_tier(&env).unwrap_or_default();
+                let profile = silvernia_core::writes::gfx::settings::pt(if tier.is_empty() { None } else { Some(tier.as_str()) });
+                let signature_restored = cfg.memo_get(&root_str, "signatureRestored").and_then(|v| v.as_bool()).unwrap_or(false);
+                let launch_paths = gfx_paths(&ctx);
+                let ic = install_ctx(&env, &launch_paths, host);
+                let ev = silvernia_core::writes::gfx::orch::Events {
+                    progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                    log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+                };
+                let tier_for_closure = tier.clone();
+                let signfix = || {
+                    if let Some(ic) = ic.as_ref() {
+                        silvernia_core::writes::gfx::install::apply_reshade_signature(ic, &ev, false, &tier_for_closure);
+                    }
+                };
+                let lcx = lp::LaunchCtx {
+                    game_root: root_str.clone(),
+                    platform: String::new(),
+                    bin_dir: game.bin_dir.clone(),
+                    launcher_exe: game.launcher.clone().map(|pth| pth.to_string_lossy().to_string()),
+                    frame_source: cfg.memo_frame_source(&root_str),
+                    resources_dir: silvernia_core::status::resources_dir(),
+                    host,
+                    lang,
+                    profile,
+                    signature_restored,
+                    mw: None,
+                    user_data: ctx.user_data.clone(),
+                    game_running: env.running,
+                    signfix_apply: Some(&signfix),
+                };
+                match lp::launch(&lcx, can_fast) {
+                    Ok(lout) => {
+                        let ev2 = filter_events();
+                        for (zh, vi) in &lout.logs {
+                            ev2.log(zh, vi);
+                        }
+                        relaunched = true;
+                        fast_launch = lout.result.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);
+                    }
+                    Err(e) => {
+                        launch_err = e.en.clone();
+                    }
+                }
+            } else {
+                launch_err = "Hãy chọn thư mục Silver Palace trước.".to_string();
+            }
+            out["relaunched"] = json!(relaunched);
+            out["fastLaunch"] = json!(fast_launch);
+            out["launchErr"] = json!(launch_err);
             if out.get("error").is_none() {
-                // flush log first (it fires inside the flush), then the restart line.
-                emit_queue_flush_log(&out);
+                // restart completion line — the flush log already fired above.
                 let applied = out.get("applied").and_then(|v| v.as_u64()).unwrap_or(0);
                 let relaunched = out.get("relaunched").and_then(|v| v.as_bool()).unwrap_or(false);
                 let fast = out.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);

@@ -198,6 +198,38 @@ function outcomeCode(result) {
   return 'ok';
 }
 
+
+// powershell -EncodedCommand payloads are utf16le-base64 of a script embedding
+// the side's own paths — decode, normalize, and compare the script text rather
+// than the base64 (which can never be byte-equal across copies).
+function canonPsArgs(args, N) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (/^-e(nc|nco|ncod|ncode|ncoded|ncodedc|ncodedco|ncodedcom|ncodedcomm|ncodedcomma|ncodedcomman|ncodedcommand)?$/i.test(a) && i + 1 < args.length) {
+      const b64 = String(args[i + 1]);
+      try {
+        let text = Buffer.from(b64, 'base64').toString('utf16le');
+        // the script embeds the side's OWN launcher exe path (electron install
+        // dir vs rust target dir) — mask both before comparing.
+        for (const exePath of [SC.electronExe, SC.tauriExe]) {
+          if (!exePath) continue;
+          const variants = [exePath, exePath.replace(/\\/g, '/'), exePath.replace(/\//g, '\\')];
+          for (const v of variants) {
+            while (v && text.includes(v)) text = text.split(v).join('<EXE>');
+          }
+        }
+        text = text.replace(/--remote-debugging-port=\d+/g, '--remote-debugging-port=<PORT>');
+        out.push(a, '<EC>' + N(text));
+        i++;
+        continue;
+      } catch {}
+    }
+    out.push(N(a));
+  }
+  return out;
+}
+
 function canonSpawnRecords(logPath, copyRoot) {
   const out = [];
   let text = '';
@@ -228,6 +260,11 @@ function canonSpawnRecords(logPath, copyRoot) {
       out.push({ kind: 'db-start', target: N(rec.env_extra.SP_START_EXE), cwd: N(rec.env_extra.SP_START_DIR) });
       continue;
     }
+    // electron plain-spawn record (mktest gh/powershell neutralization)
+    if (rec.op === 'spawn' && typeof rec.exe === 'string' && !rec.env_extra) {
+      out.push({ kind: 'spawn', exe: N(rec.exe), args: canonPsArgs(rec.args || [], N) });
+      continue;
+    }
     // rust RecordingHost spawn_capture carrying the DB-shim env
     if ((rec.op === 'spawn_capture' || rec.op === 'spawn') && rec.args && typeof rec.args === 'object') {
       const envPairs = Array.isArray(rec.args.env) ? rec.args.env : [];
@@ -239,7 +276,7 @@ function canonSpawnRecords(logPath, copyRoot) {
         out.push({ kind: 'db-start', target: N(envMap.SP_START_EXE), cwd: N(envMap.SP_START_DIR) });
         continue;
       }
-      out.push({ kind: rec.op, exe: N(rec.args.exe), args: (rec.args.args || []).map(N) });
+      out.push({ kind: rec.op, exe: N(rec.args.exe), args: canonPsArgs(rec.args.args || [], N) });
       continue;
     }
     // sp-helper records — same binary both sides
@@ -253,7 +290,7 @@ function canonSpawnRecords(logPath, copyRoot) {
     }
     // any other spawn-ish host op (rust-side plain spawn without DB env)
     if (rec.op === 'spawn' && rec.args && rec.args.exe) {
-      out.push({ kind: 'spawn', exe: N(rec.args.exe), args: (rec.args.args || []).map(N) });
+      out.push({ kind: 'spawn', exe: N(rec.args.exe), args: canonPsArgs(rec.args.args || [], N) });
       continue;
     }
   }
@@ -317,7 +354,7 @@ function normalize(v, copyRoot) {
     // Electron runs never produce equal bytes; scrub ciphertext, keep the enc: prefix.
     s = s.replace(/enc:[A-Za-z0-9+/=]+/g, 'enc:<ENC>');
     // app version is inherently per-side (Electron 1.7.6.11 vs Rust 2.0.0)
-    if (s === '1.7.6.11' || s === '2.0.0') return '<VER>';
+    if (s === '1.7.6.11' || s === '2.0.0' || s === '2.0.0-preview.1') return '<VER>';
     return scrubNondet(s);
   }
   if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
@@ -356,6 +393,9 @@ function ignoreListForPre() {
     // workshop-seen.json: refreshed by the startup workshop sync job (P4 scope,
     // not a write-op output); declared volatile for this stage.
     'lockfile', 'workshop-seen.json',
+    // .xefg-<hex32>.tmp: transient fast-launch/xefg temp files — async cleanup
+    // timing decides snapshot visibility; never a persistent artifact.
+    '.xefg-',
     // host-runtime backend artifacts in the sandboxed localappdata: the OS/webview
     // backends drop these outside the compared product tree (tauri: Microsoft/Windows
     // shell dirs; electron: rustyfiles dialog-backend state).
@@ -708,10 +748,27 @@ async function main() {
 
 
   const [side1, side2] = await Promise.all([cdpConnect(port1), cdpConnect(port2)]);
-  // install event hooks immediately so watcher/startup events are captured too
-  const hookEventsEarly = hookEvents;
-  await hookEventsEarly(side1.page);
-  await hookEventsEarly(side2.page);
+  // install event hooks immediately so watcher/startup events are captured too.
+  // the evaluate can silently no-op when the page is not ready yet (the shim
+  // exposes window.silver late); verify the hook really attached and retry —
+  // capture correctness is harness infrastructure, not product behavior.
+  const hookVerified = async (page) => {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await hookEvents(page);
+      const ok = await page.evaluate(() => !!window.__spEventsHooked).catch(() => false);
+      if (ok) {
+        const hasApi = await page.evaluate(() => {
+          const api = window.silver || window.spApi || window.azur;
+          return !!(api && typeof api.onLog === 'function');
+        }).catch(() => false);
+        if (hasApi) return;
+        await page.evaluate(() => { window.__spEventsHooked = false; }).catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  };
+  await hookVerified(side1.page);
+  await hookVerified(side2.page);
 
   const resolveArgs = (args, copyRoot) => {
     // resolve harness placeholders against the side's own copy so both sides

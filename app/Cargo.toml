@@ -1,6 +1,6 @@
 [package]
 name = "silvernia"
-version = "2.0.0"
+version = "2.0.0-preview.1"
 edition = "2021"
 license = "MPL-2.0"
 description = "Silvernia Launcher 2.0 (Tauri)"
@@ -16,6 +16,7 @@ url = "2"
 silvernia-core = { path = "../crates/silvernia-core" }
 tauri-plugin-single-instance = "=2.5.5"
 ureq = { version = "3", features = ["json"] }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 testing = ["silvernia-core/testing"]
