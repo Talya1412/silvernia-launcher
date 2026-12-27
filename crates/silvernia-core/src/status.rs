@@ -637,17 +637,30 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
     gameobj.insert("exe".into(), json!(game.exe.to_string_lossy()));
     gameobj.insert("dir".into(), json!(root.to_string_lossy()));
     let src_manual = crate::game::session_game_source(&root).as_deref() == Some("manual");
+    // same LI(identity) · source composition as electron's qr() label
+    let (region, platform, _) = crate::deploy::pa_identity(&root);
+    let base = crate::deploy::li_region(platform.as_deref(), &region);
+    let bzh = base.get("zh").and_then(|v| v.as_str()).unwrap_or("未知区服").to_string();
+    let bvi = base.get("en").and_then(|v| v.as_str()).unwrap_or("Không rõ khu vực").to_string();
     gameobj.insert("source".into(), json!(if src_manual {
-        sp_pick("未知区服 · 手动选择", "Không rõ khu vực · Chọn thủ công", lang)
+        sp_pick(&format!("{} · 手动选择", bzh), &format!("{} · Chọn thủ công", bvi), lang)
     } else {
-        sp_pick("未知区服 · 上次使用", "Không rõ khu vực · Dùng gần nhất", lang)
+        sp_pick(&format!("{} · 上次使用", bzh), &format!("{} · Dùng gần nhất", bvi), lang)
     }));
     gameobj.insert("launchVia".into(), json!("launcher"));
     a.insert("game".into(), Value::Object(gameobj));
     if let Some(launcher) = &game.launcher {
         let mut lo = Map::new();
         lo.insert("exe".into(), json!(launcher.to_string_lossy()));
-        lo.insert("source".into(), json!(sp_pick("上次使用", "Lần dùng trước", lang)));
+        // Electron `Ws`: remembered 上次使用/Dùng gần nhất, launcher 官方启动器记录/
+        // Dữ liệu trình khởi chạy — keyed by how resolveLauncher found it.
+        let lsrc = crate::game::session_launcher_source(&root).unwrap_or_else(|| "remembered".into());
+        let (zh, vi) = if lsrc == "launcher" {
+            ("官方启动器记录", "Dữ liệu trình khởi chạy")
+        } else {
+            ("上次使用", "Dùng gần nhất")
+        };
+        lo.insert("source".into(), json!(sp_pick(zh, vi, lang)));
         a.insert("launcher".into(), Value::Object(lo));
     }
     Value::Object(a)

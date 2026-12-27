@@ -390,9 +390,16 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
     let mut game_line: Option<String> = None;
     if let Some(game) = &ctx.game {
         let exe = game.exe.to_string_lossy().replace('/', "\\");
+        // label composition ported from electron qr(): LI(identity) + source —
+        // region/platform come from game.conf.dat + channel hints, so a global
+        // official install reads 国际服 · 官方 · 上次使用 exactly.
+        let (region, platform, _) = crate::deploy::pa_identity(&game.root);
+        let base = crate::deploy::li_region(platform.as_deref(), &region);
+        let bzh = base.get("zh").and_then(|v| v.as_str()).unwrap_or("未知区服");
+        let bvi = base.get("en").and_then(|v| v.as_str()).unwrap_or("Không rõ khu vực");
         game_line = Some(format!(
-            "Thư mục game (Không rõ khu vực · Dùng gần nhất): {} | 游戏位置（未知区服 · 上次使用）：{}",
-            exe, exe
+            "Thư mục game ({} · Dùng gần nhất): {} | 游戏位置（{} · 上次使用）：{}",
+            bvi, exe, bzh, exe
         ));
         if let Some(l) = game_line.clone() {
             lines.push(l);

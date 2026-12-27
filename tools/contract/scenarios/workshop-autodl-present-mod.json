@@ -1,0 +1,35 @@
+{
+ "channel": "silver:workshop-auto-download",
+ "args": {
+  "mode": "installed-updates"
+ },
+ "fixtureServer": {
+  "port": 8471
+ },
+ "name": "workshop-autodl-present-mod",
+ "expect": "ok",
+ "seedProfile": [
+  {
+   "rel": "silver-workshop-extra-cache.json",
+   "text": "{\"ok\": true, \"syncedAt\": \"2026-01-01T00:00:00Z\", \"gamebanana\": [{\"id\": 100555001, \"kind\": \"pak\", \"gameId\": \"silver-palace\", \"catalogSource\": \"gamebanana\", \"gbModId\": 555001, \"gbModUrl\": \"https://gamebanana.com/mods/555001\", \"name\": \"GB Fixture Mod\", \"nameEn\": \"GB Fixture Mod\", \"characterName\": \"\", \"characterAliases\": [], \"author\": \"fixture\", \"description\": \"\", \"descriptionEn\": \"\", \"version\": \"2\", \"gameVersion\": \"v1.0\", \"imageUrl\": \"\", \"images\": [], \"tags\": [{\"name\": \"fixture\", \"nameEn\": \"fixture\"}], \"downloadCount\": 0, \"updatedAt\": \"2026-01-02\", \"fileSize\": 397, \"hasDirectInstall\": true, \"pageUrl\": \"https://gamebanana.com/mods/555001\", \"sources\": [{\"id\": \"gamebanana\", \"label\": \"GameBanana\", \"url\": \"https://gamebanana.com/mods/555001\"}]}], \"nexus\": []}"
+  },
+  {
+   "rel": "silver-workshop-installed.json",
+   "text": "{\"100555001\": {\"modName\": \"GB Fixture Mod\", \"kind\": \"pak\", \"version\": \"1\", \"updatedAt\": \"2026-01-01\"}}"
+  }
+ ],
+ "seedGame": [
+  {
+   "rel": "Silver Palace.ToolboxMods/GB Fixture Mod/GB Fixture Mod_10_P.pak",
+   "text": "PAKFIXTURE"
+  },
+  {
+   "rel": "Silver Palace.ToolboxMods/GB Fixture Mod/GB Fixture Mod_10_P.ucas",
+   "text": "UCASFIXTURE"
+  },
+  {
+   "rel": "Silver Palace.ToolboxMods/GB Fixture Mod/GB Fixture Mod_10_P.utoc",
+   "text": "UTOCFIXTURE"
+  }
+ ]
+}

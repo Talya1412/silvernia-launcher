@@ -474,17 +474,27 @@ pub fn use_launcher(env: &WriteEnv, path: &str) -> Value {
     if !base.ends_with(".exe") || !a.is_file() {
         return err_envelope("invalid-path", "请选择官方启动器的 exe。", "Hãy chọn tệp .exe của trình khởi chạy chính thức.");
     }
-    if !crate::game::launcher_valid(&a) {
-        return err_envelope(
+    // Electron useLauncher: resolve through yn and require the Ks game match;
+    // the memo stores the RESOLVED exe (info.exe), not the raw pick.
+    let resolved = crate::game::yn(&a);
+    let matched = resolved.as_ref().map(|info| {
+        let (region, platform, _) = crate::deploy::pa_identity(&game.root);
+        crate::game::ks(info, &game.root, &region, platform.as_deref())
+    });
+    match (resolved, matched) {
+        (Some(info), Some(true)) => {
+            let mut patch = serde_json::Map::new();
+            patch.insert("launcherExe".into(), json!(info.exe.to_string_lossy().to_string()));
+            set_memo(&env.user_data, &game.root, &patch);
+            crate::game::set_session_launcher_source(&game.root, "remembered");
+            json!({"ok": true})
+        }
+        _ => err_envelope(
             "invalid-path",
             "启动器与当前游戏不匹配。请选择启动器目录里的 Launcher.exe。",
             "Trình khởi chạy không khớp với bản game này. Hãy chọn đúng Launcher.exe.",
-        );
+        ),
     }
-    let mut patch = serde_json::Map::new();
-    patch.insert("launcherExe".into(), json!(a.to_string_lossy().to_string()));
-    set_memo(&env.user_data, &game.root, &patch);
-    json!({"ok": true})
 }
 
 pub fn browse_launcher(env: &WriteEnv) -> Value {

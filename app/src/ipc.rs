@@ -400,8 +400,16 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
 }
 
 fn atomic_write_json(path: &std::path::Path, v: &Value) -> std::io::Result<()> {
+    // Electron's ZA: JSON.stringify(v, null, 4) + trailing CRLF (inner newlines LF).
+    use serde::Serialize;
+    use serde_json::ser::{PrettyFormatter, Serializer};
+    let mut buf = Vec::new();
+    let fmt = PrettyFormatter::with_indent(b"    ");
+    let mut ser = Serializer::with_formatter(&mut buf, fmt);
+    v.serialize(&mut ser).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    buf.extend_from_slice(b"\r\n");
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default())?;
+    std::fs::write(&tmp, &buf)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -559,7 +567,13 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
         "silver:mod-queue-get" => return Some(envelope(r::mod_queue_get(&ctx))),
         "silver:workshop-has-nexus-key" => return Some(envelope(r::workshop_has_nexus_key(&ctx))),
         "silver:workshop" => return Some(envelope(silvernia_core::workshop::workshop(&ctx, _args.first().and_then(|v| v.as_str()).unwrap_or("cached")))),
-        "silver:workshop-installed" => return Some(envelope(silvernia_core::workshop::workshop_installed(&ctx))),
+        "silver:workshop-installed" => {
+            // electron serves `_wsLiveInstalled()` here: records reconciled with the
+            // live library scan, entries for removed mods dropped.
+            let host = silvernia_core::host::select_host();
+            let env = silvernia_core::writes::engine::WriteEnv::new(&ctx, host.as_ref());
+            return Some(envelope(silvernia_core::writes::engine::live_installed(&env)));
+        }
         "silver:everlight-config" => return Some(envelope(silvernia_core::workshop::everlight_config(&ctx))),
         "silver:extra-mods-list" => return Some(envelope(silvernia_core::workshop::extra_mods_list(&ctx))),
         "mods:workshop-cached" => return Some(envelope(silvernia_core::workshop::mods_workshop_cached(&ctx))),

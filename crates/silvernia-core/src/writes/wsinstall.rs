@@ -515,7 +515,8 @@ pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
     let can_dl = |m: &Value| -> bool {
         gb_url_of(m).is_some() || (has_nx && m.get("nexusModId").and_then(|v| v.as_i64()).unwrap_or(0) != 0)
     };
-    let inst_read = read_json(&inst_file(&env.user_data), json!({}));
+    // live view: records of mods the user removed must not count as installed
+    let inst_read = inst_map.clone();
     let needs = |m: &Value| -> bool {
         if m.get("dupOfModulus").and_then(|v| v.as_bool()).unwrap_or(false) {
             return false;

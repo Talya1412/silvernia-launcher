@@ -9,6 +9,16 @@ mod webtabs;
 use tauri::Manager;
 
 fn main() {
+    // testing/debug builds never touch the production WebView2 profile
+    // (%LOCALAPPDATA%\com.silvernia.launcher): when the harness forgot
+    // WEBVIEW2_USER_DATA_FOLDER the test profile is used instead.
+    #[cfg(any(debug_assertions, feature = "testing"))]
+    {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", std::path::PathBuf::from(base).join("com.silvernia.launcher.test"));
+        }
+    }
     // P5: missing/old WebView2 — clear native message with the download link,
     // never a silent download or a bare crash.
     if !silvernia_core::webview2check::ensure_or_message() {
@@ -44,8 +54,25 @@ fn main() {
             // never 1.2s after the UI already read its defaults.
             let ls_init_script = {
                 let ud = crate::ipc::user_data_dir();
-                silvernia_core::lsmigrate::migrate_once(&ud)
-                    .map(|kv| silvernia_core::lsmigrate::injection_script(&kv))
+                let mut scripts: Vec<String> = vec![];
+                if let Some(kv) = silvernia_core::lsmigrate::migrate_once(&ud) {
+                    scripts.push(silvernia_core::lsmigrate::injection_script(&kv));
+                }
+                // config.json is the authoritative language record: seed it into
+                // localStorage before any page script so a stale/polluted value
+                // from a shared WebView2 profile cannot win.
+                let cfg_lang = std::fs::read_to_string(ud.join("config.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.get("lang").and_then(|l| l.as_str()).map(|x| x.to_string()));
+                if let Some(lang) = cfg_lang {
+                    if matches!(lang.as_str(), "en" | "vi" | "zh") {
+                        scripts.push(format!(
+                            "(function(){{try{{localStorage.setItem(\"silvernia.ui.language\",{lang:?});}}catch(_){{}}}})();"
+                        ));
+                    }
+                }
+                if scripts.is_empty() { None } else { Some(scripts.join("\n")) }
             };
 
             // Mod overlay: global hotkey thread + the debounced mods watcher

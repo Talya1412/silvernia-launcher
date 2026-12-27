@@ -709,6 +709,9 @@ async function main() {
   // instances, so rapid back-to-back scenario runs collide on the folder lock
   // (second instance's webview never starts -> cdp connect failed flake).
   env2.WEBVIEW2_USER_DATA_FOLDER = path.join(c2, 'webview2');
+  if (!env2.WEBVIEW2_USER_DATA_FOLDER || env2.WEBVIEW2_USER_DATA_FOLDER.toLowerCase().includes('com.silvernia.launcher')) {
+    throw new Error('harness safety: WEBVIEW2_USER_DATA_FOLDER must be an isolated harness dir, got: ' + env2.WEBVIEW2_USER_DATA_FOLDER);
+  }
   env2.SP_TEST_OFFLINE = SC.offlineFlag || '';
   Object.assign(env2, fixtureServerEnv);
   const p2 = spawn(tauriExe, [`--remote-debugging-port=${port2}`], { env: env2, detached: false, stdio: 'ignore' });
@@ -835,6 +838,7 @@ async function main() {
             "silver:workshop-dismiss": ["silver", "dismissWorkshop"],
             "silver:workshop-nexus-key": ["silver", "workshopNexusKey"],
             "silver:workshop-install": ["silver", "workshopInstall"],
+            "silver:workshop-auto-download": ["silver", "workshopAutoDownload"],
             "silver:mod-set-priority": ["silver", "modSetPriority"],
             "silver:mod-rename": ["silver", "modRename"],
             "silver:mod-bulk-action": ["silver", "modBulkAction"],
