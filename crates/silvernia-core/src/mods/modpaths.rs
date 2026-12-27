@@ -36,7 +36,7 @@ fn order_file(user_data: &Path, game_root: &Path, library: &Path) -> PathBuf {
     user_data.join("silver-mod-paths").join(format!("{}.order", de_hash(&pair.to_lowercase())))
 }
 
-pub(crate) fn write_json_atomic(path: &Path, v: &Value) {
+pub fn write_json_atomic(path: &Path, v: &Value) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

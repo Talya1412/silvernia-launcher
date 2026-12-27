@@ -90,7 +90,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
     let v = match channel {
         "sp:toolbox:install" => {
             let ic = install_ctx(env, &paths, host)?;
-            let ev = orch::Events {
+            let ev = silvernia_core::writes::gfx::orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
             };
@@ -98,7 +98,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
         }
         "sp:toolbox:recover" => {
             let ic = install_ctx(env, &paths, host)?;
-            let ev = orch::Events {
+            let ev = silvernia_core::writes::gfx::orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
             };
@@ -134,7 +134,8 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
         "sp:toolbox:select-gpu-pack" => {
             let tier = a0.as_str().unwrap_or("").to_string();
             let mctx = mk_mctx(env.game_running());
-            let ic = install_ctx(env, &paths, host);
+            let paths = gfx_paths(ctx);
+            let ic = install_ctx(&env, &paths, host);
             let ev = orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
@@ -163,7 +164,8 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
                 return Some(json!({"ok":false,"error":{"code":"validation","message":{"zh":"invalid string","en":"invalid string"}}}));
             }
             let mctx = mk_mctx(env.game_running());
-            let ic = install_ctx(env, &paths, host);
+            let paths = gfx_paths(ctx);
+            let ic = install_ctx(&env, &paths, host);
             let ev = orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
@@ -691,19 +693,58 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "sp:toolbox:launch" | "sp:toolbox:fast-launch" => {
             use silvernia_core::writes::launch as lp;
             let fast = channel.ends_with("fast-launch");
+            // Electron IA.launch / IA.fastLaunch handler prelude (main_full):
+            // `_wsFlushQueue("pre-launch")` on both channels; normal launch also
+            // `_wsLaunchEnabledTools()` and `_consolidateInGameOverlays(binDir)`,
+            // all catch-swallowed, before the core launch runs.
+            let pre_summary = engine::flush_queue(&env, "pre-launch");
+            emit_queue_flush_log(&pre_summary);
+            if !fast {
+                for (zh, vi) in engine::ws_launch_enabled_tools(&env, host) {
+                    filter_events().log(&zh, &vi);
+                }
+                if let Some(game) = env.game.as_ref() {
+                    silvernia_core::writes::gfx::mfg6x::consolidate_ingame_overlays(&game.bin_dir);
+                }
+            }
             let Some(game) = env.game.as_ref() else {
                 // MS.requireGame verbatim
                 return Some(silvernia_core::writes::gfx::dlss5::P::new("invalid-path", "请先选择《白银之城》的游戏位置。", "Hãy chọn thư mục Silver Palace trước.").envelope());
             };
             let cfg = silvernia_core::writes::gfx::orch::MsConfig::load(&silvernia_core::writes::gfx::orch::GfxPaths::for_user_data(&ctx.user_data).data_dir);
+            let root_str = game.root.to_string_lossy().to_string();
+            let lang = cfg.data.get("lang").and_then(|v| v.as_str()).unwrap_or("en").to_string();
+            let tier = silvernia_core::writes::gfx::settings::active_tier(&env).unwrap_or_default();
+            let profile = silvernia_core::writes::gfx::settings::pt(if tier.is_empty() { None } else { Some(tier.as_str()) });
+            let signature_restored = cfg.memo_get(&root_str, "signatureRestored").and_then(|v| v.as_bool()).unwrap_or(false);
+            // the verbatim applyReShadeSignature(false) closure — constructed exactly
+            // like the install channels (same InstallCtx + Events), invoked inside
+            // the launch gate so event ordering matches Electron.
+            let launch_paths = gfx_paths(&ctx);
+            let ic = install_ctx(&env, &launch_paths, host);
+            let ev = silvernia_core::writes::gfx::orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let tier_for_closure = tier.clone();
+            let signfix = || {
+                if let Some(ic) = ic.as_ref() {
+                    silvernia_core::writes::gfx::install::apply_reshade_signature(ic, &ev, false, &tier_for_closure);
+                }
+            };
             let lcx = lp::LaunchCtx {
-                game_root: game.root.to_string_lossy().to_string(),
+                game_root: root_str.clone(),
                 platform: String::new(),
                 bin_dir: game.bin_dir.clone(),
                 launcher_exe: game.launcher.clone().map(|p| p.to_string_lossy().to_string()),
-                frame_source: cfg.memo_frame_source(&game.root.to_string_lossy()),
+                frame_source: cfg.memo_frame_source(&root_str),
                 resources_dir: silvernia_core::status::resources_dir(),
                 host,
+                lang,
+                profile,
+                signature_restored,
+                user_data: ctx.user_data.clone(),
+                signfix_apply: Some(&signfix),
             };
             match lp::launch(&lcx, fast) {
                 Ok(out) => {

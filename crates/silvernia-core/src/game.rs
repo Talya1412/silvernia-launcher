@@ -65,26 +65,64 @@ pub fn session_game_source(root: &Path) -> Option<String> {
     })
 }
 
-pub fn launcher_valid(exe: &Path) -> bool {
-    // Port of Electron's yn/Ni structural validation: an official launcher install
-    // carries app.conf.dat in its directory or one program subdirectory.
-    // Contents (gamePath decryption) are not yet parsed; see docs/rust-v2.md.
-    if !exe.is_file() {
+fn is_launcher_program(name: &str) -> bool {
+    // Electron Ft: /^SilverPalaceLauncher[A-Za-z]*\.exe$/i
+    let lower = name.to_lowercase();
+    if !lower.starts_with("silverpalacelauncher") || !lower.ends_with(".exe") {
         return false;
     }
-    let Some(dir) = exe.parent() else { return false };
-    if dir.join("app.conf.dat").is_file() {
-        return true;
+    let mid = &lower["silverpalacelauncher".len()..lower.len() - 4];
+    mid.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn is_version_dir(name: &str) -> bool {
+    // Electron tg: /^\d+(\.\d+){1,4}$/
+    let parts: Vec<&str> = name.split('.').collect();
+    if !(2..=5).contains(&parts.len()) {
+        return false;
     }
+    parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn dir_has_launcher_program(dir: &Path) -> bool {
+    // Electron Kr: direct child files matching Ft.
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() && p.join("app.conf.dat").is_file() {
-                return true;
+            if p.is_file() {
+                if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                    if is_launcher_program(n) {
+                        return true;
+                    }
+                }
             }
         }
     }
     false
+}
+
+pub fn launcher_valid(exe: &Path) -> bool {
+    // Port of Electron's yn/Ni structural validation: the launcher's directory
+    // must yield at least one program (SilverPalaceLauncher*.exe), either in a
+    // version-numbered subdirectory or directly. app.conf.dat only supplies the
+    // optional gamePath; its absence does not invalidate the memo path.
+    if !exe.is_file() {
+        return false;
+    }
+    let Some(dir) = exe.parent() else { return false };
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                    if is_version_dir(n) && dir_has_launcher_program(&p) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    dir_has_launcher_program(dir)
 }
 
 fn layout_from_exe(exe: &Path, cfg: &Config) -> GameLayout {

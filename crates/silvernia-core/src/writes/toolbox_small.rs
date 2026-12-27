@@ -355,6 +355,7 @@ pub fn mod_shortcut(env: &WriteEnv, args: &Value) -> Value {
             ],
             timeout_ms: 8000,
         })
+        .map(|o| o.stdout)
         .unwrap_or_else(|_| "blocked".into());
     match verdict.trim() {
         "sent" => json!(null),

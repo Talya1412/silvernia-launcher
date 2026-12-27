@@ -1535,6 +1535,52 @@ pub fn extra_delete(env: &WriteEnv, layout: &GameLayout2, id: &str) -> ModsResul
     Ok(true)
 }
 
+/// `_wsLaunchEnabledTools` — before a normal launch, electron spawns every
+/// enabled extra-mod entry of type "tool" whose files carry targetKind
+/// "tool-exe" (detached, cwd = exe dir), skipping ones already running.
+/// Spawned through Host so the harness records instead of starting anything.
+pub fn ws_launch_enabled_tools(env: &WriteEnv, host: &dyn crate::host::Host) -> Vec<(String, String)> {
+    let mut logs = Vec::new();
+    let list = read_extra_list(&env.user_data);
+    for item in &list {
+        if !(item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)) {
+            continue;
+        }
+        if item.get("type").and_then(|v| v.as_str()) != Some("tool") {
+            continue;
+        }
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else { continue };
+        let files = item.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for mf in files {
+            if mf.get("targetKind").and_then(|v| v.as_str()) != Some("tool-exe") {
+                continue;
+            }
+            let Some(rel) = mf.get("rel").and_then(|v| v.as_str()) else { continue };
+            let exe_path = rel.split('/').fold(extra_mods_dir(&env.user_data).join(id), |acc, part| acc.join(part));
+            if !exe_path.is_file() {
+                continue;
+            }
+            let target_rel = mf.get("targetRel").and_then(|v| v.as_str()).unwrap_or("");
+            if !target_rel.is_empty() && crate::process::find_process(target_rel) {
+                continue;
+            }
+            let req = crate::host::SpawnRequest {
+                exe: exe_path.to_string_lossy().to_string(),
+                args: vec![],
+                elevated: false,
+                wait: false,
+            };
+            if host.spawn(&req).is_ok() {
+                logs.push((
+                    format!("已随游戏启动外置辅助工具：{}", target_rel),
+                    format!("Đã tự chạy công cụ đi kèm game: {}", target_rel),
+                ));
+            }
+        }
+    }
+    logs
+}
+
 pub fn extra_mods_toggle(env: &WriteEnv, args: &Value) -> Value {
     let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let enabled = args.get("enabled").and_then(|v| v.as_bool());

@@ -59,6 +59,14 @@ pub struct SpawnCaptureRequest {
     pub timeout_ms: u64,
 }
 
+/// stdout + real exit code (Electron execFile/spawn close semantics: the
+/// powershell shims signal UAC-cancelled as exit 3, other failures exit 2).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpawnCaptureOut {
+    pub stdout: String,
+    pub code: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenTarget {
     pub path: PathBuf,
@@ -109,7 +117,7 @@ pub trait Host: Send + Sync {
     /// spawn capturing stdout, with extra environment variables (Electron
     /// `execFile(..., {env})`). Default: unsupported — implementors that can
     /// spawn override it; the recording fake records and scripts it.
-    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<String> {
+    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<SpawnCaptureOut> {
         let _ = req;
         Err(HostError::Failed("spawn-capture-unsupported".into()))
     }
@@ -246,11 +254,14 @@ impl Host for RecordingHost {
             None => Ok(Some(0)),
         }
     }
-    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<String> {
+    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<SpawnCaptureOut> {
         self.record("spawn_capture", serde_json::to_value(req).unwrap());
         match self.answer("spawn_capture") {
-            Some(v) => Ok(v.get("stdout").and_then(|s| s.as_str()).unwrap_or("").to_string()),
-            None => Ok(String::new()),
+            Some(v) => Ok(SpawnCaptureOut {
+                stdout: v.get("stdout").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                code: v.get("code").and_then(|c| c.as_i64()).unwrap_or(0) as i32,
+            }),
+            None => Ok(SpawnCaptureOut { stdout: String::new(), code: 0 }),
         }
     }
     fn registry_read(&self, key: &str, value: &str) -> HostResult<Option<String>> {
@@ -333,7 +344,7 @@ impl Host for RealHost {
             Ok(Some(0))
         }
     }
-    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<String> {
+    fn spawn_capture(&self, req: &SpawnCaptureRequest) -> HostResult<SpawnCaptureOut> {
         use std::io::Read;
         use std::process::Stdio;
         let mut cmd = std::process::Command::new(&req.exe);
@@ -354,8 +365,11 @@ impl Host for RealHost {
                 break;
             }
         }
-        let _ = child.wait();
-        Ok(String::from_utf8_lossy(&buf).to_string())
+        let st = child.wait().ok();
+        Ok(SpawnCaptureOut {
+            stdout: String::from_utf8_lossy(&buf).to_string(),
+            code: st.and_then(|c| c.code()).unwrap_or(-1),
+        })
     }
     fn registry_read(&self, key: &str, value: &str) -> HostResult<Option<String>> {
         let out = std::process::Command::new("reg.exe")

@@ -756,3 +756,179 @@ pub fn module_tiers(_env: &WriteEnv) -> Vec<String> {
 pub fn gpu_tier() -> Option<String> {
     None
 }
+
+// ---------- Nd / is — the launch-gate reconciliation pair ----------
+
+/// `Le` defaults, complete (Electron Le incl. the non-key fields).
+pub fn le_full_defaults() -> serde_json::Map<String, Value> {
+    let mut m = le_defaults();
+    m.insert("frameGen".into(), json!(false));
+    m.insert("nr".into(), json!(true));
+    m.insert("fgEngine".into(), json!("xess"));
+    m.insert("fgMultiplier".into(), json!(2));
+    m.insert("fgDynamic".into(), json!(false));
+    m.insert("mfgUnlock".into(), json!(false));
+    m.insert("mfgMultiplier".into(), json!(6));
+    m.insert("mfgDynamic".into(), json!(true));
+    m.insert("osdShow".into(), json!(false));
+    m.insert("osdStyle".into(), json!(0));
+    m.insert("osdCorner".into(), json!(0));
+    m.insert("osdSize".into(), json!(0));
+    m.insert("csv".into(), json!(false));
+    m.insert("compatPanel".into(), json!(false));
+    m
+}
+
+/// `va` — NR key values are either plain digits ("112") or the tuple form.
+fn va_key(t: Option<String>) -> Option<String> {
+    let t = t?;
+    let trimmed = t.trim();
+    if !trimmed.is_empty() && trimmed.len() <= 3 && trimmed.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(n) = trimmed.parse::<u32>() {
+            if n <= 255 {
+                return Some(format!("{},0,0,0", n));
+            }
+        }
+        return None;
+    }
+    xe(trimmed)
+}
+
+/// `Nd` — read the in-game settings object out of ReShade.ini text, verbatim.
+/// Missing keys keep the Le defaults; `t === undefined` returns pure defaults.
+pub fn nd_read(text: Option<&str>) -> serde_json::Map<String, Value> {
+    let mut a = serde_json::Map::from_iter(le_full_defaults());
+    let Some(text) = text else { return a };
+    let e = |section: &str, key: &str| ha(text, section, key);
+
+    if let Some(i) = e("RenoDX.DLSS5", "NRFrameGen") {
+        a.insert("frameGen".into(), json!(i == "1" || i == "2"));
+    }
+    if let Some(n) = e("RenoDX.DLSS5", "NeuralUplift") {
+        a.insert("nr".into(), json!(n == "1"));
+    }
+    if let Some(s) = e("RenoDX.DLSS5", "NRFrameGenEngine") {
+        a.insert("fgEngine".into(), json!(if s == "0" { "dlssg" } else { "xess" }));
+    }
+    if let Some(m) = e("RenoDX.DLSS5", "NRFrameGenMultiplier") {
+        if m.len() == 1 && m.chars().next().map(|c| c.is_ascii_digit() && c <= '4').unwrap_or(false) {
+            let v = (m.parse::<u64>().unwrap_or(0) + 2).min(4);
+            a.insert("fgMultiplier".into(), json!(v));
+        }
+    }
+    a.insert("fgDynamic".into(), json!(false));
+    if let Some(o) = e("FGStats", "Show") {
+        a.insert("osdShow".into(), json!(o == "1"));
+    }
+    for (key, field, cap) in [("Style", "osdStyle", 2u64), ("Corner", "osdCorner", 3), ("Size", "osdSize", 4)] {
+        if let Some(l) = e("FGStats", key) {
+            if !l.is_empty() && l.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(v) = l.parse::<u64>() {
+                    a.insert(field.into(), json!(v.min(cap)));
+                }
+            }
+        }
+    }
+    if let Some(mu) = e("RenoDX.MFGUnlock", "Enabled") {
+        a.insert("mfgUnlock".into(), json!(mu == "1"));
+    }
+    let mm = e("RenoDX.MFGUnlock", "ForceMultiplier").or_else(|| e("RenoDX.MFGUnlock", "MaxCount"));
+    if let Some(mm) = mm {
+        if mm.len() == 1 && matches!(mm.chars().next(), Some('2'..='6')) {
+            a.insert("mfgMultiplier".into(), json!(mm.parse::<u64>().unwrap_or(6)));
+        }
+    }
+    if let Some(md) = e("RenoDX.MFGUnlock", "DynamicMFG") {
+        a.insert("mfgDynamic".into(), json!(md == "1"));
+    }
+    if let Some(i) = e("FGStats", "Csv") {
+        a.insert("csv".into(), json!(i == "1"));
+    }
+    if let Some(v) = e("INPUT", "KeyOverlay").and_then(|x| xe(&x)) {
+        a.insert("panelKey".into(), json!(v));
+    }
+    if let Some(v) = va_key(e("RenoDX.DLSS5", "NRReShadeMenuKey")) {
+        a.insert("reshadeMenuKey".into(), json!(v));
+    }
+    if let Some(v) = va_key(e("RenoDX.DLSS5", "NRToggleKey")) {
+        a.insert("nrToggleKey".into(), json!(v));
+    }
+    if let Some(v) = va_key(e("RenoDX.DLSS5", "NRFrameGenKey")) {
+        a.insert("fgToggleKey".into(), json!(v));
+    }
+    if let Some(v) = e("FGStats", "OsdKey").and_then(|x| xe(&x)) {
+        a.insert("osdKey".into(), json!(v));
+    }
+    if let Some(v) = e("FGStats", "MenuKey").and_then(|x| xe(&x)) {
+        a.insert("menuKey".into(), json!(v));
+    }
+    if let Some(v) = e("INPUT", "KeyNextPreset").and_then(|x| xe(&x)) {
+        a.insert("presetNextKey".into(), json!(v));
+    }
+    if let Some(v) = e("INPUT", "KeyPreviousPreset").and_then(|x| xe(&x)) {
+        a.insert("presetPrevKey".into(), json!(v));
+    }
+    a.insert("compatPanel".into(), json!(e("RenoDX.DLSS5", "NRUiRenderer").as_deref() == Some("0")));
+    a
+}
+
+/// `nt` — read the settings object from <bin>/ReShade.ini when present.
+pub fn nt_read(bin_dir: &Path) -> serde_json::Map<String, Value> {
+    let ini = bin_dir.join("ReShade.ini");
+    let text = if ini.is_file() { te_read_edit(&ini).ok().flatten().map(|et| et.text) } else { None };
+    nd_read(text.as_deref())
+}
+
+/// `is` — validate + merge + write the settings object into ReShade.ini,
+/// exactly the write portion electron's is() performs (xd validation included).
+/// Returns the P error on failure; the caller maps it into launch log lines.
+pub fn is_write(bin_dir: &Path, obj: &serde_json::Map<String, Value>, lang: &str, profile: &Profile) -> Result<(), super::dlss5::P> {
+    let defaults = le_defaults();
+    if let Err(e) = xd(obj, &defaults) {
+        return Err(super::dlss5::P::new(e.code, e.zh, e.en));
+    }
+    let ini_path = bin_dir.join("ReShade.ini");
+    if !ini_path.is_file() {
+        return Err(super::dlss5::P::new("not-installed", "找不到 ReShade.ini，请重新安装 ReShade DLSS5。", "Không tìm thấy ReShade.ini. Hãy cài lại ReShade DLSS5."));
+    }
+    let ini_et = match te_read_edit(&ini_path) {
+        Ok(Some(et)) => et,
+        Ok(None) => {
+            return Err(super::dlss5::P::new("not-installed", "找不到 ReShade.ini，请重新安装 ReShade DLSS5。", "Không tìm thấy ReShade.ini. Hãy cài lại ReShade DLSS5."));
+        }
+        Err(e) => {
+            return Err(super::dlss5::P::new("io", format!("{:?}", e), format!("{:?}", e)));
+        }
+    };
+    let text = ini_et.text.clone();
+    // LatinFont fallback — verbatim: keep the configured font when it exists and
+    // is not proggyclean; else segoeui.ttf from the windows fonts dir.
+    let mut latin: Option<String> = None;
+    let existing = ha(&text, "STYLE", "LatinFont");
+    let resolved_existing = existing.as_ref().map(|o| {
+        if o.len() >= 2 && o.as_bytes()[1] == b':' {
+            PathBuf::from(o)
+        } else {
+            bin_dir.join(o)
+        }
+    });
+    let use_existing = existing
+        .as_ref()
+        .map(|o| !o.is_empty() && !o.eq_ignore_ascii_case("proggyclean.ttf") && resolved_existing.as_ref().map(|p| p.is_file()).unwrap_or(false))
+        .unwrap_or(false);
+    if !use_existing {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let seg = PathBuf::from(windir).join("Fonts").join("segoeui.ttf");
+        if seg.is_file() {
+            latin = Some(seg.to_string_lossy().to_string());
+        }
+    }
+    let merged = yd(&text, obj, lang, latin.as_deref(), profile);
+    if merged != text {
+        let bytes = ini_et.encode(&merged);
+        if ma_write_bytes(&ini_path, &bytes).is_err() {
+            return Err(super::dlss5::P::new("io", "写入 ReShade.ini 失败。", "Không ghi được ReShade.ini."));
+        }
+    }
+    Ok(())
+}

@@ -1344,3 +1344,20 @@ pub fn ue_deploy(game_root: &Path, bin_dir: &Path, res_dir: &Path, install: Opti
     }
     Ok(true)
 }
+
+/// `Ye` — hot-reload active: the `.sp-hot-reload` marker exists in binDir.
+/// (Electron additionally validates the record content and throws on mismatch;
+/// the presence check is the scan-relevant half.)
+pub fn ye_hot_reload(game_root: &Path) -> bool {
+    // Electron Ye: J(root, ".sp-hot-reload") must exist and its content must be
+    // the rg record string; unrecognized content throws upstream — treated as
+    // inactive here (scan-only consumer).
+    let p = game_root.join(".sp-hot-reload");
+    if !p.symlink_metadata().is_ok() {
+        return false;
+    }
+    match std::fs::read_to_string(&p) {
+        Ok(t) => t.trim_end_matches(['\r', '\n']) == "Silver Palace Toolbox / Aurora 2.4.0",
+        Err(_) => false,
+    }
+}

@@ -647,7 +647,7 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
     if let Some(launcher) = &game.launcher {
         let mut lo = Map::new();
         lo.insert("exe".into(), json!(launcher.to_string_lossy()));
-        lo.insert("source".into(), json!(sp_pick("手动选择", "Chọn thủ công", lang)));
+        lo.insert("source".into(), json!(sp_pick("上次使用", "Lần dùng trước", lang)));
         a.insert("launcher".into(), Value::Object(lo));
     }
     Value::Object(a)

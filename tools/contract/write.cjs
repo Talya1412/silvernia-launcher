@@ -179,7 +179,22 @@ function canonSpawnRecords(logPath, copyRoot) {
   const out = [];
   let text = '';
   try { text = fs.readFileSync(logPath, 'utf8'); } catch { return out; }
-  const N = (x) => normalize(String(x == null ? '' : x), copyRoot);
+  // the helper exe lives in each side's OWN resources tree, not under the copy:
+  // both are the same logical binary, so canonicalize both roots to <RES>.
+  const resRoots = [];
+  try { if (SC.resourcesDir) resRoots.push(String(SC.resourcesDir).replace(/\//g, '\\').toLowerCase()); } catch {}
+  try { if (SC.electronExe) resRoots.push(require('path').join(require('path').dirname(SC.electronExe), 'resources').replace(/\//g, '\\').toLowerCase()); } catch {}
+  const N = (x) => {
+    let v = normalize(String(x == null ? '' : x), copyRoot);
+    const low = v.toLowerCase();
+    for (const rr of resRoots) {
+      if (rr && low.startsWith(rr)) {
+        v = '<RES>' + v.slice(rr.length);
+        break;
+      }
+    }
+    return v;
+  };
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let rec = null;
