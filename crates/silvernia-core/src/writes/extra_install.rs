@@ -387,15 +387,36 @@ fn base36_time() -> String {
 
 /// walk extracted files into XFile rows (rel with forward slashes, name = basename).
 fn walk_xfiles(root: &Path) -> Vec<XFile> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
     let mut out = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match e.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                // skip symlinks and Windows directory junctions so a crafted
+                // archive cannot loop the walk or escape the extraction tree.
+                if ft.is_symlink() {
+                    continue;
+                }
                 let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
                     let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
                     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     out.push(XFile {
@@ -437,7 +458,8 @@ pub fn install_extra_from_path(
                 if ent.dir {
                     continue;
                 }
-                let dest = ent.rel.split('/').fold(tmp.clone(), |acc, part| acc.join(part));
+                let safe_rel = crate::mods::sanitize_rel(&ent.rel)?;
+                let dest = tmp.join(&safe_rel);
                 if let Some(par) = dest.parent() {
                     let _ = std::fs::create_dir_all(par);
                 }
@@ -455,7 +477,8 @@ pub fn install_extra_from_path(
                             if ent.dir {
                                 continue;
                             }
-                            let dest = ent.rel.split('/').fold(nested.clone(), |acc, part| acc.join(part));
+                            let Ok(safe_rel) = crate::mods::sanitize_rel(&ent.rel) else { continue; };
+                            let dest = nested.join(&safe_rel);
                             if let Some(par) = dest.parent() {
                                 let _ = std::fs::create_dir_all(par);
                             }
@@ -502,14 +525,35 @@ pub fn install_extra_from_path(
             let layout = env.layout().ok_or_else(|| ModsError::Invalid("no game".into()))?;
             let _ = crate::writes::engine::extra_set_enabled(env, &layout, &id, false);
         }
-        // store files
-        let store_dir = crate::writes::engine::extra_mods_dir(&env.user_data).join(&id);
-        let _ = std::fs::remove_dir_all(&store_dir);
-        std::fs::create_dir_all(&store_dir).map_err(|e| ModsError::Io(e.to_string()))?;
+        // store files atomically: stage in a sibling dir, then swap.
+        // Documented deviation from Electron 1.7.6.11 (which wipes store_dir
+        // in place before copying): a mid-copy failure there destroys the
+        // existing install. Here the old store stays intact until every file
+        // is staged; the final rename pair is atomic on the same volume.
+        let extra_root = crate::writes::engine::extra_mods_dir(&env.user_data);
+        std::fs::create_dir_all(&extra_root).map_err(|e| ModsError::Io(e.to_string()))?;
+        let store_dir = extra_root.join(&id);
+        let pid = std::process::id();
+        let stage_dir = extra_root.join(format!(".{}.stage-{}", id, pid));
+        let old_dir = extra_root.join(format!(".{}.old-{}", id, pid));
+        // best-effort cleanup of leftovers from a previously crashed install
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_dir_all(&old_dir);
+        std::fs::create_dir_all(&stage_dir).map_err(|e| ModsError::Io(e.to_string()))?;
+        // if anything below errors out, the stage dir is removed and the
+        // existing store_dir is never touched.
+        struct StageCleanup(PathBuf);
+        impl Drop for StageCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _stage_guard = StageCleanup(stage_dir.clone());
         let mut stored: Vec<Value> = vec![];
         for pf in &picked {
             // ini-patch synthetic file: write entries json instead of copying
-            let dst = pf.rel.split('/').fold(store_dir.clone(), |acc, part| acc.join(part));
+            let safe_rel = crate::mods::sanitize_rel(&pf.rel)?;
+            let dst = stage_dir.join(&safe_rel);
             if let Some(par) = dst.parent() {
                 let _ = std::fs::create_dir_all(par);
             }
@@ -527,6 +571,21 @@ pub fn install_extra_from_path(
                 row["ue4ssModName"] = json!(um);
             }
             stored.push(row);
+        }
+        // all files staged — swap. If the final rename fails after the old
+        // store was moved aside, restore it so the previous install survives.
+        let had_old = store_dir.exists();
+        if had_old {
+            std::fs::rename(&store_dir, &old_dir).map_err(|e| ModsError::Io(format!("store swap aside: {}", e)))?;
+        }
+        if let Err(e) = std::fs::rename(&stage_dir, &store_dir) {
+            if had_old {
+                let _ = std::fs::rename(&old_dir, &store_dir);
+            }
+            return Err(ModsError::Io(format!("store swap in: {}", e)));
+        }
+        if had_old {
+            let _ = std::fs::remove_dir_all(&old_dir);
         }
         // re-read list because extra_set_enabled may have written it
         let mut list2 = crate::writes::engine::read_json_or(&list_file, json!([]));
@@ -650,5 +709,148 @@ impl<'a> crate::mods::ExtraRegistry for WritesExtraRegistry<'a> {
     }
     fn list(&self) -> Vec<Value> {
         crate::writes::engine::read_extra_list(self.user_data)
+    }
+}
+
+// ---------- tests: host-trash routing + atomic store swap ----------
+
+#[cfg(test)]
+mod tests {
+    use crate::host::RecordingHost;
+    use crate::readers::Ctx;
+    use crate::writes::engine::{self, WriteEnv};
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    /// leak a RecordingHost so the WriteEnv lifetime is satisfied while the
+    /// test can still inspect recordings afterwards.
+    fn leaked_host() -> &'static RecordingHost {
+        Box::leak(Box::new(RecordingHost::new()))
+    }
+
+    fn mkctx() -> (PathBuf, Ctx) {
+        let dir = crate::testutil::unique_dir("xinst");
+        let ctx = Ctx { user_data: dir.join("ud"), game: None };
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        (dir, ctx)
+    }
+
+    fn write_asi(dir: &std::path::Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn extra_delete_routes_store_dir_through_host_trash() {
+        let (dir, ctx) = mkctx();
+        let host = leaked_host();
+        let env = WriteEnv::new(&ctx, host);
+        let asi = write_asi(&dir, "my.asi", b"asi-bytes");
+        let res = super::install_extra_from_path(&env, &asi, "MyAsi", false, None).unwrap();
+        let id = res["item"]["id"].as_str().unwrap().to_string();
+        let store = engine::extra_mods_dir(&ctx.user_data).join(&id);
+        assert!(store.exists(), "store dir exists after install");
+        assert_eq!(engine::read_extra_list(&ctx.user_data).len(), 1);
+        let before = host.recorded().len();
+        let out = engine::extra_mods_delete(&env, &json!({"id": id}));
+        assert!(out.get("items").is_some(), "delete envelope ok: {}", out);
+        assert!(!store.exists(), "store dir gone after delete");
+        assert!(engine::read_extra_list(&ctx.user_data).is_empty(), "list empty");
+        let calls = host.recorded();
+        let trash_call = calls[before..]
+            .iter()
+            .find(|c| c.op == "trash")
+            .expect("a trash host call was recorded");
+        let p = trash_call.args["path"].as_str().unwrap();
+        assert!(p.replace('\\', "/").ends_with(&id), "trash path is the store dir: {}", p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extra_install_update_replaces_store_atomically_without_leftovers() {
+        let (dir, ctx) = mkctx();
+        let host = leaked_host();
+        let env = WriteEnv::new(&ctx, host);
+        let v1 = write_asi(&dir, "v1.asi", b"asi-v1");
+        let r1 = super::install_extra_from_path(&env, &v1, "UpdatableAsi", false, None).unwrap();
+        assert_eq!(r1["updated"], false);
+        let id1 = r1["item"]["id"].as_str().unwrap().to_string();
+        let v2 = write_asi(&dir, "v2.asi", b"asi-v2");
+        let r2 = super::install_extra_from_path(&env, &v2, "UpdatableAsi", false, None).unwrap();
+        assert_eq!(r2["updated"], true, "same title -> update");
+        let id2 = r2["item"]["id"].as_str().unwrap().to_string();
+        assert_eq!(id1, id2, "update reuses the id");
+        let store = engine::extra_mods_dir(&ctx.user_data).join(&id1);
+        let staged_file = store.join("v2.asi");
+        assert!(staged_file.exists(), "v2 file stored");
+        assert_eq!(std::fs::read(&staged_file).unwrap(), b"asi-v2");
+        assert!(!store.join("v1.asi").exists(), "v1 file fully replaced");
+        // no staging/old leftovers in the extra root
+        let root = engine::extra_mods_dir(&ctx.user_data);
+        let leftovers: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "no .stage/.old leftovers: {:?}", leftovers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_xfiles_skips_junction_cycles_and_external_targets() {
+        let dir = crate::testutil::unique_dir("extra-walk-junc");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a.asi"), b"a").unwrap();
+        std::fs::write(root.join("sub").join("b.ini"), b"b").unwrap();
+        std::fs::write(outside.join("secret.asi"), b"s").unwrap();
+
+        #[cfg(windows)]
+        {
+            let loop_junc = root.join("sub").join("loop_back");
+            let ext_junc = root.join("ext");
+            for (link, target) in [(&loop_junc, &root), (&ext_junc, &outside)] {
+                let st = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .expect("mklink spawn");
+                assert!(st.status.success(), "mklink failed: {:?}", st);
+            }
+            let files = super::walk_xfiles(&root);
+            let rels: Vec<String> = files.iter().map(|x| x.rel.clone()).collect();
+            assert_eq!(rels, vec!["a.asi".to_string(), "sub/b.ini".to_string()], "no cycle, no external escape: {:?}", rels);
+            let _ = std::fs::remove_dir(&loop_junc);
+            let _ = std::fs::remove_dir(&ext_junc);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extra_install_rejects_zip_traversal_entry() {
+        let (dir, ctx) = mkctx();
+        let host = leaked_host();
+        let env = WriteEnv::new(&ctx, host);
+        let zp = dir.join("evil.zip");
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.asi", opt).unwrap();
+            std::io::Write::write_all(&mut zw, b"evil").unwrap();
+            zw.start_file("ok.asi", opt).unwrap();
+            std::io::Write::write_all(&mut zw, b"ok").unwrap();
+            zw.finish().unwrap();
+        }
+        let res = super::install_extra_from_path(&env, &zp, "EvilZip", false, None);
+        assert!(res.is_err(), "zip-slip entry must abort the install: {:?}", res);
+        assert!(engine::read_extra_list(&ctx.user_data).is_empty(), "nothing registered on failure");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

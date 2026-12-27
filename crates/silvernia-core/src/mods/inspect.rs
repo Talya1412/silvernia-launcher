@@ -415,7 +415,15 @@ fn inspect_depth(source: &Path, depth: u8) -> ModsResult<Package> {
 }
 
 fn inspect_nested(source: &Path, rel: &str, depth: u8) -> ModsResult<Package> {
-    let tmp = std::env::temp_dir().join(format!("sln-nested-{}-{}", std::process::id(), rel.len()));
+    let _safe_rel = super::sanitize_rel(rel)?;
+    let ext = ext_of(rel);
+    if !NESTED_EXT.contains(&ext.as_str()) {
+        return Err(ModsError::Invalid(format!("unsupported nested archive extension: {}", ext)));
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("sln-nested-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     struct G(PathBuf);
@@ -425,23 +433,42 @@ fn inspect_nested(source: &Path, rel: &str, depth: u8) -> ModsResult<Package> {
         }
     }
     let _g = G(tmp.clone());
-    let ext = ext_of(rel);
     let target = tmp.join(format!("nested.{}", ext));
     super::archive::extract_one(source, rel, &target)?;
     inspect_depth(&target, depth)
 }
 
+const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+
 fn read_entry_text(source: &Path, rel: &str) -> Option<String> {
+    let safe_rel = super::sanitize_rel(rel).ok()?;
     if source.is_dir() {
-        return std::fs::read_to_string(source.join(rel.replace('/', "\\"))).ok();
+        let path = source.join(&safe_rel);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_TEXT_BYTES {
+            return None;
+        }
+        return std::fs::read_to_string(&path).ok();
     }
-    let tmp = std::env::temp_dir().join(format!("sln-ini-{}-{}", std::process::id(), rel.len()));
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("sln-ini-{}-{}", std::process::id(), n));
     std::fs::create_dir_all(&tmp).ok()?;
+    struct TmpClean(std::path::PathBuf);
+    impl Drop for TmpClean {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = TmpClean(tmp.clone());
     let target = tmp.join("mod.ini");
     super::archive::extract_one(source, rel, &target).ok()?;
-    let text = std::fs::read_to_string(&target).ok();
-    let _ = std::fs::remove_dir_all(&tmp);
-    text
+    let meta = std::fs::symlink_metadata(&target).ok()?;
+    if !meta.is_file() || meta.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(&target).ok()
 }
 
 fn read_metadata(listing: &Listing) -> Value {
@@ -463,4 +490,193 @@ fn read_metadata(listing: &Listing) -> Value {
             }
     }
     out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::archive::Entry;
+    use crate::mods::units::UnitKind;
+
+    fn file(rel: &str) -> Entry {
+        Entry { rel: rel.into(), size: 1, compressed: 1, dir: false }
+    }
+
+    #[test]
+    fn detect_units_classifies_pak_iostore_warnings_spf_asi_proxy_ini_lua_and_unknown() {
+        let entries = vec![
+            file("a/Hero_P.pak"),
+            file("a/Hero_P.ucas"),
+            file("a/Hero_P.utoc"),
+            file("a/preview.png"),
+            file("b/Half_P.pak"),
+            file("b/Half_P.utoc"),
+            file("c/Orphan.ucas"),
+            file("spf/mod.ini"),
+            file("spf/Skin_P.pak"),
+            file("plugins/SPF.asi"),
+            file("plugins/foo.asi"),
+            file("bin/winmm.dll"),
+            file("bin/setup.exe"),
+            file("cfg/Engine.ini"),
+            file("reshade/MyPreset.ini"),
+            file("misc/random.bin"),
+        ];
+        let (units, _choices, warnings, unknown) = detect_units(&entries);
+
+        let pak_a = units
+            .iter()
+            .find(|u| u.kind == UnitKind::Pak && u.dir == "a")
+            .expect("pak unit in dir a");
+        assert_eq!(pak_a.stem, "Hero_P");
+        assert_eq!(pak_a.files.len(), 4, "pak set + sidecar attached: {:?}", pak_a.files);
+
+        assert!(warnings.iter().any(|w| w["code"] == "incomplete-iostore-set" && w["blocking"] == true));
+        assert!(warnings.iter().any(|w| w["code"] == "orphan-pak-part" && w["blocking"] == true));
+        assert!(!units.iter().any(|u| u.kind == UnitKind::Pak && u.dir == "c"), "orphan ucas forms no pak unit");
+        assert!(warnings.iter().any(|w| w["code"] == "exe-never-run"));
+
+        let spf = units
+            .iter()
+            .find(|u| u.kind == UnitKind::SpfMod && u.dir == "spf")
+            .expect("spf mod unit");
+        assert_eq!(spf.meta["modIni"], json!("spf/mod.ini"));
+
+        assert!(units.iter().any(|u| u.kind == UnitKind::SpfPlugin), "spf plugin unit");
+        assert!(units.iter().any(|u| u.kind == UnitKind::Asi), "asi unit");
+        assert!(units.iter().any(|u| u.kind == UnitKind::ProxyDll), "proxy dll unit");
+        assert!(units.iter().any(|u| u.kind == UnitKind::Exe), "exe unit");
+        assert!(units.iter().any(|u| u.kind == UnitKind::EngineIni), "engine ini unit");
+        assert!(units.iter().any(|u| u.kind == UnitKind::ReshadePreset), "reshade preset unit");
+        assert!(unknown.iter().any(|r| r == "misc/random.bin"), "unknown lists random.bin");
+        assert!(units.iter().any(|u| u.kind == UnitKind::Unknown), "unknown unit exists");
+    }
+
+    #[test]
+    fn detect_variants_finds_same_stem_choose_one_and_optional_choose_any() {
+        let entries = vec![
+            file("VariantA/Skin_P.pak"),
+            file("VariantB/skin_p.pak"),
+            file("Optional/Extra_P.pak"),
+        ];
+        let (_units, choices, _warnings, _unknown) = detect_units(&entries);
+
+        let one = choices.iter().find(|c| c.kind == "choose-one").expect("choose-one choice");
+        assert_eq!(one.options, vec!["VariantA".to_string(), "VariantB".to_string()]);
+        assert_eq!(one.default, vec!["VariantA".to_string()]);
+
+        let any = choices.iter().find(|c| c.kind == "choose-any").expect("choose-any choice");
+        assert_eq!(any.options, vec!["optional".to_string()]);
+        assert!(any.default.is_empty());
+    }
+
+    #[test]
+    fn inspect_path_rejects_missing_and_reads_metadata_and_spf_logic_ini() {
+        let dir = crate::testutil::unique_dir("inspect_path");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = inspect_path(&dir.join("nope"));
+        assert!(matches!(missing, Err(ModsError::Invalid(_))), "missing source invalid");
+
+        std::fs::write(dir.join("mod.ini"), "[mod]\ntype=logic\n").unwrap();
+        std::fs::write(dir.join("mod.json"), "{}").unwrap();
+        std::fs::write(dir.join("README.md"), "hi").unwrap();
+        std::fs::write(dir.join("cover.png"), b"png").unwrap();
+
+        let pkg = inspect_path(&dir).unwrap();
+        let logic = pkg
+            .units
+            .iter()
+            .find(|u| u.kind == UnitKind::SpfMod)
+            .expect("spf logic unit");
+        assert_eq!(logic.meta["spfType"], json!("logic"));
+        assert_eq!(logic.meta["logicOnly"], json!(true));
+
+        assert!(pkg.metadata["modIni"]["path"].as_str().is_some(), "modIni path");
+        assert!(pkg.metadata["modJson"]["path"].as_str().is_some(), "modJson path");
+        assert!(pkg.metadata["readme"]["path"].as_str().is_some(), "readme path");
+        assert!(pkg.metadata["preview"]["path"].as_str().is_some(), "preview path");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_entry_text_rejects_traversal_and_oversized_files() {
+        let dir = crate::testutil::unique_dir("inspect_read_text");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // normal small ini reads fine
+        std::fs::write(dir.join("ok.ini"), "[mod]\ntype=logic\n").unwrap();
+        let ok = read_entry_text(&dir, "ok.ini");
+        assert!(ok.is_some(), "small ini reads");
+        assert!(ok.unwrap().contains("type=logic"));
+
+        // traversal rel must return None, never read outside the source
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.ini"), "[x]\n").unwrap();
+        let trav = read_entry_text(&dir, "../outside/secret.ini");
+        assert!(trav.is_none(), "traversal rel must yield None");
+
+        // oversized file (>1 MiB) must be refused
+        let big = vec![b'x'; (1024 * 1024) + 16];
+        std::fs::write(dir.join("huge.ini"), &big).unwrap();
+        let huge = read_entry_text(&dir, "huge.ini");
+        assert!(huge.is_none(), "oversized ini must yield None");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_nested_same_rel_length_archives_do_not_collide() {
+        use std::io::Write as _;
+        let dir = crate::testutil::unique_dir("inspect_nested_seq");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // innermost zip: holds the pak
+        let mut inner_bytes: Vec<u8> = vec![];
+        {
+            let cursor = std::io::Cursor::new(&mut inner_bytes);
+            let mut w = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("Hero_P.pak", opts).unwrap();
+            w.write_all(b"pakdata").unwrap();
+            w.finish().unwrap();
+        }
+
+        // middle zip: sub/mod2.zip (rel length 12) holding the inner zip
+        let mut mid_bytes: Vec<u8> = vec![];
+        {
+            let cursor = std::io::Cursor::new(&mut mid_bytes);
+            let mut w = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("sub/mod2.zip", opts).unwrap();
+            w.write_all(&inner_bytes).unwrap();
+            w.finish().unwrap();
+        }
+
+        // outer zip on disk: sub/mod1.zip (rel length 12) holding the middle zip
+        let outer_zip = dir.join("outer.zip");
+        {
+            let f = std::fs::File::create(&outer_zip).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("sub/mod1.zip", opts).unwrap();
+            w.write_all(&mid_bytes).unwrap();
+            w.finish().unwrap();
+        }
+
+        // depth-1 extracts sub/mod1.zip (len 12) into a tmp; depth-2 extracts
+        // sub/mod2.zip (also len 12). with the old pid+len tmp naming these collide
+        // and the depth-2 wipe destroys the depth-1 extraction mid-inspection.
+        let pkg = inspect_path(&outer_zip).expect("nested inspect ok");
+        assert!(
+            pkg.units.iter().any(|u| u.kind == UnitKind::Pak && u.stem == "Hero_P"),
+            "depth-2 pak survives the same-length nesting: {:?}",
+            pkg.units.iter().map(|u| (&u.kind, &u.stem)).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

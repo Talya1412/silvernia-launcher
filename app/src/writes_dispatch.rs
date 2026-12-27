@@ -135,7 +135,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
             let tier = a0.as_str().unwrap_or("").to_string();
             let mctx = mk_mctx(env.game_running());
             let paths = gfx_paths(ctx);
-            let ic = install_ctx(&env, &paths, host);
+            let ic = install_ctx(env, &paths, host);
             let ev = orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
@@ -165,7 +165,7 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
             }
             let mctx = mk_mctx(env.game_running());
             let paths = gfx_paths(ctx);
-            let ic = install_ctx(&env, &paths, host);
+            let ic = install_ctx(env, &paths, host);
             let ev = orch::Events {
                 progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
                 log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
@@ -288,6 +288,133 @@ fn gfx_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core::ho
             }
         }
         "sp:toolbox:cancel" => orch::cancel_module_download(),
+        "sp:toolbox:set-frame-source" => {
+            use silvernia_core::writes::gfx::{frame_proxy, install};
+            let Some(game) = env.game.as_ref() else {
+                return Some(no_game_err().envelope());
+            };
+            let mode = a0.as_str().unwrap_or("");
+            let Some(ic) = install_ctx(env, &paths, host) else {
+                return Some(no_game_err().envelope());
+            };
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let game_root_str = game.root.to_string_lossy().to_string();
+            let result = frame_proxy::set_frame_source(
+                &game_root_str,
+                &game.bin_dir,
+                &paths.data_dir,
+                mode,
+                env.game_running(),
+                || install::install_locked(&ic, &ev, app_version),
+                || install::set_reshade_aside(&ic),
+            );
+            match result {
+                Ok(()) => {
+                    let (zh, en) = if mode == "none" {
+                        (
+                            "模式：原版画面。ReShade DLSS5 已移出游戏目录，设置已保存，换回时会自动装回。",
+                            "Đã chuyển về đồ họa gốc và gỡ ReShade DLSS5 khỏi thư mục game. Khi bật lại, bạn vẫn có thể dùng các thiết lập cũ.",
+                        )
+                    } else {
+                        (
+                            "已启用 ReShade DLSS5 画质增强。帧生成建议优先使用游戏内置功能。",
+                            "Đã bật tăng cường hình ảnh ReShade DLSS5. Nên ưu tiên tính năng tạo khung hình sẵn có trong game.",
+                        )
+                    };
+                    crate::events::emit("sp:toolbox:on-log", json!({"zh": zh, "en": en}));
+                    pr_value(Ok(()), ctx)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:set-reshade-proxy" => {
+            use silvernia_core::writes::gfx::{frame_proxy, install};
+            let Some(game) = env.game.as_ref() else {
+                return Some(no_game_err().envelope());
+            };
+            let proxy = a0.as_str().unwrap_or("");
+            let Some(ic) = install_ctx(env, &paths, host) else {
+                return Some(no_game_err().envelope());
+            };
+            let ev = orch::Events {
+                progress: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-progress", v)),
+                log: std::sync::Arc::new(|v: Value| crate::events::emit("sp:toolbox:on-log", v)),
+            };
+            let game_root_str = game.root.to_string_lossy().to_string();
+            let result = frame_proxy::set_reshade_proxy(
+                &game_root_str,
+                &game.bin_dir,
+                &paths.data_dir,
+                proxy,
+                None,
+                env.game_running(),
+                || install::install_locked(&ic, &ev, app_version),
+            );
+            match result {
+                Ok(changed) => {
+                    if changed {
+                        let (zh, en) = if proxy == "d3d12.dll" {
+                            (
+                                "ReShade 改为以 d3d12.dll 加载，不再需要签名修复。",
+                                "ReShade đang được nạp qua d3d12.dll nên không cần sửa chữ ký nữa.",
+                            )
+                        } else {
+                            (
+                                "ReShade 改回以 dxgi.dll 加载（会自动做签名修复）。",
+                                "ReShade đã chuyển về dxgi.dll và dùng lại bản sửa chữ ký.",
+                            )
+                        };
+                        crate::events::emit("sp:toolbox:on-log", json!({"zh": zh, "en": en}));
+                    }
+                    pr_value(Ok(()), ctx)
+                }
+                Err(e) => e.envelope(),
+            }
+        }
+        "sp:toolbox:export-feedback" => {
+            use silvernia_core::writes::gfx::{feedback, mfg6x};
+            let Some(game) = env.game.as_ref() else {
+                return Some(no_game_err().envelope());
+            };
+            let ts = mfg6x::utc_timestamp_14();
+            let ts_dash = format!("{}-{}", &ts[..8], &ts[8..]);
+            let out_path = match a0.as_str() {
+                Some(s) if !s.is_empty() => std::path::PathBuf::from(s),
+                _ => paths.data_dir.join("logs").join(format!("SilverPalaceToolbox-feedback-{}.zip", ts_dash)),
+            };
+            let status = silvernia_core::status::toolbox_status(ctx, true);
+            let sanitized = feedback::sanitize_status_for_feedback(&status);
+            let status_bytes = serde_json::to_vec_pretty(&sanitized).unwrap_or_default();
+            let mut extra: Vec<(&str, Vec<u8>)> = vec![("toolbox-status.json", status_bytes)];
+            let live_log = paths.data_dir.join("logs").join("toolbox.log");
+            if live_log.is_file() {
+                if let Ok(bytes) = std::fs::read(&live_log) {
+                    extra.push(("toolbox.log", bytes));
+                }
+            }
+            let saved_dir = game.root.join("SilverPalace").join("Saved");
+            let local_app = std::env::var("LOCALAPPDATA").ok().map(std::path::PathBuf::from);
+            match feedback::export_feedback_zip(&game.bin_dir, &saved_dir, &paths.data_dir, local_app.as_deref(), &out_path, &extra) {
+                Ok(res) => {
+                    crate::events::emit(
+                        "sp:toolbox:on-log",
+                        json!({
+                            "zh": format!("反馈包已导出：{}", res.path.display()),
+                            "en": format!("Đã xuất gói chẩn đoán: {}", res.path.display()),
+                        }),
+                    );
+                    let _ = host.open_target(&silvernia_core::host::OpenTarget {
+                        path: res.path.clone(),
+                        kind: silvernia_core::host::OpenTargetKind::ShowInFolder,
+                    });
+                    json!({"path": res.path.to_string_lossy(), "files": res.files})
+                }
+                Err(e) => e.envelope(),
+            }
+        }
         "sp:toolbox:open-module-netdisk" => {
             let id = a0.as_str().unwrap_or("");
             let link = orch::netdisk_link_for(None, id);
@@ -371,7 +498,7 @@ fn validate_launch_ed(a0: &Value) -> Option<Value> {
         Some(a) => {
             let ok = a.as_str().map(|s| s == "repair" || s == "skip").unwrap_or(false);
             if !ok {
-                issues.push(json!({"origin":"string","code":"invalid_value","values":["repair","skip"],"path":["action"],"message":"Invalid option: expected one of \"repair\"|\"skip\""}));
+                issues.push(json!({"code":"invalid_value","values":["repair","skip"],"path":["action"],"message":"Invalid option: expected one of \"repair\"|\"skip\""}));
             }
         }
     }
@@ -485,7 +612,7 @@ fn filter_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core:
             if preset.is_empty() {
                 return Some(invalid());
             }
-            let data = args.get(1).map(|v| if v.is_null() { None } else { v.as_str() }).flatten();
+            let data = args.get(1).and_then(|v| if v.is_null() { None } else { v.as_str() });
             with_status(fo::set_cover(&fctx, preset, data))
         }
         "sp:filters:open-folder" => {
@@ -502,6 +629,7 @@ fn filter_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core:
             Ok(v) => v,
             Err(e) => e.envelope(),
         },
+        "sp:filters:download" => with_status(fo::download(&fctx, &ev, a0.as_str(), env!("CARGO_PKG_VERSION"))),
         _ => return None,
     };
     Some(v)
@@ -579,6 +707,13 @@ fn preset_dispatch(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvernia_core:
                 Err(e) => e.envelope(),
             }
         }
+        "sp:presets:open-folder" => {
+            let which = a0.as_str().unwrap_or("");
+            match po::open_folder(&pctx, which) {
+                Ok(v) => v,
+                Err(e) => e.envelope(),
+            }
+        }
         _ => return None,
     };
     Some(v)
@@ -605,6 +740,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             | "sp:filters:set-cover"
             | "sp:filters:open-folder"
             | "sp:filters:open-netdisk"
+            | "sp:filters:download"
     ) {
         return filter_dispatch(&env, &ctx, host, channel, args);
     }
@@ -617,6 +753,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             | "sp:presets:remove"
             | "sp:presets:sync-to-shared"
             | "sp:presets:adopt-shared"
+            | "sp:presets:open-folder"
     ) {
         return preset_dispatch(&env, &ctx, host, channel, args);
     }
@@ -632,6 +769,9 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             | "sp:toolbox:browse-module"
             | "sp:toolbox:remove-module"
             | "sp:toolbox:cancel"
+            | "sp:toolbox:set-frame-source"
+            | "sp:toolbox:set-reshade-proxy"
+            | "sp:toolbox:export-feedback"
             | "sp:toolbox:open-module-netdisk"
             | "sp:toolbox:vi-enable"
             | "sp:toolbox:vi-disable"
@@ -642,6 +782,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         return gfx_dispatch(&env, &ctx, host, channel, &a0);
     }
     let v = match channel {
+        "silver:auto-repair-run" => silvernia_core::repair::auto_repair_run(&ctx, &a0, host),
         "silver:auto-repair-export" => {
             let report = silvernia_core::repair::auto_repair_scan(&ctx);
             silvernia_core::repair::auto_repair_export(&ctx, env!("CARGO_PKG_VERSION"), report)
@@ -804,7 +945,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                 signature_restored,
                 mw: if a0.is_object() { Some(&a0) } else { None },
                 user_data: ctx.user_data.clone(),
-                game_running: &env.running,
+                game_running: env.running,
                 signfix_apply: Some(&signfix),
             };
             match lp::launch(&lcx, fast) {
@@ -1095,6 +1236,11 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "mods:workshop-toggle-like" | "silver:workshop-toggle-like" => {
             likes::workshop_toggle_like(&ctx, &UreqLikes, &a0)
         }
+        "silver:agent-bridge-set-enabled" => silvernia_core::agentbridge::set_enabled(&ctx, a0.as_bool().unwrap_or(false)),
+        "sp:toolbox:open-download" => silvernia_core::misc::open_download(&a0, host),
+        "silver:app-update-download" => silvernia_core::update::app_update_download(|ev| crate::events::emit("silver:app-update-progress", ev)),
+        "silver:app-update-apply" => silvernia_core::update::app_update_apply(host),
+        "silver:workshop-translate" => silvernia_core::workshop::workshop_translate(&ctx, a0.as_bool().unwrap_or(false)),
         _ => {
             if channel == "sp:toolbox:mods" {
                 let action = a0.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -1107,4 +1253,73 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         }
     };
     Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::IpcState;
+
+    fn tdir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "silvernia-wd-test-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos,
+            CTR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn test_state(tag: &str) -> (IpcState, std::path::PathBuf) {
+        let dir = tdir(tag);
+        let st = IpcState {
+            lang: std::sync::Mutex::new("en".into()),
+            user_data: dir.clone(),
+        };
+        (st, dir)
+    }
+
+    #[test]
+    fn no_game_err_and_try_write_routing() {
+        let env = no_game_err().envelope();
+        assert_eq!(env["ok"], false);
+        assert_eq!(env["error"]["code"], "state");
+        assert!(!env["error"]["message"]["zh"].as_str().unwrap().is_empty());
+        assert!(!env["error"]["message"]["en"].as_str().unwrap().is_empty());
+
+        let (st, dir) = test_state("routes");
+        assert!(try_write(&st, "silver:does-not-exist", &[]).is_none());
+        assert!(try_write(&st, "sp:toolbox:mods", &[json!({"action": "list"})]).is_none());
+        assert!(try_write(&st, "sp:toolbox:mods", &[json!({})]).is_none());
+
+        let cancel = try_write(&st, "sp:toolbox:cancel", &[]).expect("cancel handled");
+        assert_eq!(cancel["ok"], true);
+
+        let ab = try_write(&st, "silver:agent-bridge-set-enabled", &[json!(false)])
+            .expect("agent-bridge handled");
+        assert_eq!(ab["enabled"], false);
+        assert_eq!(ab["running"], false);
+
+        let ctx = Ctx { user_data: dir.clone(), game: None };
+        let host = silvernia_core::host::select_host();
+        let wenv = env_for(&ctx, host.as_ref());
+        let fs = gfx_dispatch(&wenv, &ctx, host.as_ref(), "sp:toolbox:set-frame-source", &json!("none"))
+            .expect("set-frame-source handled");
+        assert_eq!(fs["ok"], false);
+        assert_eq!(fs["error"]["code"], "state");
+
+        let dither = try_write(&st, "sp:toolbox:set-freecam-dither", &[json!(true)])
+            .expect("dither handled");
+        assert_eq!(dither["ok"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::mods::everlight as ev;
 use crate::mods::{ModsError, ModsResult};
-use super::engine::{err_envelope, mods_err, scan_list_payload, WriteEnv};
+use super::engine::{mods_err, scan_list_payload, WriteEnv};
 use crate::mods::plan::GameLayout2;
 
 fn resources() -> ModsResult<ev::Resources> {
@@ -301,4 +301,81 @@ pub fn path_join_ascii(base: &Path, rel: &str) -> PathBuf {
         p = p.join(part);
     }
     p
+}
+
+// ---------- tests: per-game prefs / live keys / action gating ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::RecordingHost;
+    use crate::readers::Ctx;
+
+    fn mkenv(dir: &Path) -> (WriteEnv<'static>, GameLayout2) {
+        let host: &'static RecordingHost = Box::leak(Box::new(RecordingHost::new()));
+        let root = dir.join("game");
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(root.join("SilverPalaceClient.exe"), b"fake").unwrap();
+        let game = crate::game::GameLayout {
+            bin_dir: bin.clone(),
+            exe: root.join("SilverPalaceClient.exe"),
+            root: root.clone(),
+            launcher: None,
+        };
+        let ctx = Ctx { user_data: dir.join("ud"), game: Some(game) };
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        let env = WriteEnv::new(&ctx, host);
+        (env, GameLayout2 { root, bin_dir: bin })
+    }
+
+    #[test]
+    fn auto_reload_pref_defaults_true_and_roundtrips() {
+        let dir = crate::testutil::unique_dir("evwire-ar");
+        let (env, _) = mkenv(&dir);
+        assert!(auto_reload_pref(&env), "default is true");
+        remember_auto_reload(&env, false);
+        assert!(!auto_reload_pref(&env), "false persisted");
+        remember_auto_reload(&env, true);
+        assert!(auto_reload_pref(&env), "true persisted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_keys_roundtrip_drops_null_ashley_and_rejects_duplicate_keys() {
+        let dir = crate::testutil::unique_dir("evwire-keys");
+        let (env, _) = mkenv(&dir);
+        assert!(saved_live_keys(&env).is_none(), "nothing saved initially");
+
+        remember_live_keys(&env, &json!({"toggle": "F12", "reload": "F10", "ashleyReturn": null}));
+        let saved = saved_live_keys(&env).expect("keys saved");
+        assert_eq!(saved["toggle"], "F12");
+        assert_eq!(saved["reload"], "F10");
+
+        // persisted file drops the null ashleyReturn entirely (Electron ji.parse semantics)
+        let f = mp_file(&env).expect("mp file");
+        let path = PathBuf::from(format!("{}.live-keys", f.to_string_lossy()));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("ashleyReturn"), "null ashley dropped: {}", raw);
+
+        // same key for toggle+reload is rejected by saved_live_keys
+        remember_live_keys(&env, &json!({"toggle": "F10", "reload": "F10"}));
+        assert!(saved_live_keys(&env).is_none(), "duplicate keys rejected");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn everlight_action_ignores_non_everlight_actions_and_path_join_ascii() {
+        let dir = crate::testutil::unique_dir("evwire-gate");
+        let (env, layout) = mkenv(&dir);
+        assert!(everlight_action(&env, &layout, "enable", &json!({})).is_none());
+        assert!(everlight_action(&env, &layout, "list", &json!({})).is_none());
+        assert!(everlight_action(&env, &layout, "disable", &json!({})).is_none());
+
+        let joined = path_join_ascii(Path::new("C:\\root"), "a/b/c.dll");
+        assert_eq!(joined, PathBuf::from("C:\\root").join("a").join("b").join("c.dll"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

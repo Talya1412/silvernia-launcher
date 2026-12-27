@@ -13,6 +13,16 @@ fn cache_put(k: String, v: String) {
     }
 }
 
+/// Electron `_uxTrCache.clear()`: dropping a key change invalidates every cached
+/// translation (the Gemini provider answer depends on the key).
+pub fn clear_cache() {
+    if let Ok(mut g) = CACHE.lock() {
+        if let Some(m) = g.as_mut() {
+            m.clear();
+        }
+    }
+}
+
 fn pre_norm(s: &str) -> String {
     let rules: &[(&str, &str)] = &[
         (r"____+", " - "),
@@ -57,6 +67,7 @@ fn post_vi(s: &str) -> String {
         (r"(?i)(?-u:\b)Máy Nước Nóng(?-u:\b)", "Suối nước nóng"),
         (r"(?i)(?-u:\b)tập tin(?-u:\b)", "tệp"),
         (r"(?i)(?-u:\b)bộ công cụ(?-u:\b)", "launcher"),
+        (r"(?i)(?-u:\b)trò chơi(?-u:\b)", "game"),
         (r"(?i)(?-u:\b)chìa khóa(?-u:\b)", "phím tắt"),
         (r"\s+([,.;:!?])", "$1"),
         (r"[ \t]{2,}", " "),
@@ -329,4 +340,80 @@ pub fn translate_text(ctx: &crate::readers::Ctx, argv: &[Value]) -> Value {
         i = j;
     }
     json!({"ok": true, "text": out.join("\n")})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pre_norm_and_post_vi_apply_domain_glossary_rules() {
+        // english pre-normalization swaps mod-scene jargon for plainer phrases
+        let out = pre_norm("Hot Spring Battle Damage ____ Keybind Unlocker");
+        assert!(out.contains("onsen bath"), "got: {}", out);
+        assert!(out.contains("battle-worn outfit"), "got: {}", out);
+        assert!(out.contains(" - "), "got: {}", out);
+        assert!(out.contains("hotkey unlocker"), "got: {}", out);
+        // vietnamese post-processing fixes mistranslations and whitespace/punctuation
+        assert_eq!(
+            post_vi("Danh mục: Da , trò chơi  tập tin   Muning !"),
+            "Danh mục: Trang phục, game tệp Munin!"
+        );
+        // the category rule fires before the standalone trò chơi rule
+        assert_eq!(post_vi("Thể loại: Trò chơi"), "Danh mục: Lối chơi");
+        // dead rule shared with the electron original: the phrase ends in the
+        // diacritic ủ, and ascii \b semantics treat both ủ and the trailing
+        // boundary as non-word, so this rule can never match. byte-fidelity
+        // means replicating the electron behavior exactly, brokenness included.
+        assert_eq!(post_vi("Mắt phòng ngủ"), "Mắt phòng ngủ");
+    }
+
+    #[test]
+    fn protect_and_restore_preserve_authors_categories_urls_and_hotkeys() {
+        let (masked, toks) = protect("Author: Alice | Category: Skins | Source: https://example.com/a | Press Ctrl+Shift+F1 and DLSS5");
+        // author name and category are replaced inline
+        assert!(masked.contains("Tác giả: __SPTK0__"), "got: {}", masked);
+        assert!(masked.contains("Danh mục: Trang phục"), "got: {}", masked);
+        assert!(masked.contains("Nguồn:"), "got: {}", masked);
+        // urls, hotkeys and protected terms are masked out
+        assert!(!masked.contains("https://example.com/a"), "got: {}", masked);
+        assert!(!masked.contains("Ctrl+Shift+F1"), "got: {}", masked);
+        assert!(!masked.contains("DLSS5"), "got: {}", masked);
+        // restore brings every token back
+        let restored = restore(&masked, &toks);
+        assert!(restored.contains("Alice"), "got: {}", restored);
+        assert!(restored.contains("https://example.com/a"), "got: {}", restored);
+        assert!(restored.contains("Ctrl+Shift+F1"), "got: {}", restored);
+        assert!(restored.contains("DLSS5"), "got: {}", restored);
+        // spacer-tolerant token syntax restores; unknown indexes pass through
+        assert_eq!(restore("__ SPTK 0 __ and __SPTK99__", &toks), "Alice and __SPTK99__");
+    }
+
+    #[test]
+    fn detect_lang_urlenc_and_has_letters() {
+        // language sniffing: cjk first, then vietnamese diacritics, default english
+        assert_eq!(detect_lang("你好世界"), "zh");
+        assert_eq!(detect_lang("Việt hóa game"), "vi");
+        assert_eq!(detect_lang("Hello world"), "en");
+        // percent encoding keeps unreserved characters only
+        assert_eq!(urlenc("a-z_0.9~ !/?&"), "a-z_0.9~%20%21%2F%3F%26");
+        // letter detection needs four consecutive letters/cjk
+        assert!(has_letters("abcd"));
+        assert!(!has_letters("1234"));
+        assert!(!has_letters("ab"));
+        assert!(has_letters("中文测试"));
+    }
+
+    #[test]
+    fn translate_text_same_lang_and_empty_bypass_network() {
+        let ud = crate::testutil::unique_dir("tr-same");
+        let ctx = crate::readers::Ctx { user_data: ud.clone(), game: None };
+        // same source/target language returns the input unchanged without network
+        let out = translate_text(&ctx, &[json!({"text": "Hello world\n\nSecond line", "sourceLang": "en", "targetLang": "en"})]);
+        assert_eq!(out, json!({"ok": true, "text": "Hello world\n\nSecond line"}));
+        // whitespace-only input short-circuits empty
+        let out = translate_text(&ctx, &[json!({"text": "   \n  ", "sourceLang": "en", "targetLang": "vi"})]);
+        assert_eq!(out, json!({"ok": true, "text": "   \n  "}));
+        let _ = std::fs::remove_dir_all(&ud);
+    }
 }

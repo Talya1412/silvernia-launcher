@@ -37,7 +37,8 @@ pub fn library_scan(game: &GameLayout2) -> Vec<LibraryEntry> {
     if let Ok(rd) = std::fs::read_dir(&lib) {
         for e in rd.flatten() {
             let p = e.path();
-            if !p.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            if !meta.is_dir() || meta.file_type().is_symlink() || super::is_reparse_point(&p) {
                 continue;
             }
             let name = e.file_name().to_string_lossy().to_string();
@@ -73,13 +74,37 @@ pub fn collect_files_pub(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                collect_files(&p, out);
-            } else {
-                out.push(p);
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match e.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                // skip symlinks and Windows directory junctions so a crafted tree
+                // cannot loop the walk or pull in files from outside it.
+                if ft.is_symlink() {
+                    continue;
+                }
+                let p = e.path();
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
+                    out.push(p);
+                }
             }
         }
     }
@@ -203,7 +228,7 @@ pub fn remove_mod_tx(entry: &LibraryEntry, game: &GameLayout2, run: &TxRun, forc
 }
 
 pub fn rename_mod_tx(entry: &LibraryEntry, game: &GameLayout2, run: &TxRun, new_name: &str) -> ModsResult<Value> {
-    if new_name.is_empty() || new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+    if new_name.is_empty() || new_name.contains(['/', '\\']) || super::sanitize_rel(new_name).is_err() {
         return Err(ModsError::Invalid(format!("invalid name: {}", new_name)));
     }
     let new_dir = entry.dir.parent().unwrap_or(&entry.dir).join(new_name);
@@ -274,7 +299,8 @@ pub fn adopt(game: &GameLayout2, user_data: &Path) -> Value {
     if let Ok(rd) = std::fs::read_dir(&aurora) {
         for e in rd.flatten() {
             let p = e.path();
-            if !p.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            if !meta.is_dir() || meta.file_type().is_symlink() || super::is_reparse_point(&p) {
                 continue;
             }
             let name = e.file_name().to_string_lossy().to_string();
@@ -305,15 +331,30 @@ pub fn adopt(game: &GameLayout2, user_data: &Path) -> Value {
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> ModsResult<()> {
+    const MAX_DEPTH: usize = 64;
+    if super::is_reparse_point(src) {
+        return Err(ModsError::Unsafe(format!("symlink in dir: {}", src.display())));
+    }
     std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let p = e.path();
-        let target = dst.join(e.file_name());
-        if p.is_dir() {
-            copy_dir(&p, &target)?;
-        } else {
-            std::fs::copy(&p, &target)?;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0usize)];
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth >= MAX_DEPTH {
+            return Err(ModsError::Unsafe(format!("directory depth limit exceeded: {}", cur_src.display())));
+        }
+        for e in std::fs::read_dir(&cur_src)? {
+            let e = e?;
+            let p = e.path();
+            let meta = std::fs::symlink_metadata(&p)?;
+            if meta.file_type().is_symlink() || super::is_reparse_point(&p) {
+                return Err(ModsError::Unsafe(format!("symlink in dir: {}", p.display())));
+            }
+            let target = cur_dst.join(e.file_name());
+            if meta.is_dir() {
+                std::fs::create_dir_all(&target)?;
+                stack.push((p, target, depth + 1));
+            } else {
+                std::fs::copy(&p, &target)?;
+            }
         }
     }
     Ok(())
@@ -334,4 +375,282 @@ pub fn refresh_receipts_enabled(user_data: &Path, entries: &[LibraryEntry]) {
 
 pub fn base_stem(stem: &str) -> String {
     strip_priority(stem)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::plan::GameLayout2;
+
+    fn game_layout(base: &Path) -> GameLayout2 {
+        let root = base.join("game");
+        GameLayout2 {
+            root: root.clone(),
+            bin_dir: root.join("SilverPalace").join("Binaries").join("Win64"),
+        }
+    }
+
+    #[test]
+    fn library_scan_and_compare_deployed_detect_deployed_match_and_mismatch() {
+        let base = crate::testutil::unique_dir("lib_scan");
+        let game = game_layout(&base);
+        let lib = game.library();
+        std::fs::create_dir_all(lib.join("ModA")).unwrap();
+        std::fs::write(lib.join("ModA").join("A_P.pak"), b"same").unwrap();
+        std::fs::create_dir_all(lib.join("ModB")).unwrap();
+        std::fs::write(lib.join("ModB").join("B_P.pak"), b"v1").unwrap();
+        std::fs::create_dir_all(lib.join("ModC")).unwrap();
+        std::fs::write(lib.join("ModC").join("C_P.pak"), b"x").unwrap();
+
+        let aurora = game.aurora_mods();
+        std::fs::create_dir_all(aurora.join("ModA")).unwrap();
+        std::fs::write(aurora.join("ModA").join("A_P.pak"), b"same").unwrap();
+        std::fs::create_dir_all(aurora.join("ModB")).unwrap();
+        std::fs::write(aurora.join("ModB").join("B_P.pak"), b"v2").unwrap();
+
+        let entries = library_scan(&game);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["ModA", "ModB", "ModC"]);
+
+        let ma = entries.iter().find(|e| e.name == "ModA").unwrap();
+        assert!(ma.deployed, "ModA deployed");
+        assert!(ma.deployed_matches, "ModA matches deployed");
+        assert_eq!(ma.pak_stems, vec!["A_P".to_string()]);
+        assert_eq!(ma.size, 4);
+
+        let mb = entries.iter().find(|e| e.name == "ModB").unwrap();
+        assert!(mb.deployed, "ModB deployed");
+        assert!(!mb.deployed_matches, "ModB mismatched");
+
+        let mc = entries.iter().find(|e| e.name == "ModC").unwrap();
+        assert!(!mc.deployed, "ModC not deployed");
+        assert!(!mc.deployed_matches, "ModC not matching");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn adopt_copies_unmanaged_aurora_mods_skips_underscore_and_existing() {
+        let base = crate::testutil::unique_dir("lib_adopt");
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let game = game_layout(&base);
+
+        let aurora = game.aurora_mods();
+        std::fs::create_dir_all(aurora.join("_SPF")).unwrap();
+        std::fs::write(aurora.join("_SPF").join("x.txt"), b"x").unwrap();
+        std::fs::create_dir_all(aurora.join("Existing")).unwrap();
+        std::fs::write(aurora.join("Existing").join("e.pak"), b"e").unwrap();
+        std::fs::create_dir_all(aurora.join("NewMod")).unwrap();
+        std::fs::write(aurora.join("NewMod").join("n.pak"), b"n").unwrap();
+
+        let lib = game.library();
+        std::fs::create_dir_all(lib.join("Existing")).unwrap();
+        std::fs::write(lib.join("Existing").join("e.pak"), b"e").unwrap();
+
+        let res = adopt(&game, &ud);
+        let arr = res["adopted"].as_array().expect("adopted array");
+        assert_eq!(arr.len(), 1, "exactly one adopted: {:?}", arr);
+        assert_eq!(arr[0]["name"], json!("NewMod"));
+
+        assert!(lib.join("NewMod").join("n.pak").is_file(), "NewMod copied into library");
+        assert!(!lib.join("_SPF").exists(), "underscore dirs never adopted");
+
+        let key = crate::mods::plan::mod_key_for("NewMod");
+        let r = crate::mods::apply::Receipt::load(&ud, &key).expect("receipt written");
+        assert_eq!(r.txid, "adopted");
+        assert!(r.enabled, "adopted receipt enabled");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn refresh_receipts_enabled_updates_receipt_flag_and_base_stem_strips_priority() {
+        let ud = crate::testutil::unique_dir("lib_refresh");
+        std::fs::create_dir_all(&ud).unwrap();
+        let key = crate::mods::plan::mod_key_for("ModX");
+        let r = crate::mods::apply::Receipt {
+            mod_key: key.clone(),
+            name: "ModX".into(),
+            txid: "t1".into(),
+            files: vec![],
+            installed_at: 1,
+            source: json!({}),
+            enabled: true,
+        };
+        r.save(&ud).unwrap();
+
+        let mk_entry = |deployed: bool| LibraryEntry {
+            name: "ModX".into(),
+            dir: PathBuf::from("x"),
+            files: vec![],
+            pak_stems: vec![],
+            deployed,
+            deployed_matches: false,
+            size: 0,
+        };
+
+        let entry = mk_entry(false);
+        refresh_receipts_enabled(&ud, std::slice::from_ref(&entry));
+        assert!(!crate::mods::apply::Receipt::load(&ud, &key).unwrap().enabled, "receipt disabled");
+
+        let entry = mk_entry(true);
+        refresh_receipts_enabled(&ud, std::slice::from_ref(&entry));
+        assert!(crate::mods::apply::Receipt::load(&ud, &key).unwrap().enabled, "receipt enabled");
+
+        assert_eq!(base_stem("Hero_10_P"), "Hero");
+        assert_eq!(base_stem("Hero"), "Hero");
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+    #[test]
+    fn copy_dir_rejects_windows_junction() {
+        let dir = crate::testutil::unique_dir("lib-copy-junc");
+        let outside = dir.join("outside");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(outside.join("secret.pak"), b"secret").unwrap();
+        std::fs::write(src.join("ok.pak"), b"ok").unwrap();
+        let junc = src.join("junc");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(matches!(copy_dir(&src, &dst), Err(ModsError::Unsafe(_))), "junction must be rejected");
+        assert!(!dst.join("junc").join("secret.pak").exists());
+        let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn collect_files_skips_junction_cycles_and_external_targets() {
+        let dir = crate::testutil::unique_dir("lib-collect-junc");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a.pak"), b"a").unwrap();
+        std::fs::write(root.join("sub").join("b.utoc"), b"b").unwrap();
+        std::fs::write(outside.join("secret.pak"), b"s").unwrap();
+
+        #[cfg(windows)]
+        {
+            let loop_junc = root.join("sub").join("loop_back");
+            let ext_junc = root.join("ext");
+            for (link, target) in [(&loop_junc, &root), (&ext_junc, &outside)] {
+                let st = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .expect("mklink spawn");
+                assert!(st.status.success(), "mklink failed: {:?}", st);
+            }
+            let mut out = vec![];
+            collect_files_pub(&root, &mut out);
+            let mut names: Vec<String> = out
+                .iter()
+                .map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+                .collect();
+            names.sort();
+            assert_eq!(names, vec!["a.pak".to_string(), "b.utoc".to_string()], "no cycle, no external escape: {:?}", names);
+            let _ = std::fs::remove_dir(&loop_junc);
+            let _ = std::fs::remove_dir(&ext_junc);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct NotRunning;
+    impl crate::mods::GameRunning for NotRunning {
+        fn running(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn rename_mod_tx_rejects_traversal_and_reserved_names() {
+        let base = crate::testutil::unique_dir("lib_rename");
+        let game = game_layout(&base);
+        let lib = game.library();
+        std::fs::create_dir_all(lib.join("ModA")).unwrap();
+        std::fs::write(lib.join("ModA").join("A_P.pak"), b"x").unwrap();
+        let entry = LibraryEntry {
+            name: "ModA".into(),
+            dir: lib.join("ModA"),
+            files: vec![],
+            pak_stems: vec![],
+            deployed: false,
+            deployed_matches: false,
+            size: 0,
+        };
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let nr = NotRunning;
+        let clock = crate::mods::SystemClock;
+        let trash = crate::mods::tx::RealTrashBin;
+        let fault = crate::mods::tx::NoTxFault;
+        let run = TxRun {
+            user_data: &ud,
+            backup_volume_root: &base,
+            game_running: &nr,
+            clock: &clock,
+            trash: &trash,
+            fault: &fault,
+        };
+        for bad in ["..", ".", "CON", "nul", "COM1", "foo.", "foo ", "a/b", "a\\b"] {
+            let r = rename_mod_tx(&entry, &game, &run, bad);
+            assert!(matches!(r, Err(ModsError::Invalid(_))), "bad rename {:?} -> Invalid, got: {:?}", bad, r);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn adopt_and_library_scan_skip_windows_junction_dirs() {
+        let base = crate::testutil::unique_dir("lib_junc_skip");
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let game = game_layout(&base);
+        let aurora = game.aurora_mods();
+        let lib = game.library();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&aurora).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.pak"), b"secret").unwrap();
+
+        let aj = aurora.join("JuncMod");
+        let lj = lib.join("JuncLib");
+        let st1 = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&aj).arg(&outside).output().unwrap();
+        let st2 = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&lj).arg(&outside).output().unwrap();
+        if !aj.exists() || !lj.exists() {
+            eprintln!("mklink failed, skipping: {} / {}", String::from_utf8_lossy(&st1.stderr), String::from_utf8_lossy(&st2.stderr));
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+
+        // adopt must not treat the junctioned aurora dir as an adoptable mod
+        let res = adopt(&game, &ud);
+        let arr = res["adopted"].as_array().cloned().unwrap_or_default();
+        assert!(!arr.iter().any(|v| v["name"] == json!("JuncMod")), "junction never adopted: {:?}", arr);
+
+        // library_scan must not surface the junctioned library dir
+        let entries = library_scan(&game);
+        assert!(!entries.iter().any(|e| e.name == "JuncLib"), "junction never scanned: {:?}", entries.iter().map(|e| &e.name).collect::<Vec<_>>());
+
+        let _ = std::fs::remove_dir(&aj);
+        let _ = std::fs::remove_dir(&lj);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

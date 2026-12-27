@@ -58,7 +58,7 @@ pub fn vi_config_get(resources: &Path, game_root: Option<&str>) -> PR<Value> {
         args.push(g);
     }
     let out = run_helper(resources, &args).map_err(helper_err)?;
-    serde_json::from_str(&out).map_err(|e| P::new("helper-error", &format!("{}", e), &format!("{}", e)))
+    serde_json::from_str(&out).map_err(|e| P::new("helper-error", format!("{}", e), format!("{}", e)))
 }
 
 /// MS.viConfigSet — loose object (no zod), exact arg order/defaults.

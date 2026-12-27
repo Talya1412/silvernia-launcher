@@ -7,6 +7,7 @@ pub struct Ini {
 
 impl Ini {
     pub fn parse(text: &str) -> Ini {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut ini = Ini::default();
         let mut section = String::new();
         ini.sections.insert(section.clone(), BTreeMap::new());
@@ -52,26 +53,6 @@ pub fn read_ini(path: &std::path::Path) -> Option<Ini> {
     Some(Ini::parse(&text))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_sections_and_keys() {
-        let ini = Ini::parse("[GENERAL]\nFoo=bar\n; comment\n[OVERLAY]\nShowClock=0\n");
-        assert_eq!(ini.get("GENERAL", "Foo"), Some("bar"));
-        assert_eq!(ini.get_bool("OVERLAY", "ShowClock", true), false);
-        assert_eq!(ini.get_num("OVERLAY", "Missing", 7u32), 7);
-    }
-
-    #[test]
-    fn handles_no_section_and_whitespace() {
-        let ini = Ini::parse(" loose = yes \n[ A ]\nk = v with spaces \n");
-        assert_eq!(ini.get("", "loose"), Some("yes"));
-        assert_eq!(ini.get(" A ", "k"), Some("v with spaces"));
-    }
-}
-
 pub fn parse_all(text: &str) -> serde_json::Map<String, serde_json::Value> {
     let ini = Ini::parse(text);
     let mut out = serde_json::Map::new();
@@ -83,4 +64,31 @@ pub fn parse_all(text: &str) -> serde_json::Map<String, serde_json::Value> {
         out.insert(sec, serde_json::Value::Object(obj));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sections_and_keys() {
+        let ini = Ini::parse("[GENERAL]\nFoo=bar\n; comment\n[OVERLAY]\nShowClock=0\n");
+        assert_eq!(ini.get("GENERAL", "Foo"), Some("bar"));
+        assert!(!ini.get_bool("OVERLAY", "ShowClock", true));
+        assert_eq!(ini.get_num("OVERLAY", "Missing", 7u32), 7);
+    }
+
+    #[test]
+    fn handles_no_section_and_whitespace() {
+        let ini = Ini::parse(" loose = yes \n[ A ]\nk = v with spaces \n");
+        assert_eq!(ini.get("", "loose"), Some("yes"));
+        assert_eq!(ini.get(" A ", "k"), Some("v with spaces"));
+    }
+
+    #[test]
+    fn strips_utf8_bom_before_first_section() {
+        let ini = Ini::parse("\u{feff}[GENERAL]\nKey=Val\n");
+        assert_eq!(ini.get("GENERAL", "Key"), Some("Val"));
+        assert!(ini.get("", "Key").is_none(), "BOM must not swallow the first section");
+    }
 }

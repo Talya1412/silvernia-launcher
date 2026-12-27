@@ -422,3 +422,230 @@ pub fn workshop_auto_download(ctx: &Ctx, args: &Value) -> Value {
     }
     base(false, 0, 0, 0, json!([]), 0, inst_map, true)
 }
+
+/// `silver:workshop-translate` — port of main_full.cjs @1582111. Merges the
+/// cached snapshot with the extra catalog overlay, batch-translates all items
+/// through the persistent Vietnamese disk cache (force re-translates), then
+/// returns the freshly overlaid merge — exactly like the Electron handler which
+/// re-runs `_wsMergeAndOverlay` after the translation pass.
+pub fn workshop_translate(ctx: &Ctx, force: bool) -> Value {
+    let merged = workshop(ctx, "cached");
+    let items = merged.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if !items.is_empty() {
+        let reqs: Vec<Value> = items
+            .iter()
+            .filter_map(|m| {
+                let id = m.get("id").and_then(|v| v.as_u64())?;
+                Some(json!({
+                    "id": id,
+                    "updated_at": m.get("updatedAt").and_then(|v| v.as_str()).or_else(|| m.get("updated_at").and_then(|v| v.as_str())).unwrap_or(""),
+                    "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    "name_en": m.get("nameEn").and_then(|v| v.as_str()).or_else(|| m.get("name_en").and_then(|v| v.as_str())).unwrap_or(""),
+                    "desc": m.get("description").and_then(|v| v.as_str()).or_else(|| m.get("desc").and_then(|v| v.as_str())).unwrap_or(""),
+                    "desc_en": m.get("descriptionEn").and_then(|v| v.as_str()).or_else(|| m.get("desc_en").and_then(|v| v.as_str())).unwrap_or(""),
+                    "variant": m.get("variant").and_then(|v| v.as_str()).unwrap_or(""),
+                    "collection": m.get("collection").and_then(|v| v.as_str()).unwrap_or(""),
+                }))
+            })
+            .collect();
+        if !reqs.is_empty() {
+            let tmp_in = ctx.user_data.join(format!("silver-workshop-tr-in-{}.json", std::process::id()));
+            if serde_json::to_string(&reqs).ok().and_then(|s| std::fs::write(&tmp_in, s).ok()).is_some() {
+                let cache_path = ctx.user_data.join("silver-workshop-vi-cache.json");
+                let _ = crate::workshopdl::translate_workshop(&tmp_in, &cache_path, force);
+            }
+            let _ = std::fs::remove_file(&tmp_in);
+        }
+    }
+    workshop(ctx, "cached")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::readers::Ctx;
+
+    fn ctx_for(ud: &std::path::Path) -> Ctx {
+        Ctx { user_data: ud.to_path_buf(), game: None }
+    }
+
+    #[test]
+    fn gb_url_and_gb_id_extract_from_field_and_description() {
+        // direct gbModUrl field wins
+        let m = json!({"gbModUrl": "https://gamebanana.com/mods/123"});
+        assert_eq!(gb_url(&m).as_deref(), Some("https://gamebanana.com/mods/123"));
+        // extract from description text
+        let m = json!({"description": "see https://gamebanana.com/mods/222444 for info"});
+        assert_eq!(gb_url(&m).as_deref(), Some("https://gamebanana.com/mods/222444"));
+        // http variant inside descriptionEn
+        let m = json!({"descriptionEn": "get it at http://gamebanana.com/mods/333 now"});
+        assert_eq!(gb_url(&m).as_deref(), Some("http://gamebanana.com/mods/333"));
+        // none when absent
+        let m = json!({"description": "no links here"});
+        assert!(gb_url(&m).is_none());
+        // gb_id: numeric field
+        assert_eq!(gb_id(&json!({"gbModId": 42})), 42);
+        // gb_id: string numeric field
+        assert_eq!(gb_id(&json!({"gbModId": "99"})), 99);
+        // gb_id: extracted from url
+        assert_eq!(gb_id(&json!({"gbModUrl": "https://gamebanana.com/mods/555123"})), 555123);
+        // gb_id: empty object -> 0
+        assert_eq!(gb_id(&json!({})), 0);
+    }
+
+    #[test]
+    fn merge_and_overlay_merges_updates_marks_dups_and_tags_ids() {
+        let snap = json!({"items": [{
+            "id": 1,
+            "description": "https://gamebanana.com/mods/777",
+            "updatedAt": "2025-01-01",
+            "version": "1.0"
+        }]});
+        let extra = json!({
+            "gamebanana": [{
+                "id": 10,
+                "gbModId": 777,
+                "updatedAt": "2025-02-01",
+                "version": "2.0",
+                "tags": [{"name": "a"}, {"id": "keep", "name": "b"}]
+            }],
+            "nexus": [{
+                "id": 20,
+                "tags": [{"name": "c"}]
+            }]
+        });
+        let merged = merge_and_overlay(Some(snap), Some(extra));
+        assert_eq!(merged.len(), 3);
+        // modulus item: source tagged, gbModUrl lifted, updatedAt/version overwritten by newer gb entry
+        assert_eq!(merged[0]["catalogSource"], "modulus");
+        assert_eq!(merged[0]["gbModUrl"], "https://gamebanana.com/mods/777");
+        assert_eq!(merged[0]["updatedAt"], "2025-02-01");
+        assert_eq!(merged[0]["version"], "2.0");
+        // gamebanana item: source tagged, dupOfModulus because gbModId 777 matches the modulus item
+        assert_eq!(merged[1]["catalogSource"], "gamebanana");
+        assert_eq!(merged[1]["dupOfModulus"], true);
+        assert_eq!(merged[1]["tags"][0]["id"], "gb-10-0");
+        assert_eq!(merged[1]["tags"][1]["id"], "keep");
+        // nexus item: source tagged, missing tag ids filled
+        assert_eq!(merged[2]["catalogSource"], "nexus");
+        assert_eq!(merged[2]["tags"][0]["id"], "nx-20-0");
+        // empty inputs produce empty output
+        assert!(merge_and_overlay(None, None).is_empty());
+    }
+
+    #[test]
+    fn overlay_vi_and_workshop_cached_hydrate_notices() {
+        // overlay_vi copies translation fields keyed by stringified id
+        let items = vec![json!({"id": 5, "name": "Orig"}), json!({"id": 6, "name": "NoTr"})];
+        let vi = json!({"5": {"nameVi": "Ten", "descVi": "Mo ta", "variantVi": "Bien the", "collectionVi": "Bo suu tap"}});
+        let overlaid = overlay_vi(items, &vi);
+        assert_eq!(overlaid[0]["nameVi"], "Ten");
+        assert_eq!(overlaid[0]["descriptionVi"], "Mo ta");
+        assert_eq!(overlaid[0]["variantVi"], "Bien the");
+        assert_eq!(overlaid[0]["collectionVi"], "Bo suu tap");
+        assert!(overlaid[1].get("nameVi").is_none());
+
+        // workshop("cached") strips channel, marks ready, overlays vi, hydrates notice entries
+        let ud = crate::testutil::unique_dir("ws-cached");
+        std::fs::write(
+            ud.join("silver-workshop-cache.json"),
+            r#"{"channel":"x","items":[{"id":5,"name":"Orig"}],"notice":{"added":[{"id":5}],"updated":[]}}"#,
+        )
+        .unwrap();
+        std::fs::write(ud.join("silver-workshop-vi-cache.json"), r#"{"5":{"nameVi":"Ten"}}"#).unwrap();
+        let ctx = ctx_for(&ud);
+        let out = workshop(&ctx, "cached");
+        assert!(out.get("channel").is_none());
+        assert_eq!(out["state"], "ready");
+        assert_eq!(out["items"][0]["nameVi"], "Ten");
+        // notice entry with only {"id":5} must be hydrated to the full item
+        assert_eq!(out["notice"]["added"][0]["name"], "Orig");
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn mods_workshop_updates_normalizes_cb_entries_and_returns_null_when_empty() {
+        let ud = crate::testutil::unique_dir("ws-updates");
+        let ctx = ctx_for(&ud);
+        // missing file -> Null
+        assert!(mods_workshop_updates(&ctx).is_null());
+        // pending with empty added/updated -> Null
+        std::fs::write(ud.join("workshop-seen.json"), r#"{"pending":{"syncedAt":"2025-03-01","added":[],"updated":[]}}"#).unwrap();
+        assert!(mods_workshop_updates(&ctx).is_null());
+        // populated pending: kind forcing, insecure image dropped, missing id skipped
+        std::fs::write(
+            ud.join("workshop-seen.json"),
+            r#"{"pending":{"syncedAt":"2025-03-01","added":[
+                {"id":1,"name":"LuaMod","kind":"lua","imageUrl":"https://img/x.png"},
+                {"id":2,"name":"Insecure","kind":"custom","imageUrl":"http://img/x.png"},
+                {"name":"NoId"}
+            ],"updated":[]}}"#,
+        )
+        .unwrap();
+        let out = mods_workshop_updates(&ctx);
+        assert!(!out.is_null());
+        assert_eq!(out["syncedAt"], "2025-03-01");
+        let added = out["added"].as_array().unwrap();
+        assert_eq!(added.len(), 2);
+        // entry 1: lua kind preserved, https image kept
+        assert_eq!(added[0]["kind"], "lua");
+        assert_eq!(added[0]["imageUrl"], "https://img/x.png");
+        // entry 2: non-lua kind forced to 3dmigoto, insecure imageUrl absent
+        assert_eq!(added[1]["kind"], "3dmigoto");
+        assert!(added[1].get("imageUrl").is_none());
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn everlight_config_and_workshop_auto_download_paths() {
+        // everlight_config with no game: fixed defaults
+        let ud = crate::testutil::unique_dir("ws-everlight");
+        let ctx = ctx_for(&ud);
+        let out = everlight_config(&ctx);
+        assert_eq!(out, json!({"installed": false, "luaScripting": false, "thirdPartyModules": true}));
+
+        // with a fake bin dir: dbghelp.dll present + security section parsed
+        let bin = ud.join("bin");
+        let cfgdir = bin.join("Everlight").join("Configuration");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        std::fs::write(bin.join("dbghelp.dll"), b"x").unwrap();
+        std::fs::write(cfgdir.join("Everlight.cfg"), "[security]\r\nlua_scripting = true\r\nthird_party_modules = false\r\n").unwrap();
+        let ctx = Ctx {
+            user_data: ud.clone(),
+            game: Some(crate::game::GameLayout {
+                root: ud.clone(),
+                exe: bin.join("game.exe"),
+                bin_dir: bin.clone(),
+                launcher: None,
+            }),
+        };
+        let out = everlight_config(&ctx);
+        assert_eq!(out["installed"], true);
+        assert_eq!(out["luaScripting"], true);
+        assert_eq!(out["thirdPartyModules"], false);
+
+        // auto-download with empty cache: ok:true, total:0
+        let ctx2 = ctx_for(&ud);
+        let out = workshop_auto_download(&ctx2, &json!({}));
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["total"], 0);
+
+        // cache item installed at the same version: nothing needed -> ok:true total:0
+        std::fs::write(
+            ud.join("silver-workshop-cache.json"),
+            r#"{"items":[{"id":1,"gbModUrl":"https://gamebanana.com/mods/777","version":"1.0","updatedAt":"2025-01-01"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ud.join("silver-workshop-installed.json"), r#"{"1":{"version":"1.0","updatedAt":"2025-01-01"}}"#).unwrap();
+        let out = workshop_auto_download(&ctx2, &json!({}));
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["total"], 0);
+
+        // same cache without the installed record: candidate exists -> unsupported
+        std::fs::remove_file(ud.join("silver-workshop-installed.json")).unwrap();
+        let out = workshop_auto_download(&ctx2, &json!({}));
+        assert_eq!(out["ok"], false);
+        assert_eq!(out["error"]["code"], "unsupported");
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+}

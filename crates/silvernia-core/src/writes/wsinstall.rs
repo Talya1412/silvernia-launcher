@@ -7,7 +7,6 @@
 use super::engine::{effective_library, live_installed, WriteEnv};
 use super::queue::iso_now;
 use super::{read_json, write_json};
-use crate::mods::tiimport as _tiimport;
 use crate::mods::tiops::TiEnv;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -225,7 +224,7 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     let cleanup = |archive: &Path, dl: &Value| {
         let _ = std::fs::remove_file(archive);
         if let Some(fp) = dl.get("filePath").and_then(|v| v.as_str()) {
-            if PathBuf::from(fp) != archive {
+            if Path::new(fp) != archive {
                 let _ = std::fs::remove_file(fp);
             }
         }
@@ -238,10 +237,10 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     if let Some(pl) = prev_live {
         let ext = archive_path.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default();
         let wanted = archive_path.with_file_name(format!("{}{}", pl.name, ext));
-        if wanted.to_string_lossy().to_lowercase() != archive_path.to_string_lossy().to_lowercase() {
-            if std::fs::rename(&archive_path, &wanted).is_ok() {
-                archive_path = wanted;
-            }
+        if wanted.to_string_lossy().to_lowercase() != archive_path.to_string_lossy().to_lowercase()
+            && std::fs::rename(&archive_path, &wanted).is_ok()
+        {
+            archive_path = wanted;
         }
     }
 
@@ -296,7 +295,7 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
             };
             let stem = src.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
             let stem = if is_raw_pak { stem } else { src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default() };
-            let res = ti.import(&[src.clone()], &stem, "", Some("replace"), true);
+            let res = ti.import(std::slice::from_ref(&src), &stem, "", Some("replace"), true);
             if let Some(rd) = raw_dir {
                 let _ = std::fs::remove_dir_all(&rd);
             }
@@ -387,11 +386,10 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     }
 
     // auto-enable
-    let mut now_enabled = false;
     let mut auto_enable_err = String::new();
     let mut queued_toggle = false;
     let cur = super::engine::scan_items(env).into_iter().find(|x| x.name == inst_name);
-    now_enabled = cur.as_ref().map(|c| c.enabled).unwrap_or(false);
+    let mut now_enabled = cur.as_ref().map(|c| c.enabled).unwrap_or(false);
     if auto_enable {
         if game_running {
             // queue the enable for game exit

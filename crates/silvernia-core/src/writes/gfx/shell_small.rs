@@ -2,7 +2,7 @@
 //! (not the toolbox core class): launch-args, fps-osd, proxy-dll.
 //! Electron throws plain Errors here; the port returns the __spInvokeError
 //! sentinel with `Error: <text>` so the shim raises the same rejection string.
-use super::settings::{ha, ie, se};
+use super::settings::{ha, ie};
 use crate::writes::engine::WriteEnv;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ pub fn launch_args_set(_env: &WriteEnv, raw: &str) -> Value {
     // zod: string().max(300) — validated by the dispatch layer upstream;
     // here mirror the rejection for oversized input.
     if raw.chars().count() > 300 {
-        return invoke_err(&format!("String must contain at most 300 character(s)"));
+        return invoke_err("String must contain at most 300 character(s)");
     }
     let clean = sanitize_args(raw);
     let sp = mgr_settings_path();
@@ -173,7 +173,7 @@ fn fps_read_state(ini_text: &str) -> Value {
         "textAlpha": alpha,
         "keyFps": fps_norm_key(&g("INPUT", "KeyFPS").unwrap_or_default(), "0,0,0,0"),
         "keyFrametime": fps_norm_key(&g("INPUT", "KeyFrametime").unwrap_or_default(), "0,0,0,0"),
-        "presetPath": g("GENERAL", "PresetPath").unwrap_or_default().rsplit(|c: char| c == '/' || c == '\u{5c}').next().unwrap_or("").to_string(),
+        "presetPath": g("GENERAL", "PresetPath").unwrap_or_default().rsplit(['/', '\u{5c}']).next().unwrap_or("").to_string(),
     })
 }
 
@@ -439,11 +439,12 @@ pub fn gemini_key_set(env: &WriteEnv, raw: &Value) -> Value {
     let fp = env.user_data.join("gemini-api-key.txt");
     if k.is_empty() {
         let _ = std::fs::remove_file(&fp);
+        crate::translate::clear_cache();
         return json!({"ok": true, "hasKey": false});
     }
     let ws = k.chars().any(|c| c.is_whitespace());
     let len = k.encode_utf16().count();
-    if ws || len < 16 || len > 200 {
+    if ws || !(16..=200).contains(&len) {
         return sentinel_err("API key Gemini không hợp lệ.");
     }
     if let Some(parent) = fp.parent() {
@@ -452,6 +453,7 @@ pub fn gemini_key_set(env: &WriteEnv, raw: &Value) -> Value {
     if std::fs::write(&fp, k.as_bytes()).is_err() {
         return sentinel_err("API key Gemini không hợp lệ.");
     }
+    crate::translate::clear_cache();
     json!({"ok": true, "hasKey": true})
 }
 

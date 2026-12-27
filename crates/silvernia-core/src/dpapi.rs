@@ -97,3 +97,36 @@ pub fn available() -> bool {
     let b64 = b64_encode(&enc);
     matches!(decrypt_base64(&b64), Some(s) if s.as_bytes() == probe)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b64_encode_decode_roundtrip_and_padding() {
+        // rfc4648 test vectors for the padding branches
+        assert_eq!(b64_encode(b""), "");
+        assert_eq!(b64_encode(b"f"), "Zg==");
+        assert_eq!(b64_encode(b"fo"), "Zm8=");
+        assert_eq!(b64_encode(b"foo"), "Zm9v");
+        assert_eq!(b64_encode(b"Hello"), "SGVsbG8=");
+        // decoder handles padded input and skips non-alphabet bytes
+        assert_eq!(b64_decode("SGVsbG8="), Some(b"Hello".to_vec()));
+        assert_eq!(b64_decode("SGVs\nbG8="), Some(b"Hello".to_vec()));
+        // roundtrip arbitrary bytes
+        let raw: Vec<u8> = (0u8..=255).collect();
+        assert_eq!(b64_decode(&b64_encode(&raw)), Some(raw));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn dpapi_encrypt_decrypt_roundtrip_and_available() {
+        // dpapi probe roundtrip works on windows
+        assert!(available());
+        let enc = encrypt_base64(b"secret-token-123").expect("encrypts");
+        assert_ne!(enc, "secret-token-123");
+        assert_eq!(decrypt_base64(&enc).as_deref(), Some("secret-token-123"));
+        // a base64 blob that is not dpapi ciphertext fails decryption
+        assert!(decrypt_base64(&b64_encode(b"not-dpapi")).is_none());
+    }
+}

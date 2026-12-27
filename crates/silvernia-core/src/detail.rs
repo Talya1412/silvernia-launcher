@@ -934,6 +934,18 @@ pub fn workshop_comments(ctx: &Ctx, mod_id: u64, page: u64, origin: bool) -> Res
     }))
 }
 
+pub fn iso_format_pub(secs: i64, millis: u32) -> String {
+    iso_format(secs, millis)
+}
+
+pub fn local_civil_to_epoch_pub(y: i64, mo: u32, d: u32, hh: i64, mm: i64, ss: i64) -> Option<i64> {
+    local_civil_to_epoch(y, mo, d, hh, mm, ss)
+}
+
+pub fn parse_iso_pub(s: &str) -> Option<(i64, u32)> {
+    parse_iso(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,16 +1038,4 @@ mod tests {
         assert_eq!(wd_text(&v), "line1\nline2\nline3");
         assert_eq!(wd_plain_html(&json!("a<b>\nc")), "a&lt;b&gt;<br>c");
     }
-}
-
-pub fn iso_format_pub(secs: i64, millis: u32) -> String {
-    iso_format(secs, millis)
-}
-
-pub fn local_civil_to_epoch_pub(y: i64, mo: u32, d: u32, hh: i64, mm: i64, ss: i64) -> Option<i64> {
-    local_civil_to_epoch(y, mo, d, hh, mm, ss)
-}
-
-pub fn parse_iso_pub(s: &str) -> Option<(i64, u32)> {
-    parse_iso(s)
 }

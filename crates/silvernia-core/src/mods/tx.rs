@@ -188,7 +188,7 @@ fn point_fail(fault: &dyn TxFault, point: &str) -> ModsResult<()> {
 }
 
 thread_local! {
-    static FORCE_XVOL: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static FORCE_XVOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// test hook: pretend every move is cross-volume so the verified copy path runs.
@@ -226,14 +226,25 @@ fn verify_tree_equal(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 fn walkdir(root: &Path) -> std::io::Result<Vec<PathBuf>> {
+    const MAX_DEPTH: usize = 64;
+    if super::is_reparse_point(root) {
+        return Err(std::io::Error::other(format!("reparse point rejected: {}", root.display())));
+    }
     let mut out = vec![];
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if depth >= MAX_DEPTH {
+            return Err(std::io::Error::other(format!("directory depth limit exceeded: {}", d.display())));
+        }
         for ent in std::fs::read_dir(&d)? {
             let ent = ent?;
             let p = ent.path();
-            if p.is_dir() {
-                stack.push(p.clone());
+            let meta = std::fs::symlink_metadata(&p)?;
+            if meta.file_type().is_symlink() || super::is_reparse_point(&p) {
+                return Err(std::io::Error::other(format!("symlink/reparse point rejected: {}", p.display())));
+            }
+            if meta.is_dir() {
+                stack.push((p.clone(), depth + 1));
             }
             out.push(p);
         }
@@ -518,6 +529,10 @@ fn execute_ops(run: &TxRun, journal_path: &Path, backup_root: &Path, ops: &[FsOp
 }
 
 pub fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
+    const MAX_DEPTH: usize = 64;
+    if super::is_reparse_point(src) {
+        return Err(ModsError::Unsafe(format!("refusing to copy reparse point: {}", src.display())));
+    }
     // never copy a tree into itself or its own descendant (backup-root misplacement
     // would otherwise recurse until the stack or disk dies)
     let src_c = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
@@ -526,14 +541,25 @@ pub fn copy_dir_into(src: &Path, dst: &Path) -> ModsResult<()> {
         return Err(ModsError::Unsafe(format!("refusing recursive copy: {} into {}", src.display(), dst.display())));
     }
     std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let p = e.path();
-        let t = dst.join(e.file_name());
-        if p.is_dir() {
-            copy_dir_into(&p, &t)?;
-        } else {
-            std::fs::copy(&p, &t)?;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0usize)];
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth >= MAX_DEPTH {
+            return Err(ModsError::Unsafe(format!("directory depth limit exceeded: {}", cur_src.display())));
+        }
+        for e in std::fs::read_dir(&cur_src)? {
+            let e = e?;
+            let p = e.path();
+            let meta = std::fs::symlink_metadata(&p)?;
+            if meta.file_type().is_symlink() || super::is_reparse_point(&p) {
+                return Err(ModsError::Unsafe(format!("refusing to copy symlink/reparse point: {}", p.display())));
+            }
+            let t = cur_dst.join(e.file_name());
+            if meta.is_dir() {
+                std::fs::create_dir_all(&t)?;
+                stack.push((p, t, depth + 1));
+            } else {
+                std::fs::copy(&p, &t)?;
+            }
         }
     }
     Ok(())
@@ -1027,6 +1053,38 @@ mod tx_move_rollback_tests {
         assert!(r.is_ok(), "{:?}", r);
         assert!(!target.exists(), "target consumed");
         assert_eq!(std::fs::read(from.join("f.pak")).unwrap(), b"moved-dir-bytes");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn copy_dir_into_and_walkdir_reject_windows_junction() {
+        let base = crate::testutil::unique_dir("tx_junc");
+        let src = base.join("src");
+        let outside = base.join("outside");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        std::fs::write(src.join("ok.txt"), b"ok").unwrap();
+        let junc = src.join("link");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        // copy_dir_into must refuse, never descend the junction
+        let r = copy_dir_into(&src, &dst);
+        assert!(matches!(r, Err(ModsError::Unsafe(_))), "copy_dir_into -> Unsafe, got: {:?}", r);
+        assert!(!dst.join("link").join("secret.txt").exists(), "junction contents never copied");
+        // walkdir must error on the reparse point too
+        assert!(walkdir(&src).is_err(), "walkdir must reject junction");
+        let _ = std::fs::remove_dir(&junc);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

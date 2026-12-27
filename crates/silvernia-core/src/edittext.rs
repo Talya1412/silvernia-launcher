@@ -86,27 +86,30 @@ pub fn read_text_for_edit(path: &Path) -> Result<Option<EditText>, EditReadError
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(EditReadError::Io(e)),
     };
-    let crlf = bytes.windows(2).any(|w| w == b"\r\n") || bytes.windows(4).any(|w| w == [b'\r', 0, b'\n', 0]);
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    // decode first, then detect the newline style on the *text* — scanning raw
+    // bytes both misses UTF-16BE CRLF and false-positives on code units whose
+    // bytes happen to contain 0x0D 0x0A.
+    let (encoding, text) = if bytes.starts_with(&[0xFF, 0xFE]) {
         if bytes[2..].len() % 2 != 0 {
             return Err(EditReadError::Undecodable);
         }
-        return Ok(Some(EditText { encoding: EditEncoding::Utf16Le, text: decode_utf16(units)?, crlf }));
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        (EditEncoding::Utf16Le, decode_utf16(units)?)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
         if bytes[2..].len() % 2 != 0 {
             return Err(EditReadError::Undecodable);
         }
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-        return Ok(Some(EditText { encoding: EditEncoding::Utf16Be, text: decode_utf16(units)?, crlf }));
-    }
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        (EditEncoding::Utf16Be, decode_utf16(units)?)
+    } else if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         let text = String::from_utf8(bytes[3..].to_vec()).map_err(|_| EditReadError::Undecodable)?;
-        return Ok(Some(EditText { encoding: EditEncoding::Utf8Bom, text, crlf }));
-    }
-    let text = String::from_utf8(bytes).map_err(|_| EditReadError::Undecodable)?;
-    Ok(Some(EditText { encoding: EditEncoding::Utf8, text, crlf }))
+        (EditEncoding::Utf8Bom, text)
+    } else {
+        let text = String::from_utf8(bytes).map_err(|_| EditReadError::Undecodable)?;
+        (EditEncoding::Utf8, text)
+    };
+    let crlf = text.contains("\r\n");
+    Ok(Some(EditText { encoding, text, crlf }))
 }
 
 #[cfg(test)]
@@ -161,7 +164,7 @@ mod tests {
     fn invalid_bytes_refuse() {
         let d = tmpdir("et-bad");
         let p = d.join("bad.ini");
-        std::fs::write(&p, &[0xFF, 0x30, 0x80, 0x81, 0xFE, 0x11]).unwrap();
+        std::fs::write(&p, [0xFF, 0x30, 0x80, 0x81, 0xFE, 0x11]).unwrap();
         // no BOM pair at start (FF 30 is not FF FE) and invalid utf8 → refuse
         match read_text_for_edit(&p) {
             Err(EditReadError::Undecodable) => {}
@@ -179,5 +182,43 @@ mod tests {
             Err(EditReadError::Io(_)) => {}
             other => panic!("expected io error, got {:?}", other.map(|o| o.map(|e| e.encoding))),
         }
+    }
+
+    #[test]
+    fn utf16be_roundtrip_and_crlf_detection() {
+        let d = tmpdir("et-u16be");
+        let p = d.join("be.ini");
+        let mut bytes = vec![0xFE, 0xFF];
+        for u in "[S]\r\nK=\u{503C}\r\n".encode_utf16() {
+            bytes.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&p, &bytes).unwrap();
+        let et = read_text_for_edit(&p).unwrap().unwrap();
+        assert_eq!(et.encoding, EditEncoding::Utf16Be);
+        assert!(et.crlf, "UTF-16BE CRLF must be detected from decoded text");
+        assert_eq!(et.text, "[S]\r\nK=\u{503C}\r\n");
+        assert_eq!(et.roundtrip_bytes(), bytes);
+        let out = et.encode("[S]\r\nK=2\r\n");
+        assert_eq!(&out[..2], &[0xFE, 0xFF]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn utf16_rejects_odd_length_and_lone_surrogate() {
+        let d = tmpdir("et-u16bad");
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("odd_le.ini", vec![0xFF, 0xFE, b'A']),
+            ("odd_be.ini", vec![0xFE, 0xFF, 0x00]),
+            ("surrogate.ini", vec![0xFF, 0xFE, 0x00, 0xD8]),
+        ];
+        for (name, raw) in cases {
+            let p = d.join(name);
+            std::fs::write(&p, &raw).unwrap();
+            assert!(
+                matches!(read_text_for_edit(&p), Err(EditReadError::Undecodable)),
+                "{name} must be rejected as undecodable"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

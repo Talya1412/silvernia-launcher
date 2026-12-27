@@ -10,13 +10,97 @@ mod workshop;
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const SFX_MAGIC: &[u8; 8] = b"SP174SFX";
 
+/// Bounds for SFX payload extraction: anti decompression-bomb / flooding caps.
+const SFX_MAX_ENTRIES: usize = 20_000;
+const SFX_MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn unpack_entry_guarded<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    out_dir: &Path,
+    total_bytes: &mut u64,
+    max_bytes: u64,
+) -> Result<(), String> {
+    use std::path::Component;
+    let et = entry.header().entry_type();
+    let p = entry
+        .path()
+        .map_err(|e| format!("tar entry path unreadable: {}", e))?;
+    if et.is_symlink() || et.is_hard_link() {
+        return Err(format!(
+            "tar symlink/hardlink entry rejected: {}",
+            p.display()
+        ));
+    }
+    if !et.is_file() && !et.is_dir() {
+        return Err(format!(
+            "unsupported tar entry type rejected: {}",
+            p.display()
+        ));
+    }
+    let mut rel = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(c) => rel.push(c),
+            Component::CurDir => {}
+            _ => return Err(format!("unsafe tar path rejected: {}", p.display())),
+        }
+    }
+    if rel.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let dest = out_dir.join(&rel);
+    if et.is_dir() {
+        fs::create_dir_all(&dest).map_err(|e| format!("tar mkdir failed: {}", e))?;
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("tar mkdir failed: {}", e))?;
+    }
+    let remaining = max_bytes.saturating_sub(*total_bytes);
+    let size = entry.header().size().map_err(|e| e.to_string())?;
+    if size > remaining {
+        return Err("tar unpacked-size limit exceeded".to_string());
+    }
+    let mut out_f = File::create(&dest).map_err(|e| format!("tar create failed: {}", e))?;
+    let mut limited = (&mut *entry).take(remaining.saturating_add(1));
+    let copied = io::copy(&mut limited, &mut out_f).map_err(|e| format!("tar write failed: {}", e))?;
+    drop(out_f);
+    if copied > remaining {
+        let _ = fs::remove_file(&dest);
+        return Err("tar unpacked-size limit exceeded".to_string());
+    }
+    *total_bytes = total_bytes.saturating_add(copied);
+    Ok(())
+}
+
+fn unpack_tar_safe<R: Read>(
+    reader: R,
+    out_dir: &Path,
+    max_entries: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let mut ar = tar::Archive::new(reader);
+    let mut count: usize = 0;
+    let mut total_bytes: u64 = 0;
+    let entries = ar.entries().map_err(|e| format!("tar read failed: {}", e))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| format!("tar read failed: {}", e))?;
+        count = count.saturating_add(1);
+        if count > max_entries {
+            return Err("tar max entries exceeded".to_string());
+        }
+        unpack_entry_guarded(&mut entry, out_dir, &mut total_bytes, max_bytes)?;
+    }
+    Ok(())
 }
 
 fn pack_sfx(stub_path: &Path, src_dir: &Path, out_exe: &Path, zstd_level: i32) -> Result<String, String> {
@@ -97,15 +181,14 @@ fn extract_sfx(exe_path: &Path, out_dir: &Path) -> Result<String, String> {
     }
     let offset = u64::from_le_bytes(trailer[0..8].try_into().unwrap());
     let len = u64::from_le_bytes(trailer[8..16].try_into().unwrap());
-    if offset + len + TRAILER_LEN != total {
+    if offset.checked_add(len).and_then(|s| s.checked_add(TRAILER_LEN)) != Some(total) {
         return Err("Corrupted SFX payload bounds.".into());
     }
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     let limited = f.take(len);
     let dec = zstd::stream::read::Decoder::new(limited).map_err(|e| format!("zstd init failed: {}", e))?;
-    let mut ar = tar::Archive::new(dec);
-    ar.unpack(out_dir).map_err(|e| format!("tar unpack failed: {}", e))?;
+    unpack_tar_safe(dec, out_dir, SFX_MAX_ENTRIES, SFX_MAX_UNPACKED)?;
     Ok(serde_json::json!({ "ok": true, "exe": exe_path.to_string_lossy(), "out_dir": out_dir.to_string_lossy(), "archive_bytes": len }).to_string())
 }
 
@@ -282,5 +365,204 @@ fn main() {
             let _ = writeln!(io::stderr(), "{}", err);
             std::process::exit(1);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tdir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "silvernia-hm-test-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos,
+            CTR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn arg_val_extracts_flag_value_or_none() {
+        let args: Vec<String> = ["sp-helper", "--game-dir", "C:\\Game", "--lonely"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(arg_val(&args, "--game-dir").as_deref(), Some("C:\\Game"));
+        assert_eq!(arg_val(&args, "--missing"), None);
+        assert_eq!(arg_val(&args, "--lonely"), None);
+    }
+
+    #[test]
+    fn pack_sfx_and_extract_sfx_roundtrip_preserves_files() {
+        let dir = tdir("sfx_rt");
+        let stub = dir.join("stub.exe");
+        fs::write(&stub, b"MZ-stub-16-bytes").unwrap(); // exactly 16 bytes
+
+        let src = dir.join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("root.bin"), [1u8, 2, 3, 4]).unwrap();
+        fs::write(src.join("sub").join("hello.txt"), b"hello sfx").unwrap();
+
+        let out_exe = dir.join("out.exe");
+        let packed = pack_sfx(&stub, &src, &out_exe, 1).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&packed).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["stub_bytes"].as_u64().unwrap(), 16);
+        let ab = v["archive_bytes"].as_u64().unwrap();
+        assert!(ab > 0);
+        assert_eq!(v["total_bytes"].as_u64().unwrap(), 16 + ab + 56);
+
+        let extracted = dir.join("extracted");
+        let unpacked = extract_sfx(&out_exe, &extracted).unwrap();
+        let u: serde_json::Value = serde_json::from_str(&unpacked).unwrap();
+        assert_eq!(u["ok"], true);
+        assert_eq!(u["archive_bytes"].as_u64().unwrap(), ab);
+
+        assert_eq!(fs::read(extracted.join("root.bin")).unwrap(), [1u8, 2, 3, 4]);
+        assert_eq!(fs::read(extracted.join("sub").join("hello.txt")).unwrap(), b"hello sfx");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_sfx_rejects_short_bad_magic_and_bad_bounds() {
+        let dir = tdir("sfx_err");
+
+        // Short file
+        let short = dir.join("short.exe");
+        fs::write(&short, vec![0u8; 10]).unwrap();
+        let err = extract_sfx(&short, &dir.join("o1")).unwrap_err();
+        assert!(err.contains("too small"), "short: {}", err);
+
+        // Bad magic
+        let badmagic = dir.join("badmagic.exe");
+        fs::write(&badmagic, vec![0u8; 56]).unwrap();
+        let err = extract_sfx(&badmagic, &dir.join("o2")).unwrap_err();
+        assert!(err.contains("magic"), "magic: {}", err);
+
+        // Bad bounds: valid magic but len inconsistent with total
+        let badbounds = dir.join("badbounds.exe");
+        let mut buf = [0u8; 56];
+        buf[0..8].copy_from_slice(&0u64.to_le_bytes()); // offset 0
+        buf[8..16].copy_from_slice(&99u64.to_le_bytes()); // len 99 -> 0+99+56 != 56
+        buf[48..56].copy_from_slice(SFX_MAGIC);
+        fs::write(&badbounds, buf).unwrap();
+        let err = extract_sfx(&badbounds, &dir.join("o3")).unwrap_err();
+        assert!(err.contains("bounds"), "bounds: {}", err);
+
+        // Overflow wrap-around: offset near u64::MAX makes naive offset+len+TRAILER_LEN
+        // wrap back to `total`. Without checked_add this panics (debug) or bypasses
+        // the bounds check (release). Must be rejected as corrupt bounds.
+        let wrap = dir.join("wrap.exe");
+        let mut wbuf = [0u8; 56];
+        wbuf[0..8].copy_from_slice(&(u64::MAX - 55).to_le_bytes()); // offset
+        wbuf[8..16].copy_from_slice(&56u64.to_le_bytes()); // len
+        wbuf[48..56].copy_from_slice(SFX_MAGIC);
+        fs::write(&wrap, wbuf).unwrap();
+        let err = extract_sfx(&wrap, &dir.join("o4")).unwrap_err();
+        assert!(err.contains("bounds"), "overflow bounds: {}", err);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn build_tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut buf);
+            for &(path, data) in entries {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(data.len() as u64);
+                h.set_entry_type(tar::EntryType::Regular);
+                h.set_cksum();
+                b.append_data(&mut h, path, data).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        buf
+    }
+
+    fn build_symlink_tar_bytes() -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut b = tar::Builder::new(&mut buf);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_cksum();
+            b.append_data(&mut h, "evil-link", io::empty()).unwrap();
+            b.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn unpack_tar_safe_rejects_symlink_and_enforces_byte_and_entry_limits() {
+        let dir = tdir("tar_safe");
+
+        // (a) symlink entries are rejected outright
+        let out_a = dir.join("out_a");
+        fs::create_dir_all(&out_a).unwrap();
+        let err = unpack_tar_safe(
+            io::Cursor::new(build_symlink_tar_bytes()),
+            &out_a,
+            SFX_MAX_ENTRIES,
+            SFX_MAX_UNPACKED,
+        )
+        .unwrap_err();
+        assert!(err.contains("symlink"), "symlink err: {}", err);
+
+        // (b) byte cap: 64-byte file with a 32-byte cap errors and leaves no partial file
+        let payload = vec![7u8; 64];
+        let tar_bytes = build_tar_bytes(&[("big.bin", &payload)]);
+        let out_b = dir.join("out_b");
+        fs::create_dir_all(&out_b).unwrap();
+        let err = unpack_tar_safe(io::Cursor::new(tar_bytes), &out_b, 10, 32).unwrap_err();
+        assert!(err.contains("limit"), "byte cap err: {}", err);
+        assert!(!out_b.join("big.bin").exists(), "partial file must be deleted");
+
+        // (c) entry cap: 3 small files with max_entries=2 errors
+        let three = build_tar_bytes(&[("a.txt", b"a"), ("b.txt", b"b"), ("c.txt", b"c")]);
+        let out_c = dir.join("out_c");
+        fs::create_dir_all(&out_c).unwrap();
+        let err = unpack_tar_safe(io::Cursor::new(three), &out_c, 2, 1024).unwrap_err();
+        assert!(err.contains("max entries"), "entry cap err: {}", err);
+
+        // (d) traversal paths rejected (hand-crafted header: Builder::append_data
+        // refuses `..` paths itself, so write the raw tar record directly)
+        let mut evil = Vec::new();
+        {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(1);
+            h.set_entry_type(tar::EntryType::Regular);
+            h.as_mut_bytes()[0..13].copy_from_slice(b"../escape.txt");
+            h.set_cksum();
+            evil.extend_from_slice(h.as_bytes());
+            evil.extend_from_slice(b"x");
+            evil.extend(std::iter::repeat_n(0u8, 511)); // pad to 512-byte record
+            evil.extend(std::iter::repeat_n(0u8, 1024)); // two zero blocks = EOF
+        }
+        let out_d = dir.join("out_d");
+        fs::create_dir_all(&out_d).unwrap();
+        let err = unpack_tar_safe(io::Cursor::new(evil), &out_d, 10, 1024).unwrap_err();
+        assert!(err.contains("unsafe tar path"), "traversal err: {}", err);
+
+        // (e) valid archive still unpacks byte-exact
+        let good = build_tar_bytes(&[("sub/ok.txt", b"fine")]);
+        let out_e = dir.join("out_e");
+        fs::create_dir_all(&out_e).unwrap();
+        unpack_tar_safe(io::Cursor::new(good), &out_e, 10, 1024).unwrap();
+        assert_eq!(fs::read(out_e.join("sub").join("ok.txt")).unwrap(), b"fine");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

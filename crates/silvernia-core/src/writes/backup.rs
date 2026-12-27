@@ -225,7 +225,12 @@ where
     let mut verified: Vec<(String, String, Vec<u8>)> = Vec::new();
     for f in files {
         let rel = f.get("rel").and_then(|v| v.as_str()).unwrap_or("");
-        let fp = dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        // reject manifest rel paths that escape the snapshot directory
+        let safe_rel = match crate::mods::sanitize_rel(rel) {
+            Ok(p) => p,
+            Err(_) => return super::err_vi(&format!("Đường dẫn tệp sao lưu không hợp lệ: {}", rel)),
+        };
+        let fp = dir.join(&safe_rel);
         let buf = match std::fs::read(&fp) {
             Ok(b) => b,
             Err(_) => return super::err_vi(&format!("Thiếu tệp trong bản sao lưu: {}", rel)),
@@ -376,5 +381,32 @@ mod tests {
         assert!(!backup_id_is_valid("backup-"));
         assert!(!backup_id_is_valid("backup-../../../etc"));
         assert!(!backup_id_is_valid("xbackup-20240101"));
+    }
+
+    #[test]
+    fn restore_rejects_manifest_path_traversal() {
+        let (dir, ctx) = tctx();
+        let mf = create(&ctx, "t", vec![]).unwrap();
+        let id = mf["id"].as_str().unwrap().to_string();
+        // plant a secret OUTSIDE the snapshot and point the Engine.ini entry at it
+        let secret = dir.join("secret.ini");
+        std::fs::write(&secret, b"TOP_SECRET").unwrap();
+        let mpath = backup_root(&ctx).join(&id).join("manifest.json");
+        let mut mval: Value = serde_json::from_str(&std::fs::read_to_string(&mpath).unwrap()).unwrap();
+        if let Some(files) = mval.get_mut("files").and_then(|v| v.as_array_mut()) {
+            for f in files.iter_mut() {
+                if f.get("key").and_then(|v| v.as_str()) == Some("engine") {
+                    f["rel"] = serde_json::json!("../../../secret.ini");
+                    f["sha256"] = serde_json::json!(sha256_hex(b"TOP_SECRET"));
+                }
+            }
+        }
+        std::fs::write(&mpath, serde_json::to_string(&mval).unwrap()).unwrap();
+        let engine = ctx.game.as_ref().unwrap().root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient").join("Engine.ini");
+        std::fs::write(&engine, b"live_untouched").unwrap();
+        let res = backup_restore(&ctx, &json!({"id": id}), false, vec![], |_, _| {}, Vec::new);
+        assert_eq!(res["ok"], false, "traversal rel must be rejected: {}", res);
+        assert_eq!(std::fs::read(&engine).unwrap(), b"live_untouched", "live file never overwritten");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -255,7 +255,7 @@ pub fn nq(
             out.copied += 1;
         }
         c += 1;
-        if c % 50 == 0 {
+        if c.is_multiple_of(50) {
             progress(c, total);
             jt(bin_dir, &a)?;
         }
@@ -302,7 +302,7 @@ pub fn nq(
         }
         obj_user(&mut a).insert(d, json!(sha));
         c += 1;
-        if c % 50 == 0 {
+        if c.is_multiple_of(50) {
             progress(c, total);
         }
     }

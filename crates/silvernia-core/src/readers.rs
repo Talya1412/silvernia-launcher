@@ -267,11 +267,20 @@ pub fn workshop_has_nexus_key(ctx: &Ctx) -> Value {
     json!(has)
 }
 
+/// Electron `_suReadPrefs` (main_full.cjs @1670257): silvernia-update.json in
+/// userData; autoCheck defaults true (only an explicit `false` disables),
+/// autoDownload defaults false; missing or corrupt file yields the defaults.
 pub fn app_update_prefs_get(ctx: &Ctx) -> Value {
-    let cfg = crate::config::Config::load(&ctx.silver_dir());
-    let auto_check = cfg.get("updateAutoCheck").and_then(|v| v.as_bool()).unwrap_or(true);
-    let auto_download = cfg.get("updateAutoDownload").and_then(|v| v.as_bool()).unwrap_or(false);
-    json!({"autoCheck": auto_check, "autoDownload": auto_download})
+    let fp = ctx.user_data.join("silvernia-update.json");
+    let parsed = std::fs::read_to_string(&fp).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    match parsed {
+        Some(j) => {
+            let auto_check = j.get("autoCheck").and_then(|v| v.as_bool()).unwrap_or(true);
+            let auto_download = j.get("autoDownload").and_then(|v| v.as_bool()).unwrap_or(false);
+            json!({"autoCheck": auto_check, "autoDownload": auto_download})
+        }
+        None => json!({"autoCheck": true, "autoDownload": false}),
+    }
 }
 
 pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {

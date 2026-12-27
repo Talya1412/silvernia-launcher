@@ -66,11 +66,11 @@ fn check_limits(entries: &[Entry]) -> ModsResult<()> {
     if entries.len() > MAX_ENTRIES {
         return Err(ModsError::TooLarge(format!("{} entries exceeds {}", entries.len(), MAX_ENTRIES)));
     }
-    let total: u64 = entries.iter().filter(|e| !e.dir).map(|e| e.size).sum();
+    let total: u64 = entries.iter().filter(|e| !e.dir).fold(0u64, |acc, e| acc.saturating_add(e.size));
     if total > MAX_UNPACKED {
         return Err(ModsError::TooLarge(format!("{} bytes unpacked exceeds limit", total)));
     }
-    let compressed: u64 = entries.iter().filter(|e| !e.dir).map(|e| e.compressed).sum();
+    let compressed: u64 = entries.iter().filter(|e| !e.dir).fold(0u64, |acc, e| acc.saturating_add(e.compressed));
     if compressed > 0 && total / compressed.max(1) > MAX_RATIO && total > 1024 * 1024 {
         return Err(ModsError::Unsafe(format!("compression ratio {} exceeds guard", total / compressed.max(1))));
     }
@@ -81,16 +81,23 @@ fn list_zip(path: &Path) -> ModsResult<Listing> {
     let f = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(f).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
     let mut entries = vec![];
-    let mut encrypted = false;
     for i in 0..zip.len() {
-        let zf = zip.by_index(i).map_err(|e| ModsError::Invalid(format!("zip entry: {}", e)))?;
+        let zf = match zip.by_index(i) {
+            Ok(f) => f,
+            Err(zip::result::ZipError::UnsupportedArchive(msg))
+                if msg.to_ascii_lowercase().contains("password")
+                    || msg.to_ascii_lowercase().contains("encrypt") =>
+            {
+                return Err(ModsError::Encrypted("zip archive is encrypted".into()));
+            }
+            Err(e) => return Err(ModsError::Invalid(format!("zip entry: {}", e))),
+        };
         let raw = zf.name_raw();
         let name = decode_name(raw, zf.name());
         if zf.is_dir() {
             entries.push(Entry { rel: name, size: 0, compressed: 0, dir: true });
             continue;
         }
-        encrypted = encrypted || zf.enclosed_name().is_none() && false;
         entries.push(Entry {
             rel: name,
             size: zf.size(),
@@ -99,7 +106,7 @@ fn list_zip(path: &Path) -> ModsResult<Listing> {
         });
     }
     check_limits(&entries)?;
-    Ok(Listing { kind: ArchiveKind::Zip, entries, encrypted })
+    Ok(Listing { kind: ArchiveKind::Zip, entries, encrypted: false })
 }
 
 pub fn decode_name(raw: &[u8], lossy: &str) -> String {
@@ -143,7 +150,7 @@ fn sevenz_exe() -> Option<PathBuf> {
 fn list_rar(path: &Path) -> ModsResult<Listing> {
     let exe = sevenz_exe().ok_or_else(|| ModsError::Unsupported("7z.exe not bundled for rar support".into()))?;
     let out = std::process::Command::new(exe)
-        .args(["l", "-slt", "-ba"])
+        .args(["l", "-slt", "-ba", "--"])
         .arg(path)
         .output()
         .map_err(|e| ModsError::Io(e.to_string()))?;
@@ -200,7 +207,7 @@ pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
             let p = e.path();
             let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
             let meta = std::fs::symlink_metadata(&p)?;
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || super::is_reparse_point(&p) {
                 return Err(ModsError::Unsafe(format!("symlink in folder: {}", rel)));
             }
             if meta.is_dir() {
@@ -214,6 +221,9 @@ pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
                     dir: false,
                 });
             }
+            if entries.len() > MAX_ENTRIES {
+                return Err(ModsError::TooLarge(format!("{} entries exceeds limit {}", entries.len(), MAX_ENTRIES)));
+            }
         }
     }
     check_limits(&entries)?;
@@ -221,13 +231,17 @@ pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
 }
 
 pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let safe_rel = super::sanitize_rel(rel)?;
     if source.is_dir() {
-        let src = source.join(rel.replace('/', "\\"));
+        let src = source.join(&safe_rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         std::fs::copy(&src, dest)?;
         return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
     }
     match sniff_kind(source) {
         ArchiveKind::Zip => {
@@ -235,13 +249,21 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
             let mut zip = zip::ZipArchive::new(f).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
             let want = rel.replace('/', "\\").to_lowercase();
             for i in 0..zip.len() {
-                let mut zf = zip.by_index(i).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
+                let zf = zip.by_index(i).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
                 let name = zf.name().replace('/', "\\").to_lowercase();
                 if name == want {
+                    if zf.size() > MAX_UNPACKED {
+                        return Err(ModsError::TooLarge(format!("zip entry {} exceeds limit", rel)));
+                    }
                     use std::io::Read;
-                    let mut buf = Vec::with_capacity(zf.size() as usize);
-                    zf.read_to_end(&mut buf).map_err(|e| ModsError::Io(e.to_string()))?;
-                    std::fs::write(dest, &buf)?;
+                    let mut out_f = std::fs::File::create(dest)?;
+                    let written = std::io::copy(&mut zf.take(MAX_UNPACKED.saturating_add(1)), &mut out_f)
+                        .map_err(|e| ModsError::Io(e.to_string()))?;
+                    drop(out_f);
+                    if written > MAX_UNPACKED {
+                        let _ = std::fs::remove_file(dest);
+                        return Err(ModsError::TooLarge(format!("zip entry {} decompressed past limit", rel)));
+                    }
                     return Ok(());
                 }
             }
@@ -254,25 +276,56 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                 .map_err(|e| ModsError::Invalid(format!("7z: {}", e)))?;
             let want = rel.replace('/', "\\").to_lowercase();
             let want2 = rel.replace('\\', "/").to_lowercase();
-            let mut data: Vec<u8> = vec![];
             let mut found = false;
+            let mut too_large = false;
+            let mut io_err: Option<String> = None;
             reader
                 .for_each_entries(|entry, rdr| {
                     let en = entry.name().replace('/', "\\").to_lowercase();
                     if en == want || entry.name().to_lowercase() == want2 {
-                        let mut buf = vec![];
-                        rdr.read_to_end(&mut buf)?;
-                        data = buf;
-                        found = true;
-                        return Ok(false);
+                        if entry.size() > MAX_UNPACKED {
+                            too_large = true;
+                            return Ok(false);
+                        }
+                        let mut out_f = match std::fs::File::create(dest) {
+                            Ok(f) => f,
+                            Err(e) => {
+                                io_err = Some(e.to_string());
+                                return Ok(false);
+                            }
+                        };
+                        use std::io::Read as _;
+                        match std::io::copy(&mut rdr.take(MAX_UNPACKED.saturating_add(1)), &mut out_f) {
+                            Ok(written) => {
+                                drop(out_f);
+                                if written > MAX_UNPACKED {
+                                    let _ = std::fs::remove_file(dest);
+                                    too_large = true;
+                                    return Ok(false);
+                                }
+                                found = true;
+                                return Ok(false);
+                            }
+                            Err(e) => {
+                                drop(out_f);
+                                let _ = std::fs::remove_file(dest);
+                                io_err = Some(e.to_string());
+                                return Ok(false);
+                            }
+                        }
                     }
                     Ok(true)
                 })
                 .map_err(|e| ModsError::Invalid(format!("7z read: {}", e)))?;
+            if let Some(e) = io_err {
+                return Err(ModsError::Io(e));
+            }
+            if too_large {
+                return Err(ModsError::TooLarge(format!("7z entry {} exceeds limit", rel)));
+            }
             if !found {
                 return Err(ModsError::Invalid(format!("entry not in 7z: {}", rel)));
             }
-            std::fs::write(dest, &data)?;
             Ok(())
         }
         ArchiveKind::Rar => extract_rar_one(source, rel, dest),
@@ -281,28 +334,43 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
 }
 
 fn extract_rar_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
-    let tmp = std::env::temp_dir().join(format!("sln-rar-{}-{}", std::process::id(), rel.len()));
+    let safe_rel = super::sanitize_rel(rel)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("sln-rar-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
+    struct TmpClean(std::path::PathBuf);
+    impl Drop for TmpClean {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = TmpClean(tmp.clone());
     let exe = sevenz_exe().ok_or_else(|| ModsError::Unsupported("7z.exe not bundled for rar".into()))?;
+    let rel_fwd = safe_rel.to_string_lossy().replace('\\', "/");
     let out = std::process::Command::new(&exe)
-        .args(["x", "-y", &format!("-o{}", tmp.display())])
+        .args(["x", "-y", &format!("-o{}", tmp.display()), "--"])
         .arg(source)
-        .arg(rel.replace('\\', "/"))
+        .arg(&rel_fwd)
         .output()
         .map_err(|e| ModsError::Io(e.to_string()))?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&tmp);
         return Err(ModsError::Invalid(format!("7z extract failed: {}", String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>())));
     }
-    let target = rel.replace('/', "\\").to_lowercase();
+    let target = safe_rel.to_string_lossy().replace('/', "\\").to_lowercase();
     let mut found: Option<PathBuf> = None;
     let mut stack = vec![tmp.clone()];
     while let Some(d) = stack.pop() {
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.file_type().is_symlink() || super::is_reparse_point(&p) {
+                    continue;
+                }
+                if meta.is_dir() {
                     stack.push(p);
                 } else if let Ok(r) = p.strip_prefix(&tmp) {
                     if r.to_string_lossy().replace('/', "\\").to_lowercase() == target {
@@ -315,12 +383,207 @@ fn extract_rar_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     match found {
         Some(f) => {
             std::fs::copy(&f, dest)?;
-            let _ = std::fs::remove_dir_all(&tmp);
             Ok(())
         }
-        None => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            Err(ModsError::Invalid(format!("rar entry missing after extract: {}", rel)))
+        None => Err(ModsError::Invalid(format!("rar entry missing after extract: {}", rel))),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn write_bytes(p: &Path, bytes: &[u8]) {
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn sniff_kind_reads_magic_bytes_and_falls_back_to_ext() {
+        let dir = crate::testutil::unique_dir("archive-sniff");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // magic bytes win over extension
+        let zf = dir.join("fake.7z");
+        write_bytes(&zf, &[0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
+        assert!(matches!(sniff_kind(&zf), ArchiveKind::Zip), "zip magic in .7z -> Zip");
+
+        let sz = dir.join("fake.zip");
+        write_bytes(&sz, &[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 0]);
+        assert!(matches!(sniff_kind(&sz), ArchiveKind::SevenZ), "7z magic in .zip -> SevenZ");
+
+        let rr = dir.join("fake2.zip");
+        write_bytes(&rr, &[0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00, 0]);
+        assert!(matches!(sniff_kind(&rr), ArchiveKind::Rar), "rar magic in .zip -> Rar");
+
+        // missing files fall back to extension
+        assert!(matches!(sniff_kind(&dir.join("missing.7z")), ArchiveKind::SevenZ));
+        assert!(matches!(sniff_kind(&dir.join("missing.rar")), ArchiveKind::Rar));
+        assert!(matches!(sniff_kind(&dir.join("missing.zip")), ArchiveKind::Zip));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_limits_enforces_entry_count_unpacked_size_and_zip_bomb_ratio() {
+        let ent = |size: u64, compressed: u64, dir: bool| Entry { rel: "x".into(), size, compressed, dir };
+
+        // normal small entry passes
+        assert!(check_limits(&[ent(1000, 500, false)]).is_ok(), "small entry ok");
+
+        // oversized unpacked total -> TooLarge
+        let big = check_limits(&[ent(MAX_UNPACKED + 1, MAX_UNPACKED + 1, false)]);
+        assert!(matches!(big, Err(ModsError::TooLarge(_))), "oversize -> TooLarge");
+
+        // zip-bomb ratio (large unpacked, tiny compressed) -> Unsafe
+        let bomb = check_limits(&[ent(2 * 1024 * 1024, 1, false)]);
+        assert!(matches!(bomb, Err(ModsError::Unsafe(_))), "zip bomb ratio -> Unsafe");
+
+        // entry-count guard -> TooLarge
+        let many: Vec<Entry> = (0..MAX_ENTRIES + 1).map(|_| ent(1, 1, false)).collect();
+        let cnt = check_limits(&many);
+        assert!(matches!(cnt, Err(ModsError::TooLarge(_))), "too many entries -> TooLarge");
+    }
+
+    #[test]
+    fn check_limits_saturates_overflowing_sizes_instead_of_wrapping() {
+        let ent = |size: u64, compressed: u64| Entry { rel: "x".into(), size, compressed, dir: false };
+
+        // Two entries whose size sum would wrap u64::MAX back to 9 if added naively:
+        // u64::MAX + 10 wraps to 9, bypassing MAX_UNPACKED. Saturating must trigger TooLarge.
+        let res = check_limits(&[ent(u64::MAX, 1), ent(10, 1)]);
+        assert!(matches!(res, Err(ModsError::TooLarge(_))), "overflowing sizes must saturate -> TooLarge");
+
+        // Overflowing compressed sums with small sizes must not panic and stay Ok
+        // (compressed only feeds the ratio guard).
+        assert!(check_limits(&[ent(100, u64::MAX), ent(100, u64::MAX)]).is_ok(), "compressed overflow must not panic");
+    }
+
+    #[test]
+    fn zip_list_extract_one_and_walk_folder_roundtrip() {
+        let dir = crate::testutil::unique_dir("archive-zip");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // build a real zip with one entry
+        let zp = dir.join("test.zip");
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("sub/hello.txt", opts).unwrap();
+            w.write_all(b"hello world").unwrap();
+            w.finish().unwrap();
         }
+
+        // list_archive reads the zip entries
+        let listing = list_archive(&zp).expect("list zip");
+        assert!(matches!(listing.kind, ArchiveKind::Zip));
+        assert!(listing.entries.iter().any(|e| e.rel == "sub/hello.txt" && e.size == 11), "entry present: {:?}", listing.entries.iter().map(|e| (&e.rel, e.size)).collect::<Vec<_>>());
+
+        // extract_one pulls the entry bytes; missing entry errors
+        let out = dir.join("out.txt");
+        extract_one(&zp, "sub/hello.txt", &out).expect("extract");
+        assert_eq!(std::fs::read(&out).unwrap(), b"hello world");
+        assert!(matches!(extract_one(&zp, "missing.txt", &out), Err(ModsError::Invalid(_))), "missing entry");
+
+        // walk_folder + extract_one on a plain folder
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub").join("hello.txt"), b"folder data").unwrap();
+        let fl = walk_folder(&folder).expect("walk folder");
+        assert!(matches!(fl.kind, ArchiveKind::Folder));
+        assert!(fl.entries.iter().any(|e| e.rel == "sub/hello.txt" && e.size == 11), "folder entry: {:?}", fl.entries.iter().map(|e| (&e.rel, e.size)).collect::<Vec<_>>());
+        let out2 = dir.join("out2.txt");
+        extract_one(&folder, "sub/hello.txt", &out2).expect("extract from folder");
+        assert_eq!(std::fs::read(&out2).unwrap(), b"folder data");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn walk_folder_rejects_windows_junction_reparse_point() {
+        let dir = crate::testutil::unique_dir("archive-walk-junc");
+        let outside = dir.join("outside");
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        std::fs::write(folder.join("real.txt"), b"real").unwrap();
+        let junc = folder.join("junc");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(matches!(walk_folder(&folder), Err(ModsError::Unsafe(_))), "junction must be rejected as unsafe");
+        let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_one_from_folder_rejects_traversal_rel() {
+        let dir = crate::testutil::unique_dir("archive-extract-slip");
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(dir.join("secret.txt"), b"secret").unwrap();
+        std::fs::write(folder.join("ok.txt"), b"ok").unwrap();
+        let out = dir.join("out").join("stolen.txt");
+        assert!(matches!(extract_one(&folder, "../secret.txt", &out), Err(ModsError::Unsafe(_))), "traversal rel must be rejected");
+        assert!(!out.exists(), "no file copied outside");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_zip_detects_encrypted_entry_as_mods_error_encrypted() {
+        let dir = crate::testutil::unique_dir("archive-zip-enc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("enc.zip");
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("secret.pak", opts).unwrap();
+            w.write_all(b"hello").unwrap();
+            w.finish().unwrap();
+        }
+        // set the encrypted bit (bit 0) of the general-purpose flags in both
+        // the local file header (PK\x03\x04, flag at offset 6) and the
+        // central directory header (PK\x01\x02, flag at offset 8).
+        let mut bytes = std::fs::read(&zp).unwrap();
+        assert_eq!(&bytes[0..2], b"PK", "zip starts with local header");
+        bytes[6] |= 0x01;
+        let cd = bytes.windows(4).position(|w| w == b"PK\x01\x02").expect("central directory present");
+        bytes[cd + 8] |= 0x01;
+        std::fs::write(&zp, &bytes).unwrap();
+        let res = list_archive(&zp);
+        assert!(matches!(res, Err(ModsError::Encrypted(_))), "encrypted zip -> Encrypted, got: {:?}", res.map(|l| l.entries.len()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn extract_one_rejects_traversal_in_zip() {
+        let dir = crate::testutil::unique_dir("archive-zip-trav");
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("evil.zip");
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("../evil.pak", opts).unwrap();
+            w.write_all(b"payload").unwrap();
+            w.finish().unwrap();
+        }
+        let out = dir.join("out.pak");
+        let res = extract_one(&zp, "../evil.pak", &out);
+        assert!(matches!(res, Err(ModsError::Unsafe(_))), "zip traversal rel -> Unsafe, got: {:?}", res);
+        assert!(!out.exists(), "no bytes written for zip traversal rel");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

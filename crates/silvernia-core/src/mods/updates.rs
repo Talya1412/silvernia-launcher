@@ -242,3 +242,102 @@ pub fn download_update_with(user_data: &Path, mod_key: &str, fetcher: &dyn Fetch
 pub fn download_update(user_data: &Path, mod_key: &str) -> ModsResult<Value> {
     download_update_with(user_data, mod_key, &UreqFetcher)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_allowed_and_version_newer() {
+        // host_allowed
+        assert!(host_allowed("https://modulus.top/api/1"));
+        assert!(host_allowed("https://files.gamebanana.com/x"));
+        assert!(host_allowed("https://cdn.nexusmods.com/a"));
+        assert!(host_allowed("http://dl.modulus.top/a"), "subdomain + http both pass the host check");
+        assert!(!host_allowed("https://evil.com/a"));
+        assert!(!host_allowed("ftp://modulus.top/a"), "non-http(s) scheme rejected");
+        assert!(!host_allowed("https://notmodulus.top/a"), "suffix without dot boundary rejected");
+
+        // version_newer
+        assert!(version_newer("1.2.0", "1.1.9"));
+        assert!(version_newer("v2.0", "1.9.9"), "v-prefix stripped");
+        assert!(!version_newer("1.0.0", "1.0.0"), "equal not newer");
+        assert!(!version_newer("1.0", "1.0.1"), "shorter older");
+        assert!(version_newer("1.10", "1.2"), "numeric not lexical compare");
+    }
+
+    #[test]
+    fn store_version_keeps_two_and_previous_version_finds_prior() {
+        let ud = crate::testutil::unique_dir("updates-store");
+        std::fs::create_dir_all(&ud).unwrap();
+        let arc = ud.join("mod.zip");
+        std::fs::write(&arc, b"zipdata").unwrap();
+
+        store_version(&ud, "mk1", "1.0", &arc).expect("store 1.0");
+        store_version(&ud, "mk1", "1.1", &arc).expect("store 1.1");
+        store_version(&ud, "mk1", "1.2", &arc).expect("store 1.2");
+
+        // at most 2 versions kept: 1.0 pruned, 1.1 + 1.2 remain
+        let mut dirs: Vec<String> = std::fs::read_dir(versions_dir(&ud, "mk1"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        dirs.sort();
+        assert_eq!(dirs, vec!["1.1".to_string(), "1.2".to_string()], "kept 2 newest: {:?}", dirs);
+
+        // previous_version(1.2) -> 1.1/mod.zip
+        let p = previous_version(&ud, "mk1", "1.2").expect("prev of 1.2");
+        assert_eq!(p.parent().unwrap().file_name().unwrap().to_string_lossy(), "1.1");
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "mod.zip");
+
+        // previous_version(1.1) -> 1.2 (the other remaining)
+        let p2 = previous_version(&ud, "mk1", "1.1").expect("prev of 1.1");
+        assert_eq!(p2.parent().unwrap().file_name().unwrap().to_string_lossy(), "1.2");
+
+        // unknown mod key -> None
+        assert!(previous_version(&ud, "mk_none", "1.0").is_none());
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn check_updates_with_handles_modulus_and_non_modulus_receipts() {
+        let ud = crate::testutil::unique_dir("updates-check");
+        let rd = crate::mods::apply::receipts_dir(&ud);
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(
+            rd.join("m1.json"),
+            serde_json::to_string(&json!({"modKey":"m1","name":"Mod1","txid":"t1","files":[],"installedAt":1,"source":{"origin":"modulus","modId":42,"version":"1.0"},"enabled":true})).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            rd.join("l1.json"),
+            serde_json::to_string(&json!({"modKey":"l1","name":"Local1","txid":"t2","files":[],"installedAt":1,"source":{"origin":"local","version":"1.0"},"enabled":true})).unwrap(),
+        )
+        .unwrap();
+
+        struct StubFetcher;
+        impl Fetcher for StubFetcher {
+            fn get(&self, _url: &str) -> Result<(u16, String), String> {
+                Ok((200, r#"{"version":"1.2","downloadUrl":"https://dl.modulus.top/42.zip"}"#.to_string()))
+            }
+        }
+
+        let res = check_updates_with(&ud, &StubFetcher);
+        let mods = res["mods"].as_array().expect("mods array");
+        let m1 = mods.iter().find(|m| m["modKey"] == "m1").expect("m1 entry");
+        assert_eq!(m1["updateStatus"], json!("yes"), "newer available");
+        assert_eq!(m1["latestVersion"], json!("1.2"));
+        assert_eq!(m1["checked"], json!(true));
+        assert_eq!(m1["downloadUrl"], json!("https://dl.modulus.top/42.zip"));
+
+        let l1 = mods.iter().find(|m| m["modKey"] == "l1").expect("l1 entry");
+        assert_eq!(l1["updateStatus"], json!("unknown"), "non-modulus -> unknown");
+        assert_eq!(l1["checked"], json!(false));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+}

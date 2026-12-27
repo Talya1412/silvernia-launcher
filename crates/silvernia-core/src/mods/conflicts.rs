@@ -20,8 +20,29 @@ pub fn ctx_for(game_root: &Path, user_data: &Path) -> Ctx {
 }
 
 pub fn compute_conflicts(game_root: &Path, user_data: &Path, enabled_only: bool) -> Value {
+    compute_conflicts_with_staged(game_root, user_data, enabled_only, None)
+}
+
+/// `staged` optionally injects a not-yet-installed mod: `(mod_name, stem, staged_dir)`
+/// where `staged_dir` holds the extracted `.utoc`/`.pak` container files of the
+/// incoming mod. Any library entry with the same (case-insensitive) name is dropped
+/// first so replacing/updating an existing mod never self-conflicts.
+pub fn compute_conflicts_with_staged(game_root: &Path, user_data: &Path, enabled_only: bool, staged: Option<(&str, &str, &Path)>) -> Value {
     let ctx = ctx_for(game_root, user_data);
-    let items = crate::mods_scan::scan_library(&ctx);
+    let mut items = crate::mods_scan::scan_library(&ctx);
+    if let Some((name, stem, staged_dir)) = staged {
+        items.retain(|it| !it.name.eq_ignore_ascii_case(name));
+        items.push(crate::mods_scan::ModItem {
+            name: name.to_string(),
+            folder: String::new(),
+            stem: stem.to_string(),
+            enabled: true,
+            size_bytes: 0,
+            added_at: 0,
+            updated_at: 0,
+            dir: staged_dir.to_path_buf(),
+        });
+    }
     let refs: Vec<&crate::mods_scan::ModItem> = if enabled_only {
         items.iter().filter(|i| i.enabled).collect()
     } else {
@@ -91,4 +112,38 @@ pub fn per_asset_breakdown(group: &Value) -> Value {
         }
     }
     json!(by_asset)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn per_asset_breakdown_groups_stems_by_asset() {
+        let g = json!({"mods": [
+            {"stem": "A_10_P", "assets": ["SK_1.uasset", "T_1.uasset"]},
+            {"stem": "B_20_P", "assets": ["SK_1.uasset"]}
+        ]});
+        let out = per_asset_breakdown(&g);
+        assert_eq!(
+            out,
+            json!({
+                "SK_1.uasset": ["A_10_P", "B_20_P"],
+                "T_1.uasset": ["A_10_P"]
+            }),
+            "stems grouped per asset"
+        );
+    }
+
+    #[test]
+    fn ctx_for_builds_expected_game_layout() {
+        let ctx = ctx_for(Path::new("C:\\G\\SP"), Path::new("C:\\UD"));
+        assert_eq!(ctx.user_data, PathBuf::from("C:\\UD"));
+        let g = ctx.game.as_ref().expect("game present");
+        assert_eq!(g.root, PathBuf::from("C:\\G\\SP"));
+        assert_eq!(g.bin_dir, PathBuf::from("C:\\G\\SP\\SilverPalace\\Binaries\\Win64"));
+        assert_eq!(g.exe.file_name().unwrap().to_string_lossy(), "SilverPalaceClient-Win64-Shipping.exe");
+    }
 }

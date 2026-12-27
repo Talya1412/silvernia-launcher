@@ -302,7 +302,7 @@ pub fn fm_scan(root: &Path, bin_dir: &Path, project_dir: &Path, user_data: &Path
 
 pub fn fm_scan_with(
     root: &Path,
-    bin_dir: &Path,
+    _bin_dir: &Path,
     project_dir: &Path,
     user_data: &Path,
     mw: Option<&Value>,
@@ -604,16 +604,16 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
             .iter()
             .map(|f| f.to_string_lossy().to_string())
             .collect::<Vec<_>>()
-            .join("\r\n");
+            .join("\n");
         if scan.state == "repaired" {
             logs.push((
-                format!("Mod 加载器有文件缺失或是旧版本，已在启动前补齐或更新：\r\n{}", joined),
-                format!("Một số tệp trình nạp mod còn thiếu hoặc cũ đã được tự động cập nhật trước khi mở game:\r\n{}", joined),
+                format!("Mod 加载器有文件缺失或是旧版本，已在启动前补齐或更新：\n{}", joined),
+                format!("Một số tệp trình nạp mod còn thiếu hoặc cũ đã được tự động cập nhật trước khi mở game:\n{}", joined),
             ));
         } else if scan.state == "changed" {
             logs.push((
-                format!("Mod 组件缺失或已变化，未覆盖。请检查「Mod 启动与设置」和以下文件。\r\n{}", joined),
-                format!("Một số thành phần mod bị thiếu hoặc đã thay đổi. Hãy kiểm tra mục Khởi chạy & cài đặt cùng các tệp sau:\r\n{}", joined),
+                format!("Mod 组件缺失或已变化，未覆盖。请检查「Mod 启动与设置」和以下文件。\n{}", joined),
+                format!("Một số thành phần mod bị thiếu hoặc đã thay đổi. Hãy kiểm tra mục Khởi chạy & cài đặt cùng các tệp sau:\n{}", joined),
             ));
             // `Oi()` — the embedded payload exists in every production build
             return Err(P::new(
@@ -964,7 +964,7 @@ mod tests {
         assert!(args[5].len() > 100);
         use base64::Engine as _;
         let raw = base64::engine::general_purpose::STANDARD.decode(&args[5]).unwrap();
-        let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let text = String::from_utf16_lossy(&units);
         assert!(text.contains("Start-Process -FilePath $env:SP_START_EXE"));
         assert!(text.contains("exit 3"));
@@ -1192,7 +1192,7 @@ mod tests {
         // With Everlight marker, ds_modcheck_with runs fm_scan_with and surfaces modWarning
         let everlight = fx.bin_dir.join("Everlight");
         std::fs::create_dir_all(&everlight).unwrap();
-        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\r\n").unwrap();
+        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\n").unwrap();
         let ev_res = ds_modcheck_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
         assert!(ev_res.get("modWarning").is_some());
 
@@ -1203,7 +1203,7 @@ mod tests {
         std::fs::write(ar_dir.join("installed-by-toolbox.json"), "{}").unwrap();
         let ml_dir = fx.bin_dir.join("ModLoader");
         std::fs::create_dir_all(&ml_dir).unwrap();
-        std::fs::write(ml_dir.join("installed-by-aurora-chain.txt"), "aurora silver palace pak chain\r\n").unwrap();
+        std::fs::write(ml_dir.join("installed-by-aurora-chain.txt"), "aurora silver palace pak chain\n").unwrap();
         let ml_res = ds_modcheck_with(&fx.root, &fx.bin_dir, &fx.project_dir, &fx.user_data, None, &FakeRunning(false)).unwrap();
         assert!(ml_res.get("modWarning").is_some());
 
@@ -1217,7 +1217,7 @@ mod tests {
         std::fs::write(&launcher_exe, b"MZ").unwrap();
         let everlight = fx.bin_dir.join("Everlight");
         std::fs::create_dir_all(&everlight).unwrap();
-        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\r\n").unwrap();
+        std::fs::write(everlight.join("installed-by-silverpalace-toolbox.txt"), "silverpalace toolbox mod loader\n").unwrap();
 
         let lib_mod = fx.library.join("ModFlow");
         let dep_mod = fx.mods_dir.join("ModFlow");

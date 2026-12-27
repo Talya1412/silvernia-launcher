@@ -8,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::everlight as ev;
-use super::plan::GameLayout2;
 use super::tx::{TxRun, TrashBin};
 use super::{Clock, GameRunning};
 
@@ -57,6 +56,7 @@ fn make_game(base: &Path) -> PathBuf {
     root
 }
 
+#[allow(dead_code)]
 fn tree_hash_skip_empty_dirs(root: &Path) -> String {
     let mut entries: Vec<String> = Vec::new();
     fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {

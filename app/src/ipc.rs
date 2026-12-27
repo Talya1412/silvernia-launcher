@@ -49,8 +49,8 @@ registry!(
     "sp:toolbox:browse-game", Write, Ported;
     "sp:toolbox:browse-launcher", Write, Ported;
     "sp:toolbox:save-settings", Write, Ported;
-    "sp:toolbox:set-frame-source", Write, Pending;
-    "sp:toolbox:set-reshade-proxy", Write, Pending;
+    "sp:toolbox:set-frame-source", Write, Ported;
+    "sp:toolbox:set-reshade-proxy", Write, Ported;
     "sp:toolbox:set-freecam-dither", Write, Ported;
     "sp:toolbox:set-ray-tracing", Write, Ported;
     "sp:toolbox:set-low-latency", Write, Ported;
@@ -61,8 +61,8 @@ registry!(
     "sp:toolbox:recover", Write, Ported;
     "sp:toolbox:restore", Write, Ported;
     "sp:toolbox:restore-signature", Write, Ported;
-    "sp:toolbox:install-mfg6x", Write, Pending;
-    "sp:toolbox:uninstall-mfg6x", Write, Pending;
+    "sp:toolbox:install-mfg6x", Write, Ported;
+    "sp:toolbox:uninstall-mfg6x", Write, Ported;
     "sp:toolbox:select-gpu-pack", Write, Ported;
     "sp:toolbox:download-module", Write, Ported;
     "sp:toolbox:import-module", Write, Ported;
@@ -70,13 +70,12 @@ registry!(
     "sp:toolbox:remove-module", Write, Ported;
     "sp:toolbox:cancel", Write, Ported;
     "sp:toolbox:open-module-netdisk", Write, Ported;
-    "sp:toolbox:export-feedback", Write, Pending;
-    "sp:toolbox:relaunch-admin", Write, Pending;
+    "sp:toolbox:export-feedback", Write, Ported;
+    "sp:toolbox:relaunch-admin", Write, Ported;
     "sp:filters:status", Read, Ported;
-    "sp:filters:download", Write, Pending;
-    "sp:filters:import-pack", Write, Ported;
-    "sp:filters:browse-pack", Write, Ported;
-    "sp:filters:remove-pack", Write, Ported;
+    "sp:filters:check", Read, Ported;
+    "sp:filters:previews", Read, Ported;
+    "sp:filters:latest-screenshot", Read, Ported;
     "sp:filters:sync", Write, Ported;
     "sp:filters:apply", Write, Ported;
     "sp:filters:import-presets", Write, Ported;
@@ -85,10 +84,11 @@ registry!(
     "sp:filters:set-cover", Write, Ported;
     "sp:filters:open-folder", Write, Ported;
     "sp:filters:open-netdisk", Write, Ported;
-
-    "sp:filters:check", Read, Ported;
-    "sp:filters:previews", Read, Ported;
-    "sp:filters:latest-screenshot", Read, Ported;
+    "sp:filters:download", Write, Ported;
+    "sp:filters:import-pack", Write, Ported;
+    "sp:filters:browse-pack", Write, Ported;
+    "sp:filters:remove-pack", Write, Ported;
+    "sp:toolbox:open-download", Write, Ported;
     "sp:presets:status", Read, Ported;
     "sp:presets:save-current", Write, Ported;
     "sp:presets:apply", Write, Ported;
@@ -97,6 +97,7 @@ registry!(
     "sp:presets:remove", Write, Ported;
     "sp:presets:sync-to-shared", Write, Ported;
     "sp:presets:adopt-shared", Write, Ported;
+    "sp:presets:open-folder", Write, Ported;
     "silver:workshop", Read, Ported;
     "silver:workshop-detail", Read, Ported;
     "silver:workshop-comments", Read, Ported;
@@ -115,15 +116,23 @@ registry!(
     "silver:launch-args-get", Read, Ported;
     "silver:fps-osd-get", Read, Ported;
     "silver:auto-repair-scan", Read, Ported;
-    "silver:auto-repair-export", Write, Ported;
     "silver:auto-repair-log", Read, Ported;
+    "silver:auto-repair-run", Write, Ported;
+    "silver:auto-repair-export", Write, Ported;
     "silver:security-status", Read, Ported;
     "silver:app-update-check", Read, Ported;
     "silver:app-update-prefs-get", Read, Ported;
+    "silver:app-update-prefs-set", Write, Ported;
+    "silver:app-update-download", Write, Ported;
+    "silver:app-update-apply", Write, Ported;
+    "silver:workshop-translate", Write, Ported;
     "silver:gh-star-status", Read, Ported;
+    "silver:gh-star-repo", Write, Ported;
     "silver:agent-bridge-status", Read, Ported;
+    "silver:agent-bridge-set-enabled", Write, Ported;
     "silver:translate-text", Read, Ported;
     "silver:gemini-key-get", Read, Ported;
+    "silver:gemini-key-set", Write, Ported;
     "silver:event-log", Read, Ported;
     "silver:smart-detect-game", Read, Ported;
     "mods:workshop-cached", Read, Ported;
@@ -135,7 +144,7 @@ registry!(
     "filters:check", Read, Ported;
     "filters:status", Read, Pending;
     "toolbox:status", Read, Ported;
-    "toolbox:detect", Read, Pending;
+    "toolbox:detect", Read, Ported;
     "toolbox:check-modules", Read, Ported;
     "toolbox:diagnostics", Read, Ported;
     "workshop:account", Read, Ported;
@@ -322,32 +331,23 @@ pub fn dispatch<R: Runtime>(app: &AppHandle<R>, channel: &str, args: Vec<Value>)
         "sp:toolbox:open-path" | "toolbox:open-path" => {
             let target = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
             let state = app.state::<IpcState>();
-            return open_path_target(&state, &target);
+            let host = silvernia_core::host::select_host();
+            return open_path_target(&state, &target, host.as_ref());
         }
         "sp:toolbox:open-link" | "toolbox:open-link" => {
             let key = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-            return open_link_key(&key);
+            let host = silvernia_core::host::select_host();
+            return open_link_key(&key, host.as_ref());
         }
         "sp:toolbox:open-web-url" => {
             let url = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-            return open_web_url(&url);
+            let host = silvernia_core::host::select_host();
+            return open_web_url(&url, host.as_ref());
         }
         "silver:open-external" => {
             let raw = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if raw.len() > 2000 {
-                return invalid_input(&raw[..40]);
-            }
-            let parsed = match url::Url::parse(&raw) {
-                Ok(u) => u,
-                Err(_) => return invalid_input(&raw),
-            };
-            if parsed.scheme() != "https" && parsed.scheme() != "http" {
-                return invalid_input(&raw);
-            }
-            return match shell_open_url(&raw) {
-                Ok(()) => json!({"ok":true,"value":{"ok":true}}),
-                Err(e) => io_fail(e),
-            };
+            let host = silvernia_core::host::select_host();
+            return open_external(&raw, host.as_ref());
         }
         _ => {}
     }
@@ -380,30 +380,6 @@ fn atomic_write_json(path: &std::path::Path, v: &Value) -> std::io::Result<()> {
     Ok(())
 }
 
-fn shell_open_path(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-fn shell_show_item(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.to_string_lossy()))
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-fn shell_open_url(url: &str) -> Result<(), String> {
-    std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 fn io_fail(detail: String) -> Value {
     json!({"ok":false,"error":{"code":"io","message":{"zh":format!("无法打开：{}", detail),"en":format!("Không mở được: {}", detail)}}})
 }
@@ -412,23 +388,43 @@ fn invalid_input(detail: &str) -> Value {
     json!({"ok":false,"error":{"code":"invalid-input","message":{"zh":format!("参数无效：{}", detail),"en":format!("Tham số không hợp lệ: {}", detail)}}})
 }
 
-fn open_path_target(state: &IpcState, target: &str) -> Value {
+/// silver:open-external — validated http(s) URL through the Host seam.
+/// The 2000-char cap matches Electron; the detail preview uses chars (never
+/// byte-slices) so multibyte input cannot panic.
+fn open_external(raw: &str, host: &dyn silvernia_core::host::Host) -> Value {
+    if raw.len() > 2000 {
+        let preview: String = raw.chars().take(40).collect();
+        return invalid_input(&preview);
+    }
+    let parsed = match url::Url::parse(raw) {
+        Ok(u) => u,
+        Err(_) => return invalid_input(raw),
+    };
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return invalid_input(raw);
+    }
+    match host.open_url(raw) {
+        Ok(()) => json!({"ok":true,"value":{"ok":true}}),
+        Err(e) => io_fail(e.to_string()),
+    }
+}
+
+fn open_path_target(state: &IpcState, target: &str, host: &dyn silvernia_core::host::Host) -> Value {
+    use silvernia_core::host::{OpenTarget, OpenTargetKind};
+    let open_folder = |p: std::path::PathBuf| match host.open_target(&OpenTarget { path: p, kind: OpenTargetKind::OpenFolder }) {
+        Ok(()) => json!({"ok":true,"value":true}),
+        Err(e) => io_fail(e.to_string()),
+    };
     match target {
         "data" => {
             let dir = state.user_data.clone();
             let _ = std::fs::create_dir_all(&dir);
-            match shell_open_path(&dir) {
-                Ok(()) => json!({"ok":true,"value":true}),
-                Err(e) => io_fail(e),
-            }
+            open_folder(dir)
         }
         "game" => {
             let ctx = core_ctx(state);
             match ctx.game.as_ref() {
-                Some(g) => match shell_open_path(&g.root) {
-                    Ok(()) => json!({"ok":true,"value":true}),
-                    Err(e) => io_fail(e),
-                },
+                Some(g) => open_folder(g.root.clone()),
                 None => io_fail("no game configured".into()),
             }
         }
@@ -438,10 +434,13 @@ fn open_path_target(state: &IpcState, target: &str) -> Value {
                 Some(g) => {
                     let bin = g.bin_dir.clone();
                     let log = bin.join("ReShade.log");
-                    let r = if log.exists() { shell_show_item(&log) } else { shell_open_path(&bin) };
-                    match r {
-                        Ok(()) => json!({"ok":true,"value":true}),
-                        Err(e) => io_fail(e),
+                    if log.exists() {
+                        match host.open_target(&OpenTarget { path: log, kind: OpenTargetKind::ShowInFolder }) {
+                            Ok(()) => json!({"ok":true,"value":true}),
+                            Err(e) => io_fail(e.to_string()),
+                        }
+                    } else {
+                        open_folder(bin)
                     }
                 }
                 None => io_fail("no game configured".into()),
@@ -451,7 +450,7 @@ fn open_path_target(state: &IpcState, target: &str) -> Value {
     }
 }
 
-fn open_link_key(key: &str) -> Value {
+fn open_link_key(key: &str, host: &dyn silvernia_core::host::Host) -> Value {
     let url = match key {
         "github" => "https://github.com/Talya1412/silvernia-launcher",
         "site" => "https://modulus.top",
@@ -463,13 +462,13 @@ fn open_link_key(key: &str) -> Value {
         "upstream" => "https://github.com/modulus-dot/silverpalace-toolbox",
         other => return invalid_input(other),
     };
-    match shell_open_url(url) {
+    match host.open_url(url) {
         Ok(()) => json!({"ok":true,"value":true}),
-        Err(e) => io_fail(e),
+        Err(e) => io_fail(e.to_string()),
     }
 }
 
-fn open_web_url(url: &str) -> Value {
+fn open_web_url(url: &str, host: &dyn silvernia_core::host::Host) -> Value {
     let parsed = match url::Url::parse(url) {
         Ok(u) => u,
         Err(_) => return invalid_input(url),
@@ -483,9 +482,9 @@ fn open_web_url(url: &str) -> Value {
     if !allowed {
         return invalid_input(url);
     }
-    match shell_open_url(url) {
+    match host.open_url(url) {
         Ok(()) => json!({"ok":true,"value":true}),
-        Err(e) => io_fail(e),
+        Err(e) => io_fail(e.to_string()),
     }
 }
 
@@ -501,6 +500,12 @@ fn core_ctx(state: &IpcState) -> silvernia_core::readers::Ctx {
 
 fn envelope(value: Value) -> Value {
     json!({"ok": true, "value": value})
+}
+
+/// Parse a workshop mod id from IPC args. Negative or non-integer values are
+/// rejected to 0 instead of wrapping through `as u64` into a huge id.
+fn parse_mod_id(a0: &Value) -> u64 {
+    a0.get("modId").and_then(|v| v.as_u64()).unwrap_or(0)
 }
 
 fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
@@ -556,7 +561,7 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
 
         "silver:workshop-detail" => {
             let a0 = _args.first().cloned().unwrap_or_else(|| serde_json::json!({}));
-            let mod_id = a0.get("modId").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|x| x as u64))).unwrap_or(0);
+            let mod_id = parse_mod_id(&a0);
             let force = a0.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
             return Some(match silvernia_core::detail::workshop_detail(&ctx, mod_id, force) {
                 Ok(v) => envelope(v),
@@ -565,7 +570,7 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
         }
         "silver:workshop-comments" => {
             let a0 = _args.first().cloned().unwrap_or_else(|| serde_json::json!({}));
-            let mod_id = a0.get("modId").and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|x| x as u64))).unwrap_or(0);
+            let mod_id = parse_mod_id(&a0);
             let page = a0.get("page").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 500);
             let origin = a0.get("origin").and_then(|v| v.as_bool()).unwrap_or(false);
             return Some(match silvernia_core::detail::workshop_comments(&ctx, mod_id, page, origin) {
@@ -584,7 +589,7 @@ fn try_core(state: &IpcState, channel: &str, _args: &[Value]) -> Option<Value> {
             return Some(envelope(silvernia_core::vietnam::read_vi_config(game.as_deref())));
         }
         "silver:smart-detect-game" => return Some(envelope(silvernia_core::smartdetect::smart_detect(&ctx.user_data))),
-        "sp:toolbox:detect" => {
+        "sp:toolbox:detect" | "toolbox:detect" => {
             let mut rem: Vec<String> = vec![];
             let cfg = silvernia_core::config::Config::load(&ctx.user_data);
             if let Some(exe) = cfg.game_exe() {
@@ -621,4 +626,296 @@ pub async fn ipc(app: AppHandle, channel: String, args: Vec<Value>) -> Value {
     tauri::async_runtime::spawn_blocking(move || dispatch(&app2, &channel, args))
         .await
         .unwrap_or_else(|_| json!({"ok":false,"error":{"code":"internal","message":{"zh":"内部错误。","en":"Lỗi nội bộ."}}}))
+}
+
+// ---------- unit tests: registry integrity, qs semantics, config recovery, host routing ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use silvernia_core::host::RecordingHost;
+
+    fn unique_temp(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("sln-ipctest-{}-{}-{}", tag, std::process::id(), nanos));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn registry_has_no_duplicates_and_expected_counts() {
+        let mut seen = std::collections::HashSet::new();
+        for c in REGISTRY {
+            assert!(seen.insert(c.name), "duplicate channel: {}", c.name);
+        }
+        let pending: Vec<&str> = REGISTRY.iter().filter(|c| c.status == Status::Pending).map(|c| c.name).collect();
+        let mut pending_sorted = pending.clone();
+        pending_sorted.sort_unstable();
+        assert_eq!(
+            pending_sorted,
+            vec!["filters:status", "mods:lua-status", "mods:status", "mods:summary", "workshop:center"],
+            "pending set is exactly the 5 Azur-only read channels"
+        );
+        let ported = REGISTRY.iter().filter(|c| c.status == Status::Ported).count();
+        assert_eq!(ported, 132, "ported channel count");
+    }
+
+    #[test]
+    fn qs_wrap_preserves_errors_and_wraps_values() {
+        let v = qs_wrap(json!({"a": 1}));
+        assert_eq!(v, json!({"ok": true, "value": {"a": 1}}));
+
+        let n = qs_wrap(Value::Null);
+        assert_eq!(n["ok"], true);
+        assert!(n.get("value").is_none(), "null payload drops the value key like undefined in JS");
+
+        let err = json!({"ok": false, "error": {"code": "io", "message": {"zh": "x", "en": "y"}}});
+        assert_eq!(qs_wrap(err.clone()), err, "error envelope passes through unwrapped");
+
+        let bare = qs_wrap(json!({"ok": false}));
+        assert_eq!(bare, json!({"ok": true, "value": {"ok": false}}), "non-envelope ok:false is still a success payload");
+    }
+
+    #[test]
+    fn set_lang_persists_recovers_and_rejects_invalid() {
+        let dir = unique_temp("lang");
+        let user_data = dir.join("ud");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let state = IpcState { lang: Mutex::new("en".into()), user_data: user_data.clone() };
+
+        assert!(state.set_lang("fr").is_err());
+        assert_eq!(state.lang.lock().unwrap().as_str(), "en");
+        assert!(!user_data.join("config.json").exists(), "no config written for invalid lang");
+
+        state.set_lang("vi").unwrap();
+        assert_eq!(state.lang.lock().unwrap().as_str(), "vi");
+        let cfg: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg["lang"], "vi");
+        assert!(!user_data.join("config.lastgood.json").exists());
+
+        let mut with_game = cfg.clone();
+        with_game["gameExe"] = json!("C:\\fake\\game.exe");
+        std::fs::write(user_data.join("config.json"), serde_json::to_string_pretty(&with_game).unwrap()).unwrap();
+        state.set_lang("zh").unwrap();
+        let cfg2: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg2["lang"], "zh");
+        assert_eq!(cfg2["gameExe"], "C:\\fake\\game.exe");
+        let good: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("config.lastgood.json")).unwrap()).unwrap();
+        assert_eq!(good["lang"], "zh");
+        assert_eq!(good["gameExe"], "C:\\fake\\game.exe");
+
+        std::fs::write(user_data.join("config.json"), "{not-json").unwrap();
+        state.set_lang("en").unwrap();
+        let cfg3: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg3["lang"], "en");
+        assert_eq!(cfg3["gameExe"], "C:\\fake\\game.exe", "recovered from lastgood");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_helpers_route_through_host_and_enforce_allowlists() {
+        let host = RecordingHost::new();
+        let dir = unique_temp("open");
+        let user_data = dir.join("ud");
+        let state = IpcState { lang: Mutex::new("en".into()), user_data: user_data.clone() };
+
+        let r = open_link_key("github", &host);
+        assert_eq!(r["ok"], true);
+        assert_eq!(host.recorded().len(), 1);
+        assert_eq!(host.recorded()[0].op, "open_url");
+        assert_eq!(host.recorded()[0].args["url"], "https://github.com/Talya1412/silvernia-launcher");
+        let r = open_link_key("unknown-key", &host);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid-input");
+        assert_eq!(host.recorded().len(), 1, "no host call for unknown key");
+
+        assert_eq!(open_web_url("https://silverpalacetools.com/vi", &host)["ok"], true);
+        assert_eq!(open_web_url("https://sub.silverpalacewikivietnam.com/x", &host)["ok"], true);
+        assert_eq!(host.recorded().len(), 3);
+        for bad in [
+            "http://silverpalacetools.com/vi",
+            "https://evil.example.com",
+            "https://evilsilverpalacetools.com",
+        ] {
+            let r = open_web_url(bad, &host);
+            assert_eq!(r["ok"], false, "{} rejected", bad);
+            assert_eq!(r["error"]["code"], "invalid-input");
+        }
+        assert_eq!(host.recorded().len(), 3, "rejections never reach the host");
+
+        let r = open_external("https://example.com/a", &host);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["value"]["ok"], true);
+        assert_eq!(host.recorded()[3].op, "open_url");
+        assert_eq!(host.recorded()[3].args["url"], "https://example.com/a");
+        let calls_before = host.recorded().len();
+        assert_eq!(open_external("file:///C:/Windows/calc.exe", &host)["ok"], false);
+        let long_url = format!("https://example.com/{}", "x".repeat(2000));
+        assert_eq!(open_external(&long_url, &host)["ok"], false);
+        assert_eq!(host.recorded().len(), calls_before, "rejections never reach the host");
+
+        let r = open_path_target(&state, "data", &host);
+        assert_eq!(r["ok"], true);
+        assert!(user_data.exists(), "data dir created");
+        let recorded = host.recorded();
+        let last = recorded.last().unwrap();
+        assert_eq!(last.op, "open_target");
+        assert_eq!(last.args["kind"], "OpenFolder");
+        let r = open_path_target(&state, "nope", &host);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid-input");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_target_game_and_log_variants() {
+        let host = RecordingHost::new();
+        let dir = unique_temp("path-targets");
+        let user_data = dir.join("ud");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let state = IpcState { lang: Mutex::new("en".into()), user_data: user_data.clone() };
+
+        assert_eq!(open_path_target(&state, "game", &host)["ok"], false);
+        assert_eq!(open_path_target(&state, "game", &host)["error"]["code"], "io");
+        assert_eq!(open_path_target(&state, "log", &host)["ok"], false);
+        assert_eq!(open_path_target(&state, "log", &host)["error"]["code"], "io");
+        assert!(host.recorded().is_empty(), "no host calls without a game");
+
+        let game_root = dir.join("game");
+        let bin_dir = game_root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = game_root.join("SilverPalaceClient.exe");
+        std::fs::write(&exe, b"fake").unwrap();
+        std::fs::write(
+            user_data.join("config.json"),
+            serde_json::to_string_pretty(&json!({"gameExe": exe.to_string_lossy()})).unwrap(),
+        )
+        .unwrap();
+
+        let r = open_path_target(&state, "game", &host);
+        assert_eq!(r["ok"], true);
+        let rec = host.recorded();
+        let last = rec.last().unwrap();
+        assert_eq!(last.op, "open_target");
+        assert_eq!(last.args["kind"], "OpenFolder");
+
+        let before = host.recorded().len();
+        let r = open_path_target(&state, "log", &host);
+        assert_eq!(r["ok"], true);
+        let rec = host.recorded();
+        let last = rec.last().unwrap();
+        assert_eq!(last.op, "open_target");
+        assert_eq!(last.args["kind"], "OpenFolder");
+        let p = last.args["path"].as_str().unwrap().replace('\\', "/");
+        assert!(p.ends_with("Win64"), "log fallback opens the bin dir: {}", p);
+        assert_eq!(host.recorded().len(), before + 1);
+
+        std::fs::write(bin_dir.join("ReShade.log"), b"log").unwrap();
+        let r = open_path_target(&state, "log", &host);
+        assert_eq!(r["ok"], true);
+        let rec = host.recorded();
+        let last = rec.last().unwrap();
+        assert_eq!(last.args["kind"], "ShowInFolder");
+        let p = last.args["path"].as_str().unwrap().replace('\\', "/");
+        assert!(p.ends_with("ReShade.log"), "show-item targets the log file: {}", p);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_external_handles_multibyte_overlong_without_panic() {
+        let host = RecordingHost::new();
+        let multibyte = format!("https://example.com/{}", "あ".repeat(700));
+        assert!(multibyte.len() > 2000);
+        let r = open_external(&multibyte, &host);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid-input");
+        assert!(host.recorded().is_empty(), "rejected url never reaches the host");
+    }
+
+    #[test]
+    fn try_core_local_channels_return_ok_envelopes_on_empty_profile() {
+        let dir = unique_temp("try-core");
+        let user_data = dir.join("ud");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let state = IpcState { lang: Mutex::new("en".into()), user_data };
+        let local_channels = [
+            "silver:screenshots-list",
+            "silver:launch-args-get",
+            "silver:fps-osd-get",
+            "silver:proxy-dll-status",
+            "silver:backup-list",
+            "silver:security-status",
+            "silver:gemini-key-get",
+            "silver:app-update-prefs-get",
+            "silver:event-log",
+            "sp:toolbox:access",
+            "silver:mod-queue-get",
+            "silver:workshop-has-nexus-key",
+            "silver:workshop-installed",
+            "silver:everlight-config",
+            "silver:extra-mods-list",
+            "mods:workshop-cached",
+            "mods:workshop-liked",
+            "mods:workshop-updates",
+            "workshop:account",
+            "sp:toolbox:mods",
+            "silver:mod-meta-get",
+            "silver:mod-conflicts",
+            "sp:toolbox:freecam-config",
+            "silver:agent-bridge-status",
+            "sp:toolbox:mod-overlay",
+            "sp:toolbox:status",
+            "sp:toolbox:diagnostics",
+            "toolbox:diagnostics",
+            "sp:presets:status",
+            "sp:filters:status",
+            "sp:filters:previews",
+            "silver:auto-repair-log",
+            "sp:toolbox:vi-config-get",
+            "sp:filters:latest-screenshot",
+            "toolbox:status",
+        ];
+        for ch in local_channels {
+            let res = try_core(&state, ch, &[]);
+            let v = res.unwrap_or_else(|| panic!("{} should be handled by try_core", ch));
+            assert_eq!(v["ok"], true, "{} envelope ok: {}", ch, v);
+            assert!(v.get("value").is_some(), "{} carries a value payload", ch);
+        }
+        assert!(try_core(&state, "silver:does-not-exist", &[]).is_none(), "unknown channels pass through");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_dispatch_routes_validation_and_passes_through_read_actions() {
+        let dir = unique_temp("writes-disp");
+        let user_data = dir.join("ud");
+        std::fs::create_dir_all(&user_data).unwrap();
+        let state = IpcState { lang: Mutex::new("en".into()), user_data };
+
+        let v = crate::writes_dispatch::try_write(&state, "silver:extra-mods-delete", &[json!({"id": ""})])
+            .expect("extra-mods-delete is a write channel");
+        let wrapped = qs_wrap(v);
+        assert_eq!(wrapped["ok"], false);
+        assert_eq!(wrapped["error"]["code"], "invalid-input");
+
+        assert!(crate::writes_dispatch::try_write(&state, "sp:toolbox:mods", &[json!({"action": "list"})]).is_none());
+        assert!(crate::writes_dispatch::try_write(&state, "sp:toolbox:mods", &[]).is_none());
+        assert!(crate::writes_dispatch::try_write(&state, "silver:unknown-write-channel", &[]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_mod_id_rejects_negative_wraparound_and_non_integers() {
+        assert_eq!(parse_mod_id(&json!({"modId": 42})), 42);
+        assert_eq!(parse_mod_id(&json!({"modId": 0})), 0);
+        assert_eq!(parse_mod_id(&json!({"modId": -1})), 0, "negative must not wrap to huge u64");
+        assert_eq!(parse_mod_id(&json!({"modId": "42"})), 0, "string is not an integer");
+        assert_eq!(parse_mod_id(&json!({})), 0, "missing modId defaults to 0");
+    }
 }

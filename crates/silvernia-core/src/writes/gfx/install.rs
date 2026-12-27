@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::dlss5::{Dirs, Wh, P, PR};
 use super::modules::ga_module;
 use super::orch::{
-    cn_signfix_installed, game_running_err, oq_scan, ot_restore_signfix, pin_proxy, sb_merge_back, st_scan, validate_store, EnvPackStore,
+    cn_signfix_installed, game_running_err, ot_restore_signfix, pin_proxy, sb_merge_back, st_scan, validate_store, EnvPackStore,
     Events, GameLock, GfxPaths, MsConfig,
 };
 use crate::writes::gfx::settings::{le_defaults, pt, xd, yd};
@@ -392,15 +392,34 @@ fn qq_scan(bin_dir: &Path, reshade_left: bool, protected_lock: &str) -> Vec<Path
 }
 
 fn qt_files(root: &Path) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(root) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
         if let Ok(rd) = std::fs::read_dir(&d) {
             for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
                 let p = ent.path();
-                if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    stack.push(p);
-                } else {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.file_type().is_symlink() || crate::mods::is_reparse_point(&p) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if meta.is_file() {
                     out.push(p);
                 }
             }
@@ -715,4 +734,49 @@ pub fn seed_memo(cfg: &mut MsConfig, root: &str, bin_dir: &Path) {
         .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n: &String| !n.starts_with(".sp-toolbox-")).collect())
         .unwrap_or_default();
     let _ = cfg.set_memo(root, &Map::from_iter([(String::from("preexisting"), json!(names))]));
+}
+
+/// `setReShadeAside` — uninstall the DLSS5/ReShade layer for the "original
+/// graphics" frame source while preserving the user's ReShade.ini under the
+/// per-game reshade hash dir so a later reinstall can merge it back.
+pub fn set_reshade_aside(ctx: &InstallCtx) -> PR<()> {
+    let i = &ctx.bin_dir;
+    let cfg = MsConfig::load(&ctx.paths.data_dir);
+    let tier = cfg.gpu_pack().unwrap_or_else(|| "rtx2040".to_string());
+    let store = env_store(ctx, &tier).unwrap_or_else(|_| EnvPackStore {
+        reg: ctx.paths.registry(),
+        runtime_dir: ctx.paths.runtime_dir.clone(),
+        streamline_dir: ctx.paths.streamline_dir.clone(),
+        module: None,
+        pack: None,
+    });
+    let wh = make_wh(&store, &tier, &cfg, &ctx.game_root);
+    let runtime = ctx.paths.runtime_dir.clone();
+    let streamline = ctx.paths.streamline_dir.clone();
+    let dirs = Dirs { game_dir: i, runtime_dir: &runtime, streamline_dir: Some(&streamline) };
+    let status = status_of(i);
+    if status == "interrupted" {
+        wh.recover(&dirs, &mut |_| {})?;
+        return Ok(());
+    }
+    if status != "installed" {
+        return Ok(());
+    }
+    let ini = i.join("ReShade.ini");
+    if ini.is_file() {
+        if let Ok(text) = super::dlss5::te(&ini) {
+            let dir = ctx.paths.reshade_hash_dir(&ctx.game_root);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = super::dlss5::ma(&dir.join("ReShade.ini"), &text);
+        }
+    }
+    let before = st_scan(i);
+    ot_restore_signfix(i, ctx.host)?;
+    wh.uninstall(&dirs, &mut |_| {})?;
+    for p in st_scan(i) {
+        if !before.iter().any(|b| b == &p) {
+            let _ = ctx.host.trash(&p);
+        }
+    }
+    Ok(())
 }

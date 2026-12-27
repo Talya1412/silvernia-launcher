@@ -59,8 +59,8 @@ pub fn ie(text: &str, section: &str, entries: &[(String, String)]) -> String {
         let mut sec_start: i64 = -1;
         let mut sec_end = lines.len();
         let mut found: Vec<usize> = vec![];
-        for c in 0..lines.len() {
-            if let Some(sec) = is_section(&lines[c]) {
+        for (c, line) in lines.iter().enumerate() {
+            if let Some(sec) = is_section(line) {
                 if sec_start >= 0 {
                     sec_end = c;
                     break;
@@ -69,7 +69,7 @@ pub fn ie(text: &str, section: &str, entries: &[(String, String)]) -> String {
                     sec_start = c as i64;
                 }
             } else if sec_start >= 0 {
-                if let Some((k, _)) = kv_split(&lines[c]) {
+                if let Some((k, _)) = kv_split(line) {
                     if k.trim().eq_ignore_ascii_case(key) {
                         found.push(c);
                     }
@@ -377,7 +377,7 @@ pub fn yd(text: &str, a: &serde_json::Map<String, Value>, lang: &str, latin_font
     c = ie(&c, "OVERLAY", &[("Language".into(), if lang == "en" { "en-US".into() } else { "zh-CN".into() })]);
     let mfg_unlock = a.get("mfgUnlock");
     if mfg_unlock.is_some() && (c.to_lowercase().contains("[renodx.mfgunlock]") || mfg_unlock.and_then(|v| v.as_bool()).unwrap_or(false)) {
-        let mult = num_of(a.get("mfgMultiplier").unwrap_or(&json!(6))).max(2).min(6);
+        let mult = num_of(a.get("mfgMultiplier").unwrap_or(&json!(6))).clamp(2, 6);
         let mut entries: Vec<(String, String)> = vec![
             ("Enabled".into(), rr(mfg_unlock.and_then(|v| v.as_bool()).unwrap_or(false)).into()),
             ("ForceMultiplier".into(), mult.to_string()),
@@ -417,7 +417,9 @@ pub fn j_join(base: &Path, rel: &str) -> Result<PathBuf, (&'static str, &'static
             return Err(("invalid-path", "不支持的文件名。", "Tên tệp không được hỗ trợ."));
         }
     }
-    Ok(base.join(rel))
+    let safe = crate::mods::sanitize_rel(rel)
+        .map_err(|_| ("invalid-path", "不支持的文件名。", "Tên tệp không được hỗ trợ."))?;
+    Ok(base.join(safe))
 }
 
 // ---------- operation lock (Go/LA) ----------
@@ -931,4 +933,270 @@ pub fn is_write(bin_dir: &Path, obj: &serde_json::Map<String, Value>, lang: &str
         }
     }
     Ok(())
+}
+
+// ---------- tests: ini engine / key validation / dlss5 status / save-settings ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::RecordingHost;
+    use crate::readers::Ctx;
+
+    fn mkenv(dir: &Path, game_root: Option<PathBuf>) -> WriteEnv<'static> {
+        let host: &'static RecordingHost = Box::leak(Box::new(RecordingHost::new()));
+        let game = game_root.map(|root| crate::game::GameLayout {
+            bin_dir: root.join("SilverPalace").join("Binaries").join("Win64"),
+            exe: root.join("SilverPalaceClient.exe"),
+            root,
+            launcher: None,
+        });
+        let ctx = Ctx { user_data: dir.join("ud"), game };
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        WriteEnv::new(&ctx, host)
+    }
+
+    fn fake_game(dir: &Path) -> PathBuf {
+        let root = dir.join("game");
+        let w64 = root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&w64).unwrap();
+        std::fs::write(root.join("SilverPalaceClient.exe"), b"fake").unwrap();
+        root
+    }
+
+    fn install_record(bin_dir: &Path) {
+        std::fs::write(
+            bin_dir.join(DLSS5_RECORD),
+            serde_json::to_string_pretty(&json!({"schemaVersion": 3, "status": "installed", "files": []})).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn ha_ie_and_se_preserve_eol_deduplicate_and_add_depth_defs() {
+        // ha: case-insensitive on section and key, last match wins
+        let text = "[S]\r\nKey=1\r\nkey=2\r\n[T]\r\nKey=3\r\n";
+        assert_eq!(ha(text, "s", "KEY").as_deref(), Some("2"));
+        assert_eq!(ha(text, "T", "key").as_deref(), Some("3"));
+        assert_eq!(ha(text, "missing", "key"), None);
+        assert_eq!(ha("[S]\r\nNoValue\r\n", "s", "novalue"), None, "no '=' means not a kv");
+
+        // ie: replaces first occurrence, removes duplicate keys, keeps CRLF
+        let out = ie("[A]\r\nKey=1\r\nkey=2\r\nOther=x\r\n", "A", &[("Key".into(), "9".into())]);
+        assert!(out.contains("\r\nKey=9\r\n"), "first occurrence replaced: {:?}", out);
+        assert!(!out.contains("key=2"), "duplicate removed: {:?}", out);
+        assert!(out.contains("Other=x"), "unrelated keys preserved: {:?}", out);
+        assert!(out.ends_with("\r\n"), "exactly one trailing eol: {:?}", out);
+        assert!(!out.ends_with("\r\n\r\n"), "no double trailing eol: {:?}", out);
+
+        // ie: inserts a new key inside the section before trailing blank lines
+        let out2 = ie("[A]\r\nK1=1\r\n\r\n\r\n[B]\r\nZ=0\r\n", "A", &[("New".into(), "v".into())]);
+        let pos_k1 = out2.find("K1=1").unwrap();
+        let pos_new = out2.find("New=v").unwrap();
+        let pos_b = out2.find("[B]").unwrap();
+        assert!(pos_k1 < pos_new && pos_new < pos_b, "inserted inside section A: {:?}", out2);
+        assert!(out2.contains("Z=0"), "other sections untouched: {:?}", out2);
+
+        // ie: LF-only input keeps LF endings
+        let out3 = ie("[A]\nK=1\n", "A", &[("N".into(), "2".into())]);
+        assert!(!out3.contains("\r"), "no crlf introduced: {:?}", out3);
+        assert!(out3.ends_with("\n"), "lf trailing eol: {:?}", out3);
+
+        // ie: missing section is appended after stripping trailing blank lines
+        let out4 = ie("[A]\r\nK=1\r\n\r\n\r\n", "B", &[("X".into(), "1".into())]);
+        assert!(out4.contains("[B]\r\nX=1"), "new section appended: {:?}", out4);
+        assert!(!out4.contains("[A]\r\nK=1\r\n\r\n\r\n["), "blank tail stripped: {:?}", out4);
+
+        // se: adds the three depth defs, preserving existing custom defs, no dupes
+        let input = "[GENERAL]\r\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_REVERSED=1,CUSTOM=1\r\n";
+        let out5 = se(input);
+        assert!(out5.contains("CUSTOM=1"), "custom defs preserved: {:?}", out5);
+        assert!(out5.contains("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0"), "upside down added: {:?}", out5);
+        assert!(out5.contains("RESHADE_DEPTH_INPUT_IS_LOGARITHMIC=0"), "logarithmic added: {:?}", out5);
+        assert_eq!(out5.matches("RESHADE_DEPTH_INPUT_IS_REVERSED=1").count(), 1, "no duplicate: {:?}", out5);
+
+        // se: creates GENERAL section when absent
+        let out6 = se("[OTHER]\r\nK=1\r\n");
+        assert!(out6.contains("[GENERAL]"), "general section created: {:?}", out6);
+        assert!(out6.contains("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0"), "defs added: {:?}", out6);
+
+        // se: no-op when all three defs already present (exact same string back)
+        let present = "[GENERAL]\r\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0,RESHADE_DEPTH_INPUT_IS_REVERSED=1,RESHADE_DEPTH_INPUT_IS_LOGARITHMIC=0\r\n";
+        assert_eq!(se(present), present, "no-op returns input verbatim");
+    }
+
+    #[test]
+    fn nt_xe_ha_key_and_xd_conflict_validation() {
+        // nt parse: full and partial forms
+        let k = nt("36,0,0,0").expect("full form parses");
+        assert_eq!(k.vk, 36);
+        assert!(!k.ctrl && !k.shift && !k.alt);
+        let k2 = nt("45,1,0,1").expect("flags parse");
+        assert!(k2.ctrl && !k2.shift && k2.alt);
+        let k3 = nt("45").expect("vk-only parses with default flags");
+        assert_eq!(k3.vk, 45);
+        assert!(!k3.ctrl && !k3.shift && !k3.alt);
+
+        // nt rejects invalid forms
+        for bad in ["", "abc", "256", "0036", "36,2,0,0", "36,0,x,0", "1,0,0,0,0", "-1"] {
+            assert!(nt(bad).is_none(), "nt rejects {:?}", bad);
+        }
+
+        // xe canonicalizes to the full four-part form
+        assert_eq!(xe("45").as_deref(), Some("45,0,0,0"));
+        assert_eq!(xe("45,1,0,1").as_deref(), Some("45,1,0,1"));
+        assert_eq!(xe("bad"), None);
+
+        // ha_key: vk as string, "0" for invalid or zero vk
+        assert_eq!(ha_key("45,1,0,0"), "45");
+        assert_eq!(ha_key("bad"), "0");
+        assert_eq!(ha_key("0,0,0,0"), "0");
+
+        // xd: defaults alone are consistent
+        let empty = serde_json::Map::new();
+        assert!(xd(&empty, &le_defaults()).is_ok(), "defaults pass validation");
+
+        // xd: invalid key format -> unsupported
+        let mut bad_fmt = serde_json::Map::new();
+        bad_fmt.insert("panelKey".into(), json!("abc"));
+        let e = xd(&bad_fmt, &le_defaults()).unwrap_err();
+        assert_eq!(e.code, "unsupported");
+        assert!(e.zh.contains("panelKey"), "zh names the key: {}", e.zh);
+
+        // xd: zero-vk panel key is forbidden
+        let mut zero_panel = serde_json::Map::new();
+        zero_panel.insert("panelKey".into(), json!("0,0,0,0"));
+        let e2 = xd(&zero_panel, &le_defaults()).unwrap_err();
+        assert_eq!(e2.code, "unsupported");
+
+        // xd: duplicate non-zero binding across different slots -> conflict
+        let mut dup = serde_json::Map::new();
+        dup.insert("panelKey".into(), json!("45,0,0,0"));
+        dup.insert("nrToggleKey".into(), json!("45,0,0,0"));
+        let e3 = xd(&dup, &le_defaults()).unwrap_err();
+        assert_eq!(e3.code, "conflict");
+        assert!(e3.zh.contains("Insert"), "conflict names the key label: {}", e3.zh);
+
+        // xd: vk-0 bindings never conflict with each other
+        let mut zeros = serde_json::Map::new();
+        zeros.insert("reshadeMenuKey".into(), json!("0,0,0,0"));
+        zeros.insert("fgToggleKey".into(), json!("0,0,0,0"));
+        assert!(xd(&zeros, &le_defaults()).is_ok(), "unbound slots do not conflict");
+
+        // mt label sanity for the conflict text
+        assert_eq!(mt(&nt("45,0,0,0").unwrap()), "Insert");
+        assert_eq!(mt(&nt("65,1,1,0").unwrap()), "Ctrl+Shift+A");
+        assert_eq!(mt(&nt("0,0,0,0").unwrap()), "—");
+    }
+
+    #[test]
+    fn dlss5_status_reports_all_five_states() {
+        let dir = crate::testutil::unique_dir("dlss5-status");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        // none: no record, no journal
+        assert_eq!(dlss5_status(&bin), "none");
+
+        // interrupted: journal exists without a record
+        let state = bin.join(DLSS5_STATE_DIR);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("journal.json"), b"{}").unwrap();
+        assert_eq!(dlss5_status(&bin), "interrupted");
+
+        // broken: record present but not valid json (record takes precedence over journal)
+        std::fs::write(bin.join(DLSS5_RECORD), b"{ not json").unwrap();
+        assert_eq!(dlss5_status(&bin), "broken");
+
+        // broken: schema version mismatch
+        std::fs::write(bin.join(DLSS5_RECORD), serde_json::to_string(&json!({"schemaVersion": 2, "status": "installed"})).unwrap()).unwrap();
+        assert_eq!(dlss5_status(&bin), "broken");
+
+        // uninstalling: schema 3 with non-installed status
+        std::fs::write(bin.join(DLSS5_RECORD), serde_json::to_string(&json!({"schemaVersion": 3, "status": "partial"})).unwrap()).unwrap();
+        assert_eq!(dlss5_status(&bin), "uninstalling");
+
+        // installed: schema 3 + installed
+        std::fs::write(bin.join(DLSS5_RECORD), serde_json::to_string(&json!({"schemaVersion": 3, "status": "installed"})).unwrap()).unwrap();
+        assert_eq!(dlss5_status(&bin), "installed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_settings_guards_and_writes_reshade_ini() {
+        let dir = crate::testutil::unique_dir("save-settings");
+        let root = fake_game(&dir);
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+
+        // no game selected -> invalid-path
+        let env_none = mkenv(&dir, None);
+        let r = save_settings(&env_none, &json!({}));
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid-path");
+
+        let env = mkenv(&dir, Some(root.clone()));
+
+        // dlss5 not installed -> not-installed
+        let r2 = save_settings(&env, &json!({}));
+        assert_eq!(r2["ok"], false);
+        assert_eq!(r2["error"]["code"], "not-installed");
+
+        // installed record but ReShade.ini missing -> not-installed
+        install_record(&bin);
+        assert_eq!(dlss5_status(&bin), "installed");
+        let r3 = save_settings(&env, &json!({}));
+        assert_eq!(r3["ok"], false);
+        assert_eq!(r3["error"]["code"], "not-installed");
+        assert!(r3["error"]["message"]["en"].as_str().unwrap().contains("ReShade.ini"));
+
+        // non-object args -> unsupported
+        let r4 = save_settings(&env, &json!(42));
+        assert_eq!(r4["ok"], false);
+        assert_eq!(r4["error"]["code"], "unsupported");
+
+        // conflicting keys -> conflict before any write
+        let r5 = save_settings(&env, &json!({"panelKey": "45,0,0,0", "nrToggleKey": "45,0,0,0"}));
+        assert_eq!(r5["ok"], false);
+        assert_eq!(r5["error"]["code"], "conflict");
+
+        // valid patch -> success and the ini carries the merged bindings
+        let ini_path = bin.join("ReShade.ini");
+        std::fs::write(&ini_path, "[INPUT]\r\nKeyOverlay=0,0,0,0\r\nKeepThis=1\r\n").unwrap();
+        let r6 = save_settings(&env, &json!({"panelKey": "45,0,0,0"}));
+        assert!(r6.get("error").is_none(), "save errored: {}", r6);
+        let ini = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(ini.contains("KeyOverlay=45,0,0,0"), "panel key written: {}", ini);
+        assert!(ini.contains("KeepThis=1"), "unrelated ini keys preserved: {}", ini);
+        assert!(ini.contains("[RenoDX.DLSS5]"), "dlss5 section written: {}", ini);
+        assert!(ini.contains("NRFrameGen=0"), "frame gen off by default: {}", ini);
+        assert!(ini.contains("NRToggleKey=35"), "nr toggle default vk: {}", ini);
+        assert!(ini.contains("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0"), "depth defs ensured: {}", ini);
+        assert_eq!(ini.matches("KeyOverlay=").count(), 1, "no duplicate key lines: {}", ini);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn j_join_rejects_traversal_reserved_names_and_bad_chars() {
+        let base = Path::new("C:\\base");
+        assert!(j_join(base, "sub/ReShade.ini").is_ok(), "valid rel joins");
+        for bad in [
+            "",
+            "/abs",
+            "\\abs",
+            "C:drive",
+            "../escape",
+            "sub/../x",
+            "CON",
+            "nul",
+            "COM1",
+            "foo.",
+            "foo ",
+            "a*b",
+            "bad\u{0}name",
+        ] {
+            assert!(j_join(base, bad).is_err(), "bad rel {:?} rejected", bad);
+        }
+    }
 }

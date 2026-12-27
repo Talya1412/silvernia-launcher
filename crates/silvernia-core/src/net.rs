@@ -21,6 +21,9 @@ const ALLOWED_HOSTS: &[&str] = &[
     "modulus.top",
 ];
 
+/// Hard cap for a single download when no expected size is known (16 GiB).
+const MAX_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 fn allowlist_extra() -> Vec<String> {
     // Testing hook: comma-separated extra hosts (e.g. 127.0.0.1 for the local fixture server).
     crate::testenv::var("SILVERNIA_DL_EXTRA_HOSTS")
@@ -39,14 +42,49 @@ pub fn url_permitted(url: &str) -> bool {
 }
 
 fn host_allowed(url: &str) -> Result<String, String> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("Download URL contains invalid characters: {}", url));
+    }
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .ok_or_else(|| format!("Download URL must be http(s): {}", url))?;
-    let host_port = rest.split('/').next().unwrap_or("");
-    let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
-    if host.is_empty() {
-        return Err(format!("Download URL has no host: {}", url));
+    let auth_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("Download URL has invalid authority: {}", url));
+    }
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        let close = inner
+            .find(']')
+            .ok_or_else(|| format!("Download URL has invalid IPv6 host: {}", url))?;
+        let tail = &inner[close + 1..];
+        if !tail.is_empty() {
+            let port = tail
+                .strip_prefix(':')
+                .ok_or_else(|| format!("Download URL has invalid port: {}", url))?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("Download URL has invalid port: {}", url));
+            }
+        }
+        inner[..close].to_ascii_lowercase()
+    } else if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Download URL has invalid port: {}", url));
+        }
+        h.to_ascii_lowercase()
+    } else {
+        authority.to_ascii_lowercase()
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b':')
+    {
+        return Err(format!("Download URL has invalid host: {}", url));
     }
     let is_https = url.starts_with("https://");
     let extra = allowlist_extra();
@@ -253,7 +291,7 @@ fn attempt(
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
-        .map(|cl| cl + have)
+        .map(|cl| cl.saturating_add(have))
         .unwrap_or(0);
 
     let mut reader = resp.into_body().into_reader();
@@ -268,6 +306,7 @@ fn attempt(
     let mut buf = [0u8; 65536];
     let mut written = 0u64;
     let mut last_tick = Instant::now();
+    let max_total = if opts.expected_size > 0 { opts.expected_size } else { MAX_DOWNLOAD_BYTES };
     loop {
         if opts.cancel.is_cancelled() {
             return Err("cancelled".into());
@@ -276,19 +315,25 @@ fn attempt(
         if n == 0 {
             break;
         }
+        let next_total = have.saturating_add(written).saturating_add(n as u64);
+        if next_total > max_total {
+            drop(out);
+            cleanup_parts(&opts.dst);
+            return Err(format!("size-exceeded: download exceeded limit {} bytes", max_total));
+        }
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        written += n as u64;
+        written = written.saturating_add(n as u64);
         if let Some(cb) = &opts.progress {
             if last_tick.elapsed() >= Duration::from_millis(150) {
-                cb(have + written, total_len);
+                cb(have.saturating_add(written), total_len);
                 last_tick = Instant::now();
             }
         }
     }
     drop(out);
-    write_meta(&opts.dst, resp_etag.as_deref(), have + written);
+    write_meta(&opts.dst, resp_etag.as_deref(), have.saturating_add(written));
     if let Some(cb) = &opts.progress {
-        cb(have + written, total_len);
+        cb(have.saturating_add(written), total_len);
     }
     Ok((written, resp_etag))
 }
@@ -342,7 +387,7 @@ pub fn download(opts: &DownloadOpts) -> Result<u64, String> {
         } else {
             0
         };
-        if meta.len != 0 && meta.len != have {
+        if (meta.len != 0 && meta.len != have) || (opts.expected_size > 0 && have > opts.expected_size) {
             cleanup_parts(&opts.dst);
             have = 0;
         }
@@ -362,6 +407,9 @@ pub fn download(opts: &DownloadOpts) -> Result<u64, String> {
             Err(e) => {
                 if e == "cancelled" {
                     return Err("cancelled".into());
+                }
+                if e.starts_with("size-exceeded:") {
+                    return Err(e);
                 }
                 if tries >= max_tries {
                     return Err(format!("download failed after {} tries: {}", tries, e));
@@ -448,6 +496,7 @@ mod tests {
 
     struct TestServer {
         port: u16,
+        #[allow(dead_code)] // keeps the listener thread alive for the server's lifetime
         handle: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -595,5 +644,45 @@ mod tests {
         assert!(!t.is_cancelled());
         t.cancel();
         assert!(t.is_cancelled());
+    }
+
+    #[test]
+    fn url_permitted_rejects_parser_differential_bypasses() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("SILVERNIA_DL_EXTRA_HOSTS");
+        // legitimate URLs still pass
+        assert!(url_permitted("https://gamebanana.com/x"));
+        assert!(url_permitted("https://files.gamebanana.com:443/a.zip"));
+        assert!(url_permitted("https://cdn.nexusmods.com/mod.7z"));
+        // parser-differential bypasses must be refused
+        for bad in [
+            "https://gamebanana.com:443@evil.com/x.zip",
+            "https://gamebanana.com@evil.com/x.zip",
+            "https://evil.com?x=.gamebanana.com",
+            "https://evil.com#.gamebanana.com",
+            r"https://evil.com\.gamebanana.com",
+            "https://gamebanana.com:badport/x",
+            "https://gamebanana.com\n/x",
+            "http://gamebanana.com/x",
+        ] {
+            assert!(!url_permitted(bad), "must refuse: {:?}", bad);
+        }
+    }
+
+    #[test]
+    fn download_aborts_immediately_when_stream_exceeds_expected_size() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("SILVERNIA_DL_EXTRA_HOSTS", "127.0.0.1");
+        let body: Vec<u8> = vec![b'A'; 4096];
+        let srv = start_server(body, None, 0);
+        let (dir, _) = test_env();
+        let dst = dir.join("oversize.bin");
+        let mut opts = DownloadOpts::new(format!("http://127.0.0.1:{}/oversize.bin", srv.port), &dst);
+        opts.expected_size = 512;
+        let err = download(&opts).unwrap_err();
+        assert!(err.contains("size-exceeded"), "expected size-exceeded, got: {}", err);
+        assert!(!dst.exists(), "no final file");
+        assert!(!part_path(&dst).exists(), "no .part left behind");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

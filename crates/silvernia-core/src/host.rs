@@ -82,6 +82,13 @@ pub struct PickOptions {
     pub directory: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SaveOptions {
+    pub title: String,
+    pub default_name: String,
+    pub filters: Vec<(String, Vec<String>)>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfirmOptions {
     pub title: String,
@@ -110,6 +117,12 @@ pub trait Host: Send + Sync {
     fn open_url(&self, url: &str) -> HostResult<()>;
     /// file/folder picker dialog; None = cancelled.
     fn pick(&self, opts: &PickOptions) -> HostResult<Option<Vec<PathBuf>>>;
+    /// save-file dialog; None = cancelled. RealHost uses the default
+    /// (no interactive dialog available outside the tauri shell).
+    fn save_file(&self, opts: &SaveOptions) -> HostResult<Option<PathBuf>> {
+        let _ = opts;
+        Ok(None)
+    }
     /// modal confirm/message box; returns the pressed button index.
     fn confirm(&self, opts: &ConfirmOptions) -> HostResult<usize>;
     /// spawn a process. In tests this is never real.
@@ -234,6 +247,13 @@ impl Host for RecordingHost {
             None => Ok(opts.default_index),
         }
     }
+    fn save_file(&self, opts: &SaveOptions) -> HostResult<Option<PathBuf>> {
+        self.record("save_file", serde_json::to_value(opts).unwrap());
+        match self.answer("save_file") {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Ok(Some(PathBuf::from(s))),
+            _ => Ok(None),
+        }
+    }
     fn spawn(&self, req: &SpawnRequest) -> HostResult<Option<i32>> {
         self.record("spawn", serde_json::to_value(req).unwrap());
         match self.answer("spawn") {
@@ -307,6 +327,40 @@ impl Host for RecordingHost {
 /// Real host: performs actual shell operations. Used in production builds.
 pub struct RealHost;
 
+fn validate_open_url(url: &str) -> HostResult<()> {
+    if url.is_empty() || url.chars().any(|c| c.is_control()) {
+        return Err(HostError::Failed("invalid url".into()));
+    }
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err(HostError::Failed("unsupported url scheme".into()));
+    }
+    Ok(())
+}
+
+/// PowerShell 5.1 single-quoted literal. Besides ASCII `'`, PowerShell also treats
+/// the Unicode curly single quotes U+2018/U+2019/U+201A/U+201B as string delimiters,
+/// so those are emitted as `'+[char]0xXXXX+'` concatenations to prevent breakout.
+fn ps_single_quoted(s: &str) -> HostResult<String> {
+    if s.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
+        return Err(HostError::Failed("invalid control character in shortcut spec".into()));
+    }
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => out.push_str("''"),
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                let _ = write!(out, "'+[char]0x{:04x}+'", c as u32);
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    Ok(out)
+}
+
 impl Host for RealHost {
     fn open_target(&self, target: &OpenTarget) -> HostResult<()> {
         let path = target.path.to_string_lossy().to_string();
@@ -321,6 +375,7 @@ impl Host for RealHost {
         Ok(())
     }
     fn open_url(&self, url: &str) -> HostResult<()> {
+        validate_open_url(url)?;
         std::process::Command::new("rundll32")
             .args(["url.dll,FileProtocolHandler", url])
             .spawn()
@@ -372,14 +427,26 @@ impl Host for RealHost {
         })
     }
     fn registry_read(&self, key: &str, value: &str) -> HostResult<Option<String>> {
-        let out = std::process::Command::new("reg.exe")
-            .args(["query", key, "/v", value])
-            .output()
-            .map_err(|e| HostError::Failed(e.to_string()))?;
+        // an empty value name means "dump the whole key" (Electron semantics:
+        // execFileSync("reg.exe", ["query", key]) and inspect the full output).
+        let out = if value.is_empty() {
+            std::process::Command::new("reg.exe")
+                .args(["query", key])
+                .output()
+                .map_err(|e| HostError::Failed(e.to_string()))?
+        } else {
+            std::process::Command::new("reg.exe")
+                .args(["query", key, "/v", value])
+                .output()
+                .map_err(|e| HostError::Failed(e.to_string()))?
+        };
         if !out.status.success() {
             return Ok(None);
         }
         let text = String::from_utf8_lossy(&out.stdout);
+        if value.is_empty() {
+            return Ok(Some(text.to_string()));
+        }
         for line in text.lines() {
             let t = line.trim();
             if t.to_lowercase().starts_with(&value.to_lowercase()) {
@@ -395,14 +462,13 @@ impl Host for RealHost {
     }
     fn create_shortcut(&self, spec: &ShortcutSpec) -> HostResult<()> {
         let icon = spec.icon.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let esc = |s: &str| s.replace('\'', "''");
         let ps = format!(
-            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='{}';$s.WorkingDirectory='{}';$s.IconLocation='{}';$s.Save()",
-            esc(&spec.link_path.to_string_lossy()),
-            esc(&spec.target.to_string_lossy()),
-            esc(&spec.args),
-            esc(&spec.working_dir.to_string_lossy()),
-            esc(&icon),
+            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut({});$s.TargetPath={};$s.Arguments={};$s.WorkingDirectory={};$s.IconLocation={};$s.Save()",
+            ps_single_quoted(&spec.link_path.to_string_lossy())?,
+            ps_single_quoted(&spec.target.to_string_lossy())?,
+            ps_single_quoted(&spec.args)?,
+            ps_single_quoted(&spec.working_dir.to_string_lossy())?,
+            ps_single_quoted(&icon)?,
         );
         std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &ps])
@@ -429,7 +495,7 @@ impl Host for RealHost {
             if rc != 0 {
                 return Err(HostError::Failed(format!("recycle bin failed ({})", rc)));
             }
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -492,5 +558,31 @@ mod tests {
         let rec = h.recorded();
         assert_eq!(rec[0].op, "trash");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_host_open_url_rejects_non_http_and_control_chars() {
+        assert!(validate_open_url("https://example.com/a?b=1").is_ok());
+        assert!(validate_open_url("HTTP://example.com").is_ok());
+        for bad in [
+            "",
+            "file:///C:/Windows/System32/calc.exe",
+            r"\\evil\share\payload.exe",
+            "cmd.exe",
+            "javascript:alert(1)",
+            "https://example.com/\ncalc.exe",
+        ] {
+            assert!(matches!(RealHost.open_url(bad), Err(HostError::Failed(_))), "rejected: {:?}", bad);
+        }
+    }
+
+    #[test]
+    fn ps_single_quoted_escapes_ascii_and_unicode_quotes_and_rejects_controls() {
+        assert_eq!(ps_single_quoted("C:\\Games\\Silver").unwrap(), "'C:\\Games\\Silver'");
+        assert_eq!(ps_single_quoted("O'Brien").unwrap(), "'O''Brien'");
+        assert_eq!(ps_single_quoted("a\u{2019};calc").unwrap(), "'a'+[char]0x2019+';calc'");
+        assert!(ps_single_quoted("a\nb").is_err());
+        assert!(ps_single_quoted("a\rb").is_err());
+        assert!(ps_single_quoted("a\0b").is_err());
     }
 }

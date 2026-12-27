@@ -327,23 +327,21 @@ pub fn plan(
     }
     // item 13: `no` only when every enabled container index was read. there is no utoc
     // index parser in the engine yet, so any deployed container is unreadable -> unknown.
-    let mut unreadable: Vec<String> = vec![];
     let am = game.aurora_mods();
-    if am.is_dir() {
-        let mut stack = vec![am.clone()];
-        while let Some(d) = stack.pop() {
-            if let Ok(rd) = std::fs::read_dir(&d) {
-                for e in rd.flatten() {
-                    let ep = e.path();
-                    if ep.is_dir() {
-                        stack.push(ep);
-                    } else if ep.extension().map(|x| x == "utoc").unwrap_or(false) {
-                        unreadable.push(ep.to_string_lossy().to_string());
-                    }
-                }
-            }
-        }
-    }
+    let unreadable: Vec<String> = if am.is_dir() {
+        super::iostore::containers_in(&am)
+            .into_iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("utoc"))
+                    .unwrap_or(false)
+            })
+            .map(|p| p.to_string_lossy().to_string())
+            .collect()
+    } else {
+        vec![]
+    };
     let status = if unreadable.is_empty() { TriState::No } else { TriState::Unknown };
     let conflicts = json!({"status": status.to_json(), "groups": [], "unreadable": unreadable});
     if pending_choice {
@@ -397,7 +395,13 @@ pub fn finalize_plan_conflicts_with_package(
     if let Some(pkg) = package {
         refine_choices(plan, pkg, extract);
     }
-    let staging = std::env::temp_dir().join(format!("sln-planhash-{}", std::process::id()));
+    // process-unique staging dir: parallel tests in the same process must never share it
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let staging = std::env::temp_dir().join(format!(
+        "sln-planhash-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&staging)?;
     struct G(PathBuf);
     impl Drop for G {
@@ -406,6 +410,11 @@ pub fn finalize_plan_conflicts_with_package(
         }
     }
     let _g = G(staging.clone());
+    // extracted pak/utoc containers of the incoming mod, gathered in one flat dir so
+    // the conflict scan can index the staged mod exactly like a deployed one
+    let staged_mod_dir = staging.join("staged_mod");
+    std::fs::create_dir_all(&staged_mod_dir)?;
+    let mut staged_stem: Option<String> = None;
     let mut staged_hashes: BTreeMap<String, (String, u64)> = BTreeMap::new();
     for (i, pf) in plan.files.iter().enumerate() {
         if pf.action == "ini-merge" {
@@ -416,6 +425,23 @@ pub fn finalize_plan_conflicts_with_package(
         let hash = super::apply::sha256_file(&stage)?;
         let len = std::fs::metadata(&stage).map(|m| m.len())?;
         staged_hashes.insert(pf.source.clone(), (hash, len));
+        // collect extracted containers for the conflict index below
+        let ext = pf.dest.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "utoc" || ext == "pak" {
+            if let Some(fname) = pf.dest.file_name() {
+                let _ = std::fs::copy(&stage, staged_mod_dir.join(fname));
+            }
+            let is_utoc = ext == "utoc";
+            let prefer = match &staged_stem {
+                None => true,
+                Some(_) => is_utoc,
+            };
+            if prefer {
+                if let Some(s) = pf.dest.file_stem() {
+                    staged_stem = Some(s.to_string_lossy().to_string());
+                }
+            }
+        }
     }
     let mut identical = 0usize;
     for pf in plan.files.iter_mut() {
@@ -438,8 +464,13 @@ pub fn finalize_plan_conflicts_with_package(
         });
     }
     // conflict scan: read utoc indexes of the staged pak sets of this mod and the
-    // enabled mods, using the shared conflict base
-    let conflicts = super::conflicts::compute_conflicts(&game.root, user_data, true);
+    // enabled mods, using the shared conflict base. The staged mod's extracted
+    // containers are injected as a synthetic enabled entry; a same-named library
+    // mod is excluded so replacing it never self-conflicts.
+    let staged_arg = staged_stem
+        .as_deref()
+        .map(|s| (plan.mod_name.as_str(), s, staged_mod_dir.as_path()));
+    let conflicts = super::conflicts::compute_conflicts_with_staged(&game.root, user_data, true, staged_arg);
     plan.conflicts = conflicts;
     Ok(())
 }
@@ -553,4 +584,82 @@ fn compute_choice_verdict(
         }
     }
     "independent"
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::units::{Unit, UnitKind};
+    use serde_json::json;
+
+    #[test]
+    fn stem_priority_priority_stem_and_strip_priority() {
+        assert_eq!(stem_priority("Mod_20_P"), 20);
+        assert_eq!(stem_priority("Mod_0_P"), 0);
+        assert_eq!(stem_priority("Mod"), 0);
+        assert_eq!(stem_priority("Mod_10_p"), 0, "lowercase p does not match");
+
+        assert_eq!(priority_stem("Mod_10_P", 50), "Mod_50_P");
+        assert_eq!(priority_stem("Mod", 5), "Mod_5_P");
+
+        assert_eq!(strip_priority("Mod_10_P"), "Mod");
+        assert_eq!(strip_priority("Mod"), "Mod");
+    }
+
+    #[test]
+    fn mod_key_for_and_dest_for_map_unit_kinds() {
+        assert_eq!(mod_key_for("MyMod"), mod_key_for("mymod"), "case-insensitive key");
+        let key = mod_key_for("MyMod");
+        assert_eq!(key.len(), 16);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "lowercase hex: {}", key);
+
+        let game = GameLayout2 {
+            root: PathBuf::from("C:\\G\\SP"),
+            bin_dir: PathBuf::from("C:\\G\\SP\\SilverPalace\\Binaries\\Win64"),
+        };
+        let lib = PathBuf::from("C:\\Lib\\M");
+        let unit = |kind: UnitKind| Unit {
+            kind,
+            stem: "s".into(),
+            files: vec![],
+            dir: String::new(),
+            meta: json!({}),
+        };
+
+        assert_eq!(dest_for(&unit(UnitKind::Pak), &game, &lib), lib.clone());
+        assert_eq!(dest_for(&unit(UnitKind::SpfMod), &game, &lib), lib.clone());
+        assert_eq!(dest_for(&unit(UnitKind::Asi), &game, &lib), game.bin_dir.clone());
+        assert_eq!(dest_for(&unit(UnitKind::SpfPlugin), &game, &lib), game.bin_dir.clone());
+        assert_eq!(dest_for(&unit(UnitKind::ProxyDll), &game, &lib), game.bin_dir.clone());
+        assert_eq!(dest_for(&unit(UnitKind::Ue4ssRuntime), &game, &lib), game.bin_dir.clone());
+        assert_eq!(
+            dest_for(&unit(UnitKind::Ue4ssLua), &game, &lib),
+            game.bin_dir.join("ue4ss").join("Mods")
+        );
+        assert_eq!(dest_for(&unit(UnitKind::EngineIni), &game, &lib), game.ue5_config());
+    }
+
+    #[test]
+    fn receipt_owner_matches_dest_case_insensitively() {
+        let ud = crate::testutil::unique_dir("receipt_owner");
+        let rd = crate::mods::apply::receipts_dir(&ud);
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(
+            rd.join("r1.json"),
+            serde_json::to_string(&json!({
+                "files": [{"dest": "C:\\Lib\\Mod\\A.pak", "sha256": "deadbeef"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            receipt_owner(&ud, Path::new("c:/lib/mod/a.pak")),
+            Some("deadbeef".to_string())
+        );
+        assert_eq!(receipt_owner(&ud, Path::new("c:/lib/mod/other.pak")), None);
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
 }

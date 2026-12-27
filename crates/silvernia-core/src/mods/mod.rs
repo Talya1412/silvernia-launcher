@@ -281,3 +281,5 @@ pub fn is_reparse_point(p: &std::path::Path) -> bool {
 
 #[cfg(test)]
 pub mod tests;
+#[cfg(test)]
+mod conflict_tests;

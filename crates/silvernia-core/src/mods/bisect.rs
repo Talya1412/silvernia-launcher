@@ -265,3 +265,106 @@ pub fn restore(user_data: &Path, game: &GameLayout2, run: &TxRun) -> ModsResult<
     clear_state(user_data);
     Ok(json!({"restored": restored}))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    // minimal fakes satisfying the TxRun seams; the no-state paths never use them.
+    struct FakeRunning;
+    impl super::super::GameRunning for FakeRunning {
+        fn running(&self) -> bool {
+            false
+        }
+    }
+    struct FakeClock;
+    impl super::super::Clock for FakeClock {
+        fn now_ms(&self) -> u64 {
+            1000
+        }
+    }
+    struct FakeTrash;
+    impl crate::mods::tx::TrashBin for FakeTrash {
+        fn trash(&self, _path: &Path) -> ModsResult<()> {
+            Ok(())
+        }
+    }
+
+    fn game_and_run(ud: &Path) -> (GameLayout2, TxRun<'static>, PathBuf) {
+        let root = ud.join("fakegame");
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&bin).unwrap();
+        let game = GameLayout2 { root: root.clone(), bin_dir: bin };
+        // leak small zero-sized fakes to satisfy 'static lifetime without depending on ud scope
+        let running: &'static FakeRunning = Box::leak(Box::new(FakeRunning));
+        let clock: &'static FakeClock = Box::leak(Box::new(FakeClock));
+        let trash: &'static FakeTrash = Box::leak(Box::new(FakeTrash));
+        let fault: &'static crate::mods::tx::NoTxFault = Box::leak(Box::new(crate::mods::tx::NoTxFault));
+        let vol = root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| root.clone());
+        let vol_static: &'static Path = Box::leak(vol.into_boxed_path());
+        let ud_static: &'static Path = Box::leak(ud.to_path_buf().into_boxed_path());
+        let run = TxRun {
+            user_data: ud_static,
+            backup_volume_root: vol_static,
+            game_running: running,
+            clock,
+            trash,
+            fault,
+        };
+        (game, run, root)
+    }
+
+    #[test]
+    fn save_load_and_clear_state_roundtrip() {
+        let ud = crate::testutil::unique_dir("bisect-state");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        assert!(load_state(&ud).is_none(), "no state file initially");
+
+        let st = BisectState {
+            remaining: vec!["A".into(), "B".into()],
+            disabled_by_bisect: vec!["C".into()],
+            step: 2,
+            snapshot: vec![SnapshotEntry { name: "A".into(), pak_files: vec!["a.pak".into()] }],
+            verify_suspect: Some("A".into()),
+            inconclusive: vec!["B".into()],
+        };
+        save_state(&ud, &st).expect("save");
+
+        let loaded = load_state(&ud).expect("loaded");
+        assert_eq!(loaded.remaining, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(loaded.disabled_by_bisect, vec!["C".to_string()]);
+        assert_eq!(loaded.step, 2);
+        assert_eq!(loaded.snapshot.len(), 1);
+        assert_eq!(loaded.snapshot[0].name, "A");
+        assert_eq!(loaded.snapshot[0].pak_files, vec!["a.pak".to_string()]);
+        assert_eq!(loaded.verify_suspect, Some("A".to_string()));
+        assert_eq!(loaded.inconclusive, vec!["B".to_string()]);
+
+        clear_state(&ud);
+        assert!(load_state(&ud).is_none(), "cleared");
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn next_feedback_and_restore_without_state_return_safe_defaults() {
+        let ud = crate::testutil::unique_dir("bisect-nostate");
+        std::fs::create_dir_all(&ud).unwrap();
+        let (game, run, _root) = game_and_run(&ud);
+
+        // with no bisect-state.json present, all three entry points return safe shapes
+        let n = next(&ud, &game, &run).expect("next ok");
+        assert_eq!(n["error"], json!("no bisect in progress"));
+
+        let f = feedback(&ud, &game, true, &run).expect("feedback ok");
+        assert_eq!(f["error"], json!("no bisect in progress"));
+
+        let r = restore(&ud, &game, &run).expect("restore ok");
+        assert_eq!(r["restored"], json!([]));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+}

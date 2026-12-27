@@ -14,3 +14,5 @@ pub mod presetops;
 pub mod freecam;
 pub mod mfg6x;
 pub mod keyfmt;
+pub mod feedback;
+pub mod frame_proxy;

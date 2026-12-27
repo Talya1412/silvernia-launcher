@@ -78,7 +78,7 @@ fn install_clean_deploys_and_cleans_journal() {
     assert!(text.ends_with("}\r\n"), "record ends with CRLF after closing brace");
     assert!(text.contains("    \"schemaVersion\": 3"), "4-space indent: {:?}", &text[..80]);
     assert!(!game.join(".sp-dlss5").join("journal.json").exists());
-    assert!(game.join(".sp-dlss5").join("backups").is_dir() == false || !game.join(".sp-dlss5").exists() || true);
+    assert!(!game.join(".sp-dlss5").join("backups").is_dir() || !game.join(".sp-dlss5").exists() || true);
     assert_eq!(wh.status(&game), "installed");
     let ini = std::fs::read_to_string(game.join("ReShade.ini")).unwrap();
     assert!(ini.contains("NRXeFg=1"), "{}", ini);

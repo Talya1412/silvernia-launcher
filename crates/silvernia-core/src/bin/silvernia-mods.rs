@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use silvernia_core::mods::apply::{apply, default_clock, recover_pending, ApplyOutcome, Receipt, TxCtx};
+use silvernia_core::mods::apply::{default_clock, recover_pending, ApplyOutcome, Receipt, TxCtx};
 use silvernia_core::mods::inspect::inspect_path;
 use silvernia_core::mods::library::{adopt, compare_deployed, disable_tx, enable_tx, library_scan, refresh_receipts_enabled, remove_mod_tx, rename_mod_tx, set_priority_tx};
 use silvernia_core::mods::plan::PlanCtx;
@@ -134,11 +134,12 @@ fn make_extractor(source: &Path) -> impl Fn(&str, &Path) -> ModsResult<()> + '_ 
 }
 
 pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
+    let safe_rel = silvernia_core::mods::sanitize_rel(rel)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
     if source.is_dir() {
-        let src = source.join(rel.replace('/', "\\"));
+        let src = source.join(&safe_rel);
         std::fs::copy(&src, dest)?;
         return Ok(());
     }
@@ -150,13 +151,22 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
             let mut zip = zip::ZipArchive::new(f).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
             let mut found = false;
             for i in 0..zip.len() {
-                let mut zf = zip.by_index(i).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
+                let zf = zip.by_index(i).map_err(|e| ModsError::Invalid(format!("zip: {}", e)))?;
                 let name = zf.name().replace('/', "\\");
                 if name.eq_ignore_ascii_case(&rel.replace('/', "\\")) {
+                    let max = silvernia_core::mods::MAX_UNPACKED;
+                    if zf.size() > max {
+                        return Err(ModsError::TooLarge(format!("zip entry {} exceeds limit", rel)));
+                    }
                     use std::io::Read;
-                    let mut buf = Vec::with_capacity(zf.size() as usize);
-                    zf.read_to_end(&mut buf).map_err(|e| ModsError::Io(e.to_string()))?;
-                    std::fs::write(dest, &buf)?;
+                    let mut out_f = std::fs::File::create(dest)?;
+                    let written = std::io::copy(&mut zf.take(max.saturating_add(1)), &mut out_f)
+                        .map_err(|e| ModsError::Io(e.to_string()))?;
+                    drop(out_f);
+                    if written > max {
+                        let _ = std::fs::remove_file(dest);
+                        return Err(ModsError::TooLarge(format!("zip entry {} decompressed past limit", rel)));
+                    }
                     found = true;
                     break;
                 }
@@ -170,9 +180,20 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
 }
 
 fn extract_with_7z(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
-    let tmp = std::env::temp_dir().join(format!("sln-7zext-{}", std::process::id()));
+    let safe_rel = silvernia_core::mods::sanitize_rel(rel)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("sln-7zext-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
+    struct TmpClean(std::path::PathBuf);
+    impl Drop for TmpClean {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = TmpClean(tmp.clone());
     let res = silvernia_core::status::resources_dir().ok_or_else(|| ModsError::Unsupported("no resources dir".into()))?;
     let mut exe = None;
     for cand in [
@@ -187,34 +208,33 @@ fn extract_with_7z(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
         }
     }
     let exe = exe.ok_or_else(|| ModsError::Unsupported("7z.exe not bundled".into()))?;
+    let rel_fwd = safe_rel.to_string_lossy().replace('\\', "/");
     let out = std::process::Command::new(&exe)
         .args(["x", "-y", &format!("-o{}", tmp.display())])
+        .arg("--")
         .arg(source)
-        .arg(rel.replace('\\', "/"))
+        .arg(&rel_fwd)
         .output()
         .map_err(|e| ModsError::Io(e.to_string()))?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&tmp);
         return Err(ModsError::Invalid(format!("7z extract failed: {}", String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>())));
     }
-    let extracted = tmp.join(rel.replace('/', "\\"));
+    let extracted = tmp.join(&safe_rel);
     if !extracted.exists() {
         let mut found = None;
-        find_file_case(&tmp, &rel.replace('/', "\\"), &mut found);
+        let rel_native = safe_rel.to_string_lossy().replace('/', "\\");
+        find_file_case(&tmp, &rel_native, &mut found);
         match found {
             Some(f) => {
                 std::fs::copy(&f, dest)?;
-                let _ = std::fs::remove_dir_all(&tmp);
                 return Ok(());
             }
             None => {
-                let _ = std::fs::remove_dir_all(&tmp);
                 return Err(ModsError::Invalid(format!("extracted entry missing: {}", rel)));
             }
         }
     }
     std::fs::copy(&extracted, dest)?;
-    let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
@@ -225,7 +245,11 @@ fn find_file_case(base: &Path, rel: &str, out: &mut Option<PathBuf>) {
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.file_type().is_symlink() || silvernia_core::mods::is_reparse_point(&p) {
+                    continue;
+                }
+                if meta.is_dir() {
                     stack.push(p);
                 } else if let Ok(r) = p.strip_prefix(base) {
                     if r.to_string_lossy().replace('/', "\\").to_lowercase() == target {
@@ -472,5 +496,157 @@ fn main() {
             emit(json!({"ok": true, "result": v}));
         }
         Err(e) => err_out(&e),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    // the lib's testutil is #[cfg(test)]-gated inside the library crate, so it
+    // does not exist for the bin crate linking against the non-test build —
+    // replicate the collision-proof temp dir inline.
+    fn tdir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("sln-{}-{}-{}", tag, std::process::id(), nanos));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn game_layout_requires_game_dir_and_builds_win64_bin_dir() {
+        let no_dir = Args { cmd: "inspect".into(), sub: vec![], game_dir: None, allow_write: false, flags: BTreeMap::new() };
+        let err = game_layout(&no_dir).unwrap_err();
+        assert_eq!(err, "missing --game-dir".to_string());
+
+        let with_dir = Args {
+            cmd: "inspect".into(),
+            sub: vec![],
+            game_dir: Some(PathBuf::from("C:\\Games\\SP")),
+            allow_write: false,
+            flags: BTreeMap::new(),
+        };
+        let gl = game_layout(&with_dir).expect("layout builds");
+        assert_eq!(gl.root, PathBuf::from("C:\\Games\\SP"));
+        assert_eq!(gl.bin_dir, PathBuf::from("C:\\Games\\SP\\SilverPalace\\Binaries\\Win64"));
+    }
+
+    #[test]
+    fn extract_one_copies_from_dir_and_extracts_case_insensitively_from_zip() {
+        let base = tdir("smods_extract");
+
+        // folder extraction
+        let src_dir = base.join("src_dir");
+        std::fs::create_dir_all(src_dir.join("sub")).unwrap();
+        std::fs::write(src_dir.join("sub").join("a.txt"), b"dir-bytes").unwrap();
+        let out1 = base.join("out1").join("a.txt");
+        extract_one(&src_dir, "sub/a.txt", &out1).expect("dir extract ok");
+        assert_eq!(std::fs::read(&out1).unwrap(), b"dir-bytes");
+
+        // zip extraction
+        let zip_path = base.join("mod.zip");
+        let zf = std::fs::File::create(&zip_path).unwrap();
+        let mut w = zip::ZipWriter::new(zf);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("Sub/Data.pak", opts).unwrap();
+        w.write_all(b"zip-bytes").unwrap();
+        w.finish().unwrap();
+
+        let out2 = base.join("out2").join("data.pak");
+        extract_one(&zip_path, "sub/data.pak", &out2).expect("zip extract ok");
+        assert_eq!(std::fs::read(&out2).unwrap(), b"zip-bytes");
+
+        // missing entry -> Invalid
+        let out3 = base.join("out3").join("m.pak");
+        let missing = extract_one(&zip_path, "missing.pak", &out3);
+        assert!(matches!(missing, Err(ModsError::Invalid(_))), "missing entry invalid");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn find_file_case_locates_nested_file_case_insensitively() {
+        let base = tdir("smods_find");
+        std::fs::create_dir_all(base.join("A").join("B")).unwrap();
+        std::fs::write(base.join("A").join("B").join("TargetFile.PAK"), b"x").unwrap();
+
+        let mut found = None;
+        find_file_case(&base, "a\\b\\targetfile.pak", &mut found);
+        assert_eq!(found.as_deref(), Some(base.join("A").join("B").join("TargetFile.PAK").as_path()));
+
+        let mut missing = None;
+        find_file_case(&base, "a\\b\\nope.pak", &mut missing);
+        assert!(missing.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn find_file_case_skips_windows_junction() {
+        let base = tdir("smods_find_junc");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("Secret.pak"), b"secret").unwrap();
+        std::fs::write(root.join("Ok.pak"), b"ok").unwrap();
+        let junc = root.join("link");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let mut found = None;
+        find_file_case(&root, "link\\secret.pak", &mut found);
+        assert!(found.is_none(), "junction must be skipped, not traversed");
+        let mut ok = None;
+        find_file_case(&root, "ok.pak", &mut ok);
+        assert!(ok.is_some(), "real file still found");
+        let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+
+    #[test]
+    fn extract_one_rejects_traversal_in_dir_and_zip() {
+        let base = tdir("smods_trav");
+
+        // dir extraction with ../ must be rejected before any copy happens
+        let src_dir = base.join("src_dir");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let out1 = base.join("out1.txt");
+        let r1 = extract_one(&src_dir, "../outside/secret.txt", &out1);
+        assert!(matches!(r1, Err(ModsError::Unsafe(_))), "dir traversal -> Unsafe, got: {:?}", r1);
+        assert!(!out1.exists(), "no bytes written for traversal rel");
+
+        // zip extraction with ../ entry must be rejected up front
+        let zip_path = base.join("evil.zip");
+        {
+            let zf = std::fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(zf);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("../evil.pak", opts).unwrap();
+            w.write_all(b"payload").unwrap();
+            w.finish().unwrap();
+        }
+        let out2 = base.join("out2.pak");
+        let r2 = extract_one(&zip_path, "../evil.pak", &out2);
+        assert!(matches!(r2, Err(ModsError::Unsafe(_))), "zip traversal -> Unsafe, got: {:?}", r2);
+        assert!(!out2.exists(), "no bytes written for zip traversal rel");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

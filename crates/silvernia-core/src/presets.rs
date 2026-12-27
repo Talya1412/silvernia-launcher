@@ -707,7 +707,7 @@ fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin
         }
     }
     if shared.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&shared) {
+        if let Ok(rd) = std::fs::read_dir(shared) {
             for e in rd.flatten() {
                 if !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     continue;
@@ -716,7 +716,7 @@ fn presets_status_impl(user_dir: &std::path::Path, shared: &std::path::Path, bin
                 if !fname.to_lowercase().ends_with(".ini") {
                     continue;
                 }
-                if let Some((payload, path)) = read_shared_preset(&shared, &fname) {
+                if let Some((payload, path)) = read_shared_preset(shared, &fname) {
                     presets.push(to_summary(&format!("shared/{}", fname), &path, &payload, "shared-renodx", None));
                 }
             }

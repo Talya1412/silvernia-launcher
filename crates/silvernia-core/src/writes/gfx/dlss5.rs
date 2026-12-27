@@ -118,7 +118,7 @@ fn aa(p: &Path) -> bool {
 
 /// `nd` validity + per-segment `td` checks, containment inside base. `J`.
 pub fn j(base: &Path, rel: &str) -> PR<PathBuf> {
-    let nd = regex::Regex::new(r#"(^[\\/]|[:*?"<>|]|(^|[\\/])\\.{1,2}([\\/]|$)|[. ]([\\/]|$))"#).unwrap();
+    let nd = regex::Regex::new(r#"(^[\\/]|[:*?"<>|]|(^|[\\/])\.{1,2}([\\/]|$)|[. ]([\\/]|$))"#).unwrap();
     if rel.is_empty() || nd.is_match(rel) {
         return Err(P::new("invalid-path", "无效的相对文件名。", "Tên tệp tương đối không hợp lệ."));
     }
@@ -146,7 +146,7 @@ pub fn ta(p: &Path) -> Option<String> {
     crate::deploy::file_sha256(p)
 }
 
-fn uuid_hex() -> String {
+pub fn uuid_hex() -> String {
     // bi(): randomUUID without dashes — no uuid dep needed, use random bytes.
     let mut b = [0u8; 16];
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -396,7 +396,7 @@ fn ht(scope: &str, name: &str, dirs: &Dirs) -> PR<PathBuf> {
             None => Err(P::new("integrity", "缺少 Streamline 运行库位置。", "Chưa thiết lập thư mục thư viện Streamline.")),
         }
     } else {
-        j(if scope == "game" { &dirs.game_dir } else { &dirs.runtime_dir }, name)
+        j(if scope == "game" { dirs.game_dir } else { dirs.runtime_dir }, name)
     }
 }
 
@@ -877,8 +877,7 @@ impl<'a> Wh<'a> {
         let mut files: Vec<RecordFile> = Vec::new();
         let journal_path = state.join("journal.json");
         let result = (|| -> PR<usize> {
-            let mut c = 0u32;
-            for d in &manifest {
+            for (c, d) in manifest.iter().enumerate() {
                 let (scope, name) = if rs_file(&d.scope, &d.name) { (d.scope.clone(), self.proxy.clone()) } else { (d.scope.clone(), d.name.clone()) };
                 let target = ht(&scope, &name, dirs)?;
                 if ga(&target) {
@@ -890,7 +889,6 @@ impl<'a> Wh<'a> {
                     return Err(P::new("conflict", "已有不同版本的共享运行库，未覆盖。", "Đã có một thư viện dùng chung khác phiên bản nên không ghi đè."));
                 }
                 let id = format!("{:05}", c);
-                c += 1;
                 // shared-runtime files that already exist with identical
                 // content are `keep`: they are never backed up, copied or
                 // restored, and their record carries before:null — zt
@@ -990,9 +988,7 @@ impl<'a> Wh<'a> {
                 }
                 Ok(())
             })();
-            if let Err(re) = rollback {
-                return Err(re);
-            }
+            rollback?;
             return Err(e);
         }
         result
@@ -1097,5 +1093,83 @@ impl<'a> Wh<'a> {
             return Ok(true);
         }
         Ok(want.iter().any(|f| have.get(&format!("{}/{}", f.scope, f.name)) != Some(&f.sha256)))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zn_rs_file_and_sha256_ok_classify_scopes_and_hashes() {
+        assert!(!zn("game"));
+        assert!(zn("runtime"));
+        assert!(zn("sl"));
+
+        assert!(rs_file("game", "dxgi.dll"));
+        assert!(rs_file("game", "d3d12.dll"));
+        assert!(!rs_file("game", "ReShade.ini"));
+        assert!(!rs_file("runtime", "dxgi.dll"));
+
+        assert!(sha256_ok(&"0".repeat(64)));
+        assert!(!sha256_ok(&"A".repeat(64)), "uppercase rejected");
+        assert!(!sha256_ok(&"0".repeat(63)), "wrong length rejected");
+    }
+
+    #[test]
+    fn j_validates_rel_path_and_resolves_inside_base() {
+        let base = crate::testutil::unique_dir("dlss5_j");
+        let ok = j(&base, "sub/dxgi.dll").unwrap();
+        assert!(ok.ends_with(Path::new("sub").join("dxgi.dll")), "resolved inside base: {}", ok.display());
+        let ok_win = j(&base, "sub\\a\\dxgi.dll").unwrap();
+        assert!(ok_win.ends_with(Path::new("sub").join("a").join("dxgi.dll")), "windows separators: {}", ok_win.display());
+
+        for bad in ["", "/abs", "\\abs", "bad:name", "a//b", "trail.", "trail ", ".", "..", "a/../b", "a/./b"] {
+            assert_eq!(j(&base, bad).unwrap_err().code, "invalid-path", "rejected: {:?}", bad);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn record_roundtrip_write_and_parse_preserves_schema_v3() {
+        let dir = crate::testutil::unique_dir("dlss5_rec");
+        let p = dir.join("rec.json");
+        // id is a 5-digit numeric string per the zod schema; files.len() must be 7..=3000
+        let files: Vec<RecordFile> = (1..=7)
+            .map(|i| RecordFile {
+                id: format!("{:05}", i),
+                scope: "game".into(),
+                name: "dxgi.dll".into(),
+                sha256: "a".repeat(64),
+                before: None,
+                backup: String::new(),
+                keep: false,
+                extra: Map::new(),
+            })
+            .collect();
+        let r = Record {
+            schema_version: 3,
+            package: "dlss5".into(),
+            status: "installed".into(),
+            files,
+            extra: Map::new(),
+        };
+        write_record(&p, &r).unwrap();
+
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let parsed = parse_record(&v).expect("valid v3 record parses");
+        assert_eq!(parsed.schema_version, 3);
+        assert_eq!(parsed.package, "dlss5");
+        assert_eq!(parsed.status, "installed");
+        assert_eq!(parsed.files.len(), 7);
+        assert_eq!(parsed.files[0].id, "00001");
+        assert_eq!(parsed.files[0].name, "dxgi.dll");
+        assert_eq!(parsed.files[0].sha256, "a".repeat(64));
+
+        assert!(parse_record(&json!({"schemaVersion": 2})).is_none(), "schema v2 rejected");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -84,3 +84,38 @@ pub fn invariant_check() -> ModsResult<()> {
     }
     Ok(())
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invariant_check_and_ad_files_table_valid() {
+        assert!(invariant_check().is_ok(), "invariant holds");
+        assert_eq!(AD_FILES.len(), 4, "pak+ucas+utoc+preview");
+        for (fname, sha) in AD_FILES {
+            assert_eq!(sha.len(), 64, "{} sha len", fname);
+            assert!(sha.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{} lowercase hex", fname);
+        }
+    }
+
+    #[test]
+    fn write_marker_creates_once_and_never_overwrites() {
+        let dir = crate::testutil::unique_dir("antidither-marker");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join(AD_MARKER);
+
+        // first call creates with AD_STEM contents
+        write_marker(&marker);
+        assert!(marker.exists(), "marker created");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), AD_STEM);
+
+        // overwrite externally, second call must not clobber (wx / create_new semantics)
+        std::fs::write(&marker, "custom").unwrap();
+        write_marker(&marker);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "custom", "never overwritten");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

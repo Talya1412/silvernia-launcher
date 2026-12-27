@@ -250,10 +250,10 @@ mod tests {
     fn toggle_success_updates_file() {
         let (dir, ctx) = tctx();
         let f = FakeFetch { liked_response: Some(json!({"success": true, "liked": true})) };
-        assert_eq!(toggle(&ctx, &f, 42).unwrap(), true);
+        assert!(toggle(&ctx, &f, 42).unwrap());
         assert!(load(&ctx).liked.contains(&42));
         let f2 = FakeFetch { liked_response: Some(json!({"success": true, "liked": false})) };
-        assert_eq!(toggle(&ctx, &f2, 42).unwrap(), false);
+        assert!(!toggle(&ctx, &f2, 42).unwrap());
         assert!(!load(&ctx).liked.contains(&42));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3,8 +3,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use super::dlss5::{ma, te, P, PR};
-use super::orch::Events;
+use super::dlss5::{ma, te, PR};
 use super::settings::{ha, ie, se};
 
 fn mfg_walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
@@ -27,6 +26,10 @@ fn join_rel(base: &Path, rel: &str) -> PathBuf {
 
 fn sha256_file(p: &Path) -> String {
     crate::status::sha256_file(p)
+}
+
+pub fn utc_timestamp_14() -> String {
+    iso_ts14()
 }
 
 fn iso_ts14() -> String {
@@ -79,6 +82,7 @@ fn rm_force(p: &Path) {
             if let Ok(m) = std::fs::metadata(p) {
                 if m.file_attributes() & 1 != 0 {
                     let mut perm = m.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
                     perm.set_readonly(false);
                     let _ = std::fs::set_permissions(p, perm);
                 }

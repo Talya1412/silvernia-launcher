@@ -10,7 +10,7 @@ pub fn loadouts_dir(user_data: &Path) -> PathBuf {
 }
 
 pub fn loadout_path(user_data: &Path, name: &str) -> ModsResult<PathBuf> {
-    if name.is_empty() || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+    if name.is_empty() || name.contains(['/', '\\']) || super::sanitize_rel(name).is_err() {
         return Err(ModsError::Invalid(format!("invalid loadout name: {}", name)));
     }
     Ok(loadouts_dir(user_data).join(format!("{}.json", name)))
@@ -168,4 +168,97 @@ pub fn unused_receipts(user_data: &Path, live_keys: &[String]) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loadout_path_rejects_bad_names_and_resolves_valid() {
+        let ud = crate::testutil::unique_dir("loadouts-path");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        let p = loadout_path(&ud, "Default").expect("valid name");
+        assert!(p.ends_with(Path::new("loadouts").join("Default.json")), "path shape: {:?}", p);
+
+        for bad in ["", "a/b", "a\\b", "a:b", "a*b", "a?b"] {
+            assert!(matches!(loadout_path(&ud, bad), Err(ModsError::Invalid(_))), "bad name {:?} rejected", bad);
+        }
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn import_export_list_and_diff_loadouts_roundtrip() {
+        let ud = crate::testutil::unique_dir("loadouts-io");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        // invalid / wrong-version files rejected
+        let missing = ud.join("nope.json");
+        assert!(matches!(import(&ud, &missing, "x"), Err(ModsError::Invalid(_))), "unreadable -> Invalid");
+        let badv = ud.join("badv.json");
+        std::fs::write(&badv, serde_json::to_string(&json!({"version": 2, "mods": []})).unwrap()).unwrap();
+        assert!(matches!(import(&ud, &badv, "x"), Err(ModsError::Invalid(_))), "v2 -> Invalid");
+
+        // two valid v1 loadouts
+        let a = ud.join("a.json");
+        std::fs::write(&a, serde_json::to_string(&json!({"version":1,"mods":[{"name":"A"},{"name":"B"}]})).unwrap()).unwrap();
+        let b = ud.join("b.json");
+        std::fs::write(&b, serde_json::to_string(&json!({"version":1,"mods":[{"name":"B"},{"name":"C"}]})).unwrap()).unwrap();
+        assert!(import(&ud, &a, "alpha").is_ok());
+        assert!(import(&ud, &b, "beta").is_ok());
+
+        // list sees both
+        let l = list(&ud);
+        assert_eq!(l.as_array().map(|x| x.len()), Some(2), "two loadouts listed: {}", l);
+
+        // diff: A only in alpha, C only in beta, B common (count 1)
+        let d = diff_loadouts(&ud, "alpha", "beta").expect("diff");
+        assert_eq!(d["onlyA"], json!(["A"]));
+        assert_eq!(d["onlyB"], json!(["C"]));
+        assert_eq!(d["common"], json!(1));
+
+        // export writes the loadout json with its name
+        let dest = ud.join("exported.json");
+        export(&ud, "alpha", &dest).expect("export");
+        let ev: Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
+        assert_eq!(ev["name"], json!("alpha"));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn unused_receipts_filters_out_live_keys() {
+        let ud = crate::testutil::unique_dir("loadouts-receipts");
+        let rd = crate::mods::apply::receipts_dir(&ud);
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(rd.join("k1.json"), b"{}").unwrap();
+        std::fs::write(rd.join("k2.json"), b"{}").unwrap();
+
+        let unused = unused_receipts(&ud, &["k1".to_string()]);
+        assert_eq!(unused.len(), 1, "only k2 is unused: {:?}", unused);
+        assert_eq!(unused[0].file_name().unwrap().to_string_lossy(), "k2.json");
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn loadout_path_rejects_reserved_names_traversal_and_trailing_dots() {
+        let ud = crate::testutil::unique_dir("loadouts-sanitize");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        for bad in ["..", ".", "CON", "nul", "COM1", "foo.", "foo ", "bad\u{0}name"] {
+            assert!(
+                matches!(loadout_path(&ud, bad), Err(ModsError::Invalid(_))),
+                "bad name {:?} must be rejected",
+                bad
+            );
+        }
+        // a normal name still resolves
+        assert!(loadout_path(&ud, "Default").is_ok(), "normal name still valid");
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
 }

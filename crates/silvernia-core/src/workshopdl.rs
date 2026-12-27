@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -256,7 +255,7 @@ fn protect_tokens(s: &str) -> (String, Vec<String>) {
         ] {
             if rem.starts_with(lbl) {
                 let after = &rem[lbl.len()..];
-                let end = after.find(|c| c == '|' || c == '\n' || c == '\r').unwrap_or(after.len());
+                let end = after.find(['|', '\n', '\r']).unwrap_or(after.len());
                 let raw_val = &after[..end];
                 let val = raw_val.trim();
                 let trailing = if raw_val.ends_with(' ') { " " } else { "" };
@@ -352,9 +351,9 @@ fn protect_tokens(s: &str) -> (String, Vec<String>) {
         // Skip known proper/framework phrases on word boundary
         let mut matched_phrase: Option<&str> = None;
         for ph in protected_phrases {
-            if rest.starts_with(ph) {
+            if let Some(after_ph) = rest.strip_prefix(ph) {
                 let prev_ok = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
-                let next_char = rest[ph.len()..].chars().next();
+                let next_char = after_ph.chars().next();
                 let next_ok = next_char.map(|c| !c.is_ascii_alphanumeric()).unwrap_or(true);
                 if prev_ok && next_ok {
                     matched_phrase = Some(ph);
@@ -526,7 +525,7 @@ fn should_skip_translate(s: &str) -> bool {
         "dlc", "alt", "var", "og", "mesh", "lua", "asi", "ini", "dds", "bc7", "emberlit",
         "elegance", "midnight", "thorns", "full", "toggle", "slim", "curvy", "thicc",
     ];
-    if tokens.len() <= 4
+    tokens.len() <= 4
         && tokens.iter().all(|tok| {
             let wl = tok.to_ascii_lowercase();
             let is_ver = wl
@@ -537,10 +536,6 @@ fn should_skip_translate(s: &str) -> bool {
             let is_acronym = tok.len() <= 5 && tok.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
             is_ver || is_acronym || keep_words.contains(&wl.as_str())
         })
-    {
-        return true;
-    }
-    false
 }
 
 fn load_gemini_key(cache_path: &Path) -> Option<String> {
@@ -831,9 +826,9 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
 
         for ((pi, fk), val) in en_refs
             .into_iter()
-            .zip(en_done.into_iter())
-            .chain(zh_refs.into_iter().zip(zh_done.into_iter()))
-            .chain(auto_refs.into_iter().zip(auto_done.into_iter()))
+            .zip(en_done)
+            .chain(zh_refs.into_iter().zip(zh_done))
+            .chain(auto_refs.into_iter().zip(auto_done))
         {
             match fk {
                 0 => entries[pi].name_vi = val,

@@ -382,9 +382,8 @@ fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> LoaderScan 
         if !target.exists() {
             missing.push(target);
         } else {
-            match er(&rel, &target, resources, false) {
-                "foreign" => foreign.push(target),
-                _ => {}
+            if er(&rel, &target, resources, false) == "foreign" {
+                foreign.push(target);
             }
         }
     }

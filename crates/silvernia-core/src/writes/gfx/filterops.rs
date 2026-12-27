@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 use super::dlss5::{io_p, j, ma, ta, te, P, PR};
-use super::filters::{self, FilterPack, SyncOut, UserFiles, FA, JA_OFF, KI, ZI};
+use super::filters::{self, FilterPack, SyncOut, FA, JA_OFF, ZI};
 use super::orch::{Events, GfxPaths};
 
 pub const CQ: &str = "reshade-filters-user";
@@ -112,7 +112,7 @@ fn ze_rel(preset: &str) -> String {
 /// `Ho` — read the live marker; alive-pid checking is the platform probe.
 fn ho(bin_dir: &Path) -> Option<(u32, Option<String>)> {
     let text = std::fs::read_to_string(bin_dir.join(FA).join(UE)).ok()?;
-    let mut it = text.splitn(2, |c| c == '\r' || c == '\n');
+    let mut it = text.splitn(2, ['\r', '\n']);
     let pid: u32 = it.next()?.trim().parse().ok()?;
     if pid == 0 {
         return None;
@@ -138,7 +138,7 @@ fn apply_live(ctx: &FilterOpsCtx, ev: &Events, bin: &Path, preset: &str) -> PR<V
             super::settings::ha(&ini, sec, k).unwrap_or_else(|| def.to_string())
         };
         let fmt = |v: &str| -> String {
-            v.split(',').next().and_then(|x| x.trim().parse::<u32>().ok()).map(|vk| crate::writes::gfx::keyfmt::key_name(vk)).unwrap_or_else(|| "0".to_string())
+            v.split(',').next().and_then(|x| x.trim().parse::<u32>().ok()).map(crate::writes::gfx::keyfmt::key_name).unwrap_or_else(|| "0".to_string())
         };
         let next = fmt(&key("INPUT", "KeyNextPreset", "221,1,0,0"));
         let prev = fmt(&key("INPUT", "KeyPreviousPreset", "219,1,0,0"));
@@ -403,8 +403,8 @@ fn vr(file: &Path, root: &Path, anchor: &str) -> Option<String> {
     let lower: Vec<String> = segs.iter().map(|x| x.to_lowercase()).collect();
     let anch = anchor.to_lowercase();
     let mut idx: Option<usize> = None;
-    for i in 0..segs.len() - 1 {
-        if lower[i] == anch {
+    for (i, low_seg) in lower.iter().enumerate().take(segs.len() - 1) {
+        if *low_seg == anch {
             idx = Some(i);
         }
     }
@@ -444,7 +444,7 @@ fn copy_verified(src: &Path, dest: &Path) -> PR<()> {
 /// `QE` — parse the Techniques= line into (name, file?) pairs.
 pub fn qe_techniques(text: &str) -> Vec<(String, Option<String>)> {
     let text = text.trim_start_matches('\u{feff}');
-    for line in text.split(|c| c == '\r' || c == '\n') {
+    for line in text.split(['\r', '\n']) {
         let t = line.trim();
         if t.starts_with('[') {
             break;
@@ -667,4 +667,153 @@ pub fn browse_pack(ctx: &FilterOpsCtx, ev: &Events) -> PR<Value> {
 /// quark url (the only one in the binary).
 fn filters_netdisk_link() -> String {
     "https://pan.quark.cn/s/cd3dd239f4df".to_string()
+}
+
+const FALLBACK_FULL_VERSION: &str = "1.0.4";
+const FALLBACK_FULL_SIZE: i64 = 292_054_015;
+const FALLBACK_FULL_SHA256: &str = "b5ededab135a2aa15aa740dc38372a6fb2a1f0435b34cb4d759c15d43b0bb7e0";
+const FALLBACK_FULL_URL: &str = "https://dl.modulus.top/releases/silverpalace-toolbox/filters/1.0.4/reshade-filters-full-1.0.4.sppack";
+
+fn fallback_full_entry() -> crate::catalog::CatalogEntry {
+    crate::catalog::CatalogEntry {
+        id: ZI.to_string(),
+        version: FALLBACK_FULL_VERSION.to_string(),
+        size: FALLBACK_FULL_SIZE,
+        sha256: FALLBACK_FULL_SHA256.to_string(),
+        path: FALLBACK_FULL_URL.to_string(),
+        min_app: String::new(),
+        quark: None,
+        notes: None,
+        changes: None,
+        edition: Some("full".to_string()),
+        patches: vec![],
+    }
+}
+
+fn patch_offer_entry(full: &crate::catalog::CatalogEntry, patch: &Value) -> Option<crate::catalog::CatalogEntry> {
+    let path = patch.get("path").and_then(|v| v.as_str())?;
+    if path.is_empty() {
+        return None;
+    }
+    Some(crate::catalog::CatalogEntry {
+        id: ZI.to_string(),
+        version: full.version.clone(),
+        size: patch.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+        sha256: patch.get("sha256").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        path: path.to_string(),
+        min_app: full.min_app.clone(),
+        quark: None,
+        notes: None,
+        changes: None,
+        edition: full.edition.clone(),
+        patches: vec![],
+    })
+}
+
+fn download_filter_offer(
+    offer: &crate::catalog::CatalogEntry,
+    base_url: &str,
+    downloads_dir: &Path,
+    cancel: &crate::net::CancelToken,
+    ev: &Events,
+) -> PR<PathBuf> {
+    let ext = if offer.path.to_lowercase().ends_with(".sppatch") { ".sppatch" } else { ".sppack" };
+    let filename = format!("{}-{}{}", offer.id, offer.version, ext);
+    let dest = downloads_dir.join(filename);
+    let ev2 = ev.clone();
+    super::modules::download_offer(offer, base_url, &dest, true, cancel, move |done, total| {
+        ev2.progress_module(done, total, "正在下载滤镜包…", "Đang tải gói bộ lọc…");
+    })
+}
+
+/// Catalog-injected core of `sp:filters:download` (testable offline).
+pub fn download_with_catalog(
+    ctx: &FilterOpsCtx,
+    ev: &Events,
+    edition: Option<&str>,
+    app_version: &str,
+    catalog_filters: Vec<crate::catalog::CatalogEntry>,
+    base_url: &str,
+) -> PR<Value> {
+    let mut primary: Option<crate::catalog::CatalogEntry> = None;
+    let mut fallback: Option<crate::catalog::CatalogEntry> = None;
+    if edition == Some("full") {
+        let mut cands: Vec<crate::catalog::CatalogEntry> = catalog_filters
+            .iter()
+            .filter(|e| e.edition.as_deref() == Some("full") && crate::catalog::semver_cmp(&e.min_app, app_version) <= 0)
+            .cloned()
+            .collect();
+        cands.sort_by(|a, b| crate::catalog::semver_cmp(&b.version, &a.version).cmp(&0));
+        primary = Some(cands.into_iter().next().unwrap_or_else(fallback_full_entry));
+    } else {
+        let mut avail: Vec<crate::catalog::CatalogEntry> =
+            catalog_filters.iter().filter(|e| e.edition.as_deref() != Some("full")).cloned().collect();
+        avail.sort_by(|a, b| crate::catalog::semver_cmp(&b.version, &a.version).cmp(&0));
+        if avail.is_empty() {
+            return Ok(Value::Null);
+        }
+        let compat = avail.iter().find(|e| crate::catalog::semver_cmp(&e.min_app, app_version) <= 0).cloned();
+        let Some(offer) = compat else {
+            return Ok(Value::Null);
+        };
+        let installed = filters::library_read(&ctx.paths.modules_dir);
+        if let Some(inst) = &installed {
+            if crate::catalog::semver_cmp(&inst.version, &offer.version) >= 0 {
+                return Ok(Value::Null);
+            }
+        }
+        let mut use_patch = false;
+        if let Some(inst) = &installed {
+            if inst.source == "installed" {
+                if let Some(patch) = offer.patches.iter().find(|p| p.get("from").and_then(|v| v.as_str()) == Some(inst.version.as_str())) {
+                    if let Some(pe) = patch_offer_entry(&offer, patch) {
+                        primary = Some(pe);
+                        fallback = Some(offer.clone());
+                        use_patch = true;
+                    }
+                }
+            }
+        }
+        if !use_patch {
+            primary = Some(offer.clone());
+        }
+    }
+    let Some(primary) = primary else {
+        return Ok(Value::Null);
+    };
+    let downloads = ctx.paths.modules_dir.join(".download");
+    let cancel = crate::net::CancelToken::new();
+    let file = download_filter_offer(&primary, base_url, &downloads, &cancel, ev)?;
+    match install_file(ctx, ev, &file, true) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if let Some(fb) = fallback.clone() {
+                if e.code == "integrity" || e.code == "state" {
+                    let cancel2 = crate::net::CancelToken::new();
+                    let file2 = download_filter_offer(&fb, base_url, &downloads, &cancel2, ev)?;
+                    return install_file(ctx, ev, &file2, true);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// `hQ.download` — download and install the filter pack (`sp:filters:download`).
+pub fn download(ctx: &FilterOpsCtx, ev: &Events, edition: Option<&str>, app_version: &str) -> PR<Value> {
+    let base = crate::catalog::sp_base();
+    match crate::catalog::sp_catalog(app_version) {
+        Ok(cat) => download_with_catalog(ctx, ev, edition, app_version, cat.filters, &base),
+        Err(_) => {
+            if edition == Some("full") {
+                download_with_catalog(ctx, ev, edition, app_version, vec![], &base)
+            } else {
+                Err(P::new(
+                    "network",
+                    "无法连接更新服务器或更新数据无效。请稍后重试。",
+                    "Could not reach the update server, or the update data is invalid. Try again later.",
+                ))
+            }
+        }
+    }
 }

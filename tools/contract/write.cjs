@@ -100,6 +100,9 @@ function sha256FileNorm(p, copyRoot) {
     return sha256File(p);
   }
   let norm = normalize(text, copyRoot);
+  // AutoReload live-sync session ids (<pidhex8>-<random32hex>): the random half
+  // can never be byte-equal across copies — scrub like the token fields.
+  norm = norm.replace(/\b[0-9a-f]{8}-[0-9a-f]{32}\b/g, '<LSID>');
   // launcher-own JSON: compare semantically (key order / whitespace ignored).
   // canonicalize by recursive key-sorted reserialization when it parses as JSON.
   if (p.toLowerCase().endsWith('.json')) {

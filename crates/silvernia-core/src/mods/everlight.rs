@@ -232,7 +232,7 @@ pub fn hash_possibly_normalized(path: &Path) -> ModsResult<Option<String>> {
     } else if !path.is_file() {
         Ok(None)
     } else {
-        sha256_file(path).map(Some).map_err(Into::into)
+        sha256_file(path).map(Some)
     }
 }
 
@@ -655,6 +655,7 @@ pub fn hot_toggle(run: &TxRun, root: &Path, res: &Resources, enable: bool) -> Mo
     };
     // conflict pre-checks per target
     struct FileOp {
+        #[allow(dead_code)] // target retained for diagnostic parity; only path/after/existed are consumed
         target: String,
         path: PathBuf,
         after: Option<Vec<u8>>,
@@ -1329,4 +1330,206 @@ pub fn install_loader(run: &TxRun, root: &Path, res: &Resources, auto_reload: bo
     }
     live_sync(run, root, res, true)?;
     Ok(())
+}
+
+
+/// `cg` gate-lite — parse the session tail of the loader log the way Electron's
+/// `cg` does and decide whether the live-sync RPC may run. Returns the pid when
+/// the session qualifies (initialized, AuroraMods folder, engine loaded).
+fn cg_live_pid(bin_dir: &Path) -> Option<u32> {
+    let log_name = if crate::writes::loader::ve(bin_dir) { "ModLoader.log" } else { "Everlight.log" };
+    let text = std::fs::read_to_string(bin_dir.join(log_name)).ok()?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut n: i64 = lines.len() as i64 - 1;
+    let is_marker = |l: &str| {
+        let low = l.to_lowercase();
+        let tagpos = match (low.find("<proxy:"), low.find("<everlight:")) {
+            (None, None) => return false,
+            (a, b) => match (a, b) {
+                (Some(x), Some(y)) => x.min(y),
+                (Some(x), None) => x,
+                (None, Some(y)) => y,
+                (None, None) => unreachable!(),
+            },
+        };
+        low[tagpos..].contains("loaded. host=\"silverpalaceclient-win64-shipping.exe\"")
+    };
+    while n >= 0 && !is_marker(lines[n as usize]) {
+        n -= 1;
+    }
+    if n < 0 {
+        return None;
+    }
+    let session = &lines[n as usize..];
+    let first = session[0];
+    let low_first = first.to_lowercase();
+    let pid_pos = low_first.find("pid=")?;
+    let digits: String = low_first[pid_pos + 4..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let pid: u64 = digits.parse().ok()?;
+    if pid == 0 || pid > u32::MAX as u64 {
+        return None;
+    }
+    let initialized = session.iter().any(|l| {
+        if let Some(p) = l.find("<Everlight:") {
+            l[p..].contains("Everlight finished.")
+        } else {
+            false
+        }
+    });
+    if !initialized {
+        return None;
+    }
+    let joined = session.join(" ");
+    let low_joined = joined.to_lowercase();
+    let mut folder: Option<String> = None;
+    let mut search = 0usize;
+    while let Some(p) = low_joined[search..].find("config loaded.") {
+        let abs = search + p;
+        if let Some(fp) = low_joined[abs..].find("folder=\"") {
+            let rest = &joined[abs + fp + 8..];
+            let val: String = rest.chars().take_while(|c| !matches!(c, '"' | '\\' | '/' | '\r' | '\n')).collect();
+            folder = Some(val);
+            break;
+        }
+        search = abs + 1;
+    }
+    if folder.as_deref() != Some("AuroraMods") {
+        return None;
+    }
+    let eng_lines: Vec<&&str> = session
+        .iter()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            low.contains("everlightenginelib-x64.asi") || low.contains("hotreloadenginelib-x64.asi")
+        })
+        .collect();
+    let engine_loaded = match eng_lines.last() {
+        None => false,
+        Some(l) => {
+            let low = l.to_lowercase();
+            if low.contains("not present") || low.contains("skipping") || low.contains("fail") || low.contains("error") {
+                false
+            } else {
+                low.split(|c: char| !c.is_alphanumeric()).any(|w| w == "loaded")
+            }
+        }
+    };
+    if !engine_loaded {
+        return None;
+    }
+    Some(pid as u32)
+}
+
+/// `BB` — the AutoReload live-sync file RPC (main_full @1441722): write
+/// outfit.txt then request.txt with the session id, poll reply.txt every 90ms
+/// for up to `timeout_ms`, classify the reply. Any failure → "failed".
+pub fn bb_live_sync(bin_dir: &Path, timeout_ms: u64, outfit: Option<&str>) -> String {
+    (|| -> String {
+        let Some(pid) = cg_live_pid(bin_dir) else { return "failed".to_string() };
+        let dir = autoreload_dir(bin_dir);
+        let id = format!("{:08x}-{}", pid, crate::writes::gfx::dlss5::uuid_hex());
+        let outfit_content = match outfit {
+            Some(o) if o != "shared" => format!("{} {}", id, o),
+            _ => id.clone(),
+        };
+        if std::fs::write(dir.join("outfit.txt"), &outfit_content).is_err() {
+            return "failed".to_string();
+        }
+        if std::fs::write(dir.join("request.txt"), &id).is_err() {
+            return "failed".to_string();
+        }
+        let mut interim = "unconfirmed".to_string();
+        let start = std::time::Instant::now();
+        let deadline = std::time::Duration::from_millis(timeout_ms);
+        while start.elapsed() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            let content = std::fs::read_to_string(dir.join("reply.txt")).unwrap_or_default();
+            let head: String = content.chars().take(80).collect();
+            let prefix = format!("{} ", id);
+            if !head.starts_with(&prefix) {
+                continue;
+            }
+            let rest = &head[prefix.len()..];
+            if rest == "complete" || rest == "partial" || rest == "failed" || rest == "deferred" {
+                return rest.to_string();
+            }
+            if rest == "scanned" {
+                interim = "queued".to_string();
+            }
+            if rest == "waiting" || rest == "queued" {
+                interim = rest.to_string();
+            }
+        }
+        interim
+    })()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zt_loader_folder_and_file_table_switch_between_normal_and_hot() {
+        assert_eq!(zt(IPC_TARGET), "ModLoader/Plugins/ModNotices.disabled");
+        assert_eq!(zt("Everlight/EverlightEngineLib-x64.asi"), "ModLoader/HotReloadEngineLib-x64.asi");
+        assert_eq!(loader_folder(false), "Everlight");
+        assert_eq!(loader_folder(true), "ModLoader");
+
+        let root = Path::new("C:\\G\\SP");
+        let bin = bin_dir(root);
+        let normal = file_table(root, &bin, false);
+        assert_eq!(normal.len(), 6, "normal table carries pak_mount");
+        assert!(normal.iter().any(|(r, _)| r == "Everlight/Modules/sp_pak_mount.asi"));
+
+        let hot = file_table(root, &bin, true);
+        assert_eq!(hot.len(), 5, "hot table omits pak_mount");
+        assert!(!hot.iter().any(|(r, _)| r.contains("sp_pak_mount")));
+        assert!(hot.iter().any(|(_, dst)| dst.to_string_lossy().contains("ModLoader")), "hot maps into ModLoader");
+    }
+
+    #[test]
+    fn strip_cr_and_hash_possibly_normalized_collapse_crlf_only_for_cfg_and_sig() {
+        assert_eq!(strip_cr(b"a\r\nb\rc\n"), b"a\nb\rc\n");
+
+        let dir = crate::testutil::unique_dir("ev_hash");
+        std::fs::write(dir.join("a.cfg"), b"k=1\r\nk=2\r\n").unwrap();
+        std::fs::write(dir.join("b.cfg"), b"k=1\nk=2\n").unwrap();
+        let ha = hash_possibly_normalized(&dir.join("a.cfg")).unwrap();
+        let hb = hash_possibly_normalized(&dir.join("b.cfg")).unwrap();
+        assert!(ha.is_some() && hb.is_some(), "cfg hashes present");
+        assert_eq!(ha, hb, "crlf-normalized cfg hashes equal");
+
+        std::fs::write(dir.join("a.dll"), b"k=1\r\n").unwrap();
+        std::fs::write(dir.join("b.dll"), b"k=1\n").unwrap();
+        assert_ne!(
+            hash_possibly_normalized(&dir.join("a.dll")).unwrap(),
+            hash_possibly_normalized(&dir.join("b.dll")).unwrap(),
+            "dll hashes are raw byte hashes"
+        );
+
+        assert_eq!(hash_possibly_normalized(&dir.join("missing.cfg")).unwrap(), None, "missing file None");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_fkey_format_keys_and_live_keys_read_defaults_and_rejects_oversized() {
+        assert!(valid_fkey("F1") && valid_fkey("F12"));
+        assert!(!valid_fkey("F13") && !valid_fkey("f1") && !valid_fkey("A"));
+
+        assert_eq!(format_keys("F12", "F10", None), "F12 F10");
+        assert_eq!(format_keys("F12", "F10", Some("local")), "F12 F10 local");
+        assert_eq!(format_keys("F12", "F10", Some("other")), "F12 F10 ashley");
+
+        let bin = crate::testutil::unique_dir("ev_keys");
+        let empty = live_keys_read(&bin).unwrap();
+        assert_eq!(empty, (DEFAULT_TOGGLE.to_string(), DEFAULT_RELOAD.to_string(), None));
+
+        let ardir = autoreload_dir(&bin);
+        std::fs::create_dir_all(&ardir).unwrap();
+        std::fs::write(ardir.join(KEYS_FILE), "F12 F10 ashley extra_bytes_here").unwrap();
+        assert!(live_keys_read(&bin).is_err(), "oversized keys.txt refused");
+
+        let _ = std::fs::remove_dir_all(&bin);
+    }
 }

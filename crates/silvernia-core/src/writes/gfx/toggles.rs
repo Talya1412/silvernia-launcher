@@ -75,7 +75,7 @@ pub fn set_ray_tracing(env: &WriteEnv, on: bool) -> Value {
         o = after;
     } else {
         let re3 = regex::Regex::new(r"(?m)(^\[ScalabilityGroups\]\r?\n)").expect("re");
-        let rep = format!("$1sg.RayTracingQuality={}\r\n", val);
+        let rep = format!("${{1}}sg.RayTracingQuality={}\r\n", val);
         o = re3.replace(&o.clone(), rep.as_str()).to_string();
     }
     let enable = if on { "True" } else { "False" };
@@ -94,7 +94,7 @@ pub fn set_ray_tracing(env: &WriteEnv, on: bool) -> Value {
         };
         let r = gfx_et.text.clone();
         let re5 = regex::Regex::new(r#"(?i)("RayTracingEnabled"\s*:\s*)(?:true|false)\b"#).expect("re");
-        let rep = format!("$1{}", if on { "true" } else { "false" });
+        let rep = format!("${{1}}{}", if on { "true" } else { "false" });
         let out = re5.replace(&r, rep.as_str()).to_string();
         if out != r {
             ops.push(FsOp::WriteFile { path: gfx.clone(), data: gfx_et.encode(&out) });
@@ -435,4 +435,217 @@ pub fn consolidate_in_game(env: &WriteEnv) -> Value {
     }
     consolidate_in_game_overlays(&game.bin_dir);
     status_after(env)
+}
+
+// ---------- tests: ray tracing / fast boot / low latency / consolidate ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::RecordingHost;
+    use crate::readers::Ctx;
+
+    fn mkenv(dir: &Path, game_root: Option<std::path::PathBuf>) -> WriteEnv<'static> {
+        let host: &'static RecordingHost = Box::leak(Box::new(RecordingHost::new()));
+        let game = game_root.map(|root| crate::game::GameLayout {
+            bin_dir: root.join("SilverPalace").join("Binaries").join("Win64"),
+            exe: root.join("SilverPalaceClient.exe"),
+            root,
+            launcher: None,
+        });
+        let ctx = Ctx { user_data: dir.join("ud"), game };
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        WriteEnv::new(&ctx, host)
+    }
+
+    fn fake_game(dir: &Path) -> std::path::PathBuf {
+        let root = dir.join("game");
+        let w64 = root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&w64).unwrap();
+        std::fs::write(root.join("SilverPalaceClient.exe"), b"fake").unwrap();
+        root
+    }
+
+    #[test]
+    fn set_ray_tracing_toggles_ini_and_graphics_quality_json() {
+        let dir = crate::testutil::unique_dir("raytracing");
+
+        // no game -> error
+        let env_nogame = mkenv(&dir, None);
+        assert_eq!(set_ray_tracing(&env_nogame, true)["ok"], false);
+
+        // game without GameUserSettings.ini -> not-found
+        let root = fake_game(&dir);
+        let env = mkenv(&dir, Some(root.clone()));
+        let r = set_ray_tracing(&env, true);
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "not-found");
+
+        // fixture files — GameUserSettings.ini starts WITHOUT sg.RayTracingQuality
+        // so the insertion branch under [ScalabilityGroups] is exercised.
+        let saved = root.join("SilverPalace").join("Saved");
+        let cfgdir = saved.join("Config").join("WindowsClient");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        let ini = cfgdir.join("GameUserSettings.ini");
+        std::fs::write(&ini, "[ScalabilityGroups]\r\nsg.ResolutionQuality=100\r\n").unwrap();
+        let lcdir = saved.join("LocalCache");
+        std::fs::create_dir_all(&lcdir).unwrap();
+        let gfx = lcdir.join("GraphicsQuality.json");
+        std::fs::write(&gfx, "{\"RayTracingEnabled\": false, \"Other\": 1}").unwrap();
+
+        // enable
+        let r = set_ray_tracing(&env, true);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        let txt = std::fs::read_to_string(&ini).unwrap();
+        assert!(txt.contains("[ScalabilityGroups]"), "section header preserved: {}", txt);
+        assert!(txt.contains("sg.RayTracingQuality=3"), "rt quality 3 inserted: {}", txt);
+        assert!(txt.contains("sg.ResolutionQuality=100"), "existing keys preserved: {}", txt);
+        assert!(txt.contains("r.RayTracing.EnableinGame=True"), "rt enable flag: {}", txt);
+        let gtxt = std::fs::read_to_string(&gfx).unwrap();
+        let gv: Value = serde_json::from_str(&gtxt).unwrap_or_else(|_| panic!("valid json after write: {}", gtxt));
+        assert_eq!(gv["RayTracingEnabled"], true, "gfx json enabled");
+        assert_eq!(gv["Other"], 1, "other keys preserved");
+
+        // disable
+        let r = set_ray_tracing(&env, false);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        let txt = std::fs::read_to_string(&ini).unwrap();
+        assert!(txt.contains("sg.RayTracingQuality=0"), "rt quality 0: {}", txt);
+        assert!(txt.contains("r.RayTracing.EnableinGame=False"), "rt disable flag: {}", txt);
+        let gtxt = std::fs::read_to_string(&gfx).unwrap();
+        let gv: Value = serde_json::from_str(&gtxt).unwrap_or_else(|_| panic!("valid json after write: {}", gtxt));
+        assert_eq!(gv["RayTracingEnabled"], false, "gfx json disabled");
+        assert_eq!(gv["Other"], 1, "other keys preserved");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_fast_boot_on_and_off_updates_marker_engine_and_reshade() {
+        let dir = crate::testutil::unique_dir("fastboot");
+        let root = fake_game(&dir);
+        // marker present (fastboot currently off)
+        std::fs::write(root.join(".sp-no-fastboot"), b"").unwrap();
+        let cfgdir = root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        let engine = cfgdir.join("Engine.ini");
+        std::fs::write(&engine, "[/Script/Engine.RendererSettings]\r\nCustomKey=1\r\n").unwrap();
+        let w64 = root.join("SilverPalace").join("Binaries").join("Win64");
+        let reshade = w64.join("ReShade.ini");
+        std::fs::write(&reshade, "[GENERAL]\r\nPresetPath=\r\n").unwrap();
+
+        let env = mkenv(&dir, Some(root.clone()));
+
+        // enable fastboot
+        let r = set_fast_boot(&env, true);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        assert!(!root.join(".sp-no-fastboot").exists(), "marker removed");
+        let eng = std::fs::read_to_string(&engine).unwrap();
+        assert!(eng.contains("r.ShaderPipelineCache.StartupMode=3"), "startup mode: {}", eng);
+        assert!(eng.contains("s.AsyncLoadingThreadEnabled=1"), "async loading: {}", eng);
+        assert!(eng.contains("CustomKey=1"), "unrelated keys preserved: {}", eng);
+        let rs = std::fs::read_to_string(&reshade).unwrap();
+        assert!(rs.contains("SkipLoadingDisabledEffects=1"), "reshade skip: {}", rs);
+        assert!(rs.contains("NoReloadOnInit=1"), "no-reload when preset empty: {}", rs);
+        assert!(rs.contains("PresetTransitionDuration=0"), "transition zero: {}", rs);
+
+        // disable fastboot
+        let r = set_fast_boot(&env, false);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        assert!(root.join(".sp-no-fastboot").exists(), "marker recreated");
+        let eng = std::fs::read_to_string(&engine).unwrap();
+        assert!(!eng.contains("r.ShaderPipelineCache.StartupMode"), "fastboot keys stripped: {}", eng);
+        assert!(!eng.contains("s.AsyncLoadingThreadEnabled"), "streaming keys stripped: {}", eng);
+        assert!(eng.contains("CustomKey=1"), "unrelated keys still preserved: {}", eng);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_low_latency_on_and_off_updates_engine_and_preserves_nonzero_dynamic_fps() {
+        let dir = crate::testutil::unique_dir("lowlat");
+        let root = fake_game(&dir);
+        let cfgdir = root.join("SilverPalace").join("Saved").join("Config").join("WindowsClient");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        let engine = cfgdir.join("Engine.ini");
+        std::fs::write(&engine, "[/Script/Engine.RendererSettings]\r\nKeepMe=42\r\n").unwrap();
+        let w64 = root.join("SilverPalace").join("Binaries").join("Win64");
+        let reshade = w64.join("ReShade.ini");
+        std::fs::write(&reshade, "[RenoDX.MFGUnlock]\r\nDynamicTargetFPS=144\r\n").unwrap();
+
+        let env = mkenv(&dir, Some(root.clone()));
+
+        // enable low latency
+        let r = set_low_latency(&env, true);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        let eng = std::fs::read_to_string(&engine).unwrap();
+        assert!(eng.contains("r.Streamline.Reflex.Enable=1"), "reflex on: {}", eng);
+        assert!(eng.contains("r.VSync=0"), "vsync off: {}", eng);
+        assert!(eng.contains("KeepMe=42"), "unrelated keys preserved: {}", eng);
+        let rs = std::fs::read_to_string(&reshade).unwrap();
+        assert!(rs.contains("NRVramBuffering=2"), "vram buffering: {}", rs);
+        assert!(rs.contains("ReflexModeOverride=3"), "reflex override: {}", rs);
+        assert!(rs.contains("DynamicTargetFPS=144"), "non-zero dynamic fps preserved: {}", rs);
+
+        // disable low latency
+        let r = set_low_latency(&env, false);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+        let eng = std::fs::read_to_string(&engine).unwrap();
+        assert!(!eng.contains("r.Streamline.Reflex.Enable"), "reflex keys stripped: {}", eng);
+        assert!(!eng.contains("r.VSync"), "vsync key stripped: {}", eng);
+        assert!(eng.contains("KeepMe=42"), "unrelated keys still preserved: {}", eng);
+        let rs = std::fs::read_to_string(&reshade).unwrap();
+        assert!(rs.contains("NRVramBuffering=0"), "vram buffering reset: {}", rs);
+        assert!(rs.contains("ReflexModeOverride=0"), "reflex override reset: {}", rs);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consolidate_in_game_removes_junk_updates_inis_and_filters_install_json() {
+        let dir = crate::testutil::unique_dir("consolidate");
+        let root = fake_game(&dir);
+        let w64 = root.join("SilverPalace").join("Binaries").join("Win64");
+
+        // junk overlay files
+        for junk in ["silvernia-hub.addon64", "sp-filters.addon64", "fg-stats.addon64", "ReShade2.ini"] {
+            std::fs::write(w64.join(junk), b"junk").unwrap();
+        }
+        std::fs::write(w64.join("MFGAdaUnlock.ini"), "[Panel]\r\nWindow=0\r\n[Overlay]\r\nPerfOverlay=1\r\n").unwrap();
+        std::fs::write(w64.join("ReShade.ini"), "[RenoDX.DLSS5]\r\nNRUiRenderer=0\r\n[FGStats]\r\nShow=1\r\n").unwrap();
+        std::fs::write(
+            w64.join("sp-dlss5-install.json"),
+            serde_json::to_string_pretty(&json!({
+                "files": [
+                    {"name": "fg-stats.addon64"},
+                    {"name": "silvernia-hub.addon64"},
+                    {"name": "d3d12.dll"},
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let env = mkenv(&dir, Some(root.clone()));
+        let r = consolidate_in_game(&env);
+        assert!(r.get("error").is_none(), "call errored: {}", r);
+
+        for junk in ["silvernia-hub.addon64", "sp-filters.addon64", "fg-stats.addon64", "ReShade2.ini"] {
+            assert!(!w64.join(junk).exists(), "{} removed", junk);
+        }
+        let mfg = std::fs::read_to_string(w64.join("MFGAdaUnlock.ini")).unwrap();
+        assert!(mfg.contains("Window=1"), "panel window on: {}", mfg);
+        assert!(mfg.contains("PerfOverlay=0"), "perf overlay off: {}", mfg);
+        let rs = std::fs::read_to_string(w64.join("ReShade.ini")).unwrap();
+        assert!(rs.contains("NRUiRenderer=1"), "ui renderer on: {}", rs);
+        assert!(rs.contains("Show=0"), "fg stats off: {}", rs);
+        assert!(rs.contains("ShowFPS=1"), "fps overlay defaulted on: {}", rs);
+        assert!(rs.contains("FPSPosition=1"), "fps position defaulted: {}", rs);
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(w64.join("sp-dlss5-install.json")).unwrap()).unwrap();
+        let files = meta["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "only d3d12.dll kept: {}", meta);
+        assert_eq!(files[0]["name"], "d3d12.dll");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

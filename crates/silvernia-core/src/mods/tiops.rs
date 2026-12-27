@@ -6,7 +6,7 @@
 use super::ti::*;
 use super::tx::{run_tx, FsOp, TxRun};
 use super::{ModsError, ModsResult};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub struct TiEnv<'a> {
@@ -118,11 +118,9 @@ impl<'a> TiEnv<'a> {
             if lexists(&dst) && !pure_match(&self.game, &files[0]) {
                 ops.push(FsOp::RemoveFile { path: dst.clone() });
             }
-            if !dst.exists() || !ops.is_empty() {
-                if !pure_match(&self.game, &files[0]) {
-                    let sha = sha256_file(&files[0]).ok_or_else(|| ModsError::Io("hash failed".into()))?;
-                    ops.push(FsOp::CopyVerified { from: files[0].clone(), to: dst, sha256: sha });
-                }
+            if (!dst.exists() || !ops.is_empty()) && !pure_match(&self.game, &files[0]) {
+                let sha = sha256_file(&files[0]).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                ops.push(FsOp::CopyVerified { from: files[0].clone(), to: dst, sha256: sha });
             }
             if !ops.is_empty() {
                 run_tx(&self.run, &ops, json!({"enable-pure": name}), json!({"kind": "enable", "name": name}))?;
@@ -184,6 +182,7 @@ impl<'a> TiEnv<'a> {
         Ok(false)
     }
 
+    #[allow(dead_code)] // kept for parity with Electron's folder enumerator; unused in the Rust port
     fn enum_deployed_folders(&self, h: &Path) -> Vec<String> {
         let mut out = vec![String::new()];
         if let Ok(rd) = std::fs::read_dir(h) {
@@ -215,7 +214,7 @@ impl<'a> TiEnv<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
-            if extra.len() != 0 {
+            if !extra.is_empty() {
                 // Electron: count of non-preview entries must equal the pak files count
                 let count = std::fs::read_dir(&lib_dir)
                     .map(|rd| rd.flatten().filter(|e| !is_preview_name(&e.file_name().to_string_lossy())).count())
@@ -427,7 +426,7 @@ impl<'a> TiEnv<'a> {
             for it in &off {
                 let name = it.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let folder = it.get("folder").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let stem = it.get("stem").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let _stem = it.get("stem").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 self.disable_or_delete(&name, false)?;
                 undo.push((name, true, folder));
             }

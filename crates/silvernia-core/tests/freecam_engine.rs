@@ -344,10 +344,12 @@ fn ini_parse_and_update_semantics() {
     assert_eq!(parsed.key_toggle, "F9");
     assert_eq!(parsed.speed, 600);
 
-    let mut vals = freecam::FreeCamValues::default();
-    vals.key_toggle = "F3".into();
-    vals.speed = 700;
-    vals.anti_dither = false;
+    let vals = freecam::FreeCamValues {
+        key_toggle: "F3".into(),
+        speed: 700,
+        anti_dither: false,
+        ..Default::default()
+    };
     let out = freecam::update_freecam_ini(Some(text), &vals);
     // trailing comment + spacing preserved on replaced line
     assert!(out.contains("key_toggle = F3  ; trailing note"), "got: {}", out);

@@ -278,7 +278,7 @@ pub fn apply_with_registry(
             let mut primary: Option<PathBuf> = None;
             for f in &files {
                 let rel = f.as_str().unwrap_or("");
-                let base = rel.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(rel);
+                let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
                 let dest = staging.join(format!("extra-{}", stem)).join(base);
                 extract(rel, &dest)?;
                 if base.to_lowercase().ends_with(".asi") && primary.is_none() {
@@ -449,14 +449,38 @@ pub fn undo_with_deployed(receipt: &Receipt, tx: &TxCtx, deployed_dir: Option<&P
 }
 
 pub fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
     let mut out = vec![];
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                out.extend(walk_files(&p));
-            } else {
-                out.push(p);
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
+                let ft = match e.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                // skip symlinks and Windows directory junctions so a crafted mod
+                // tree cannot loop the walker back into itself or escape outward.
+                if ft.is_symlink() {
+                    continue;
+                }
+                let p = e.path();
+                if ft.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
+                    out.push(p);
+                }
             }
         }
     }
@@ -499,7 +523,7 @@ pub fn apply_extras(
         let mut primary: Option<PathBuf> = None;
         for f in &files {
             let rel = f.as_str().unwrap_or("");
-            let base = rel.rsplit(|c: char| c == '/' || c == '\\').next().unwrap_or(rel);
+            let base = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
             let dest = staging.join(base);
             extract(rel, &dest)?;
             if base.to_lowercase().ends_with(".asi") && primary.is_none() {
@@ -513,4 +537,116 @@ pub fn apply_extras(
         out.push(res);
     }
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_roundtrip_save_and_load_preserves_fields() {
+        let ud = crate::testutil::unique_dir("apply_receipt");
+        std::fs::create_dir_all(&ud).unwrap();
+        let r = Receipt {
+            mod_key: "abc1234567890def".into(),
+            name: "TestMod".into(),
+            txid: "tx-1".into(),
+            files: vec![
+                ReceiptFile {
+                    dest: PathBuf::from("C:\\Lib\\TestMod\\A.pak"),
+                    sha256: "h1".into(),
+                    size: 42,
+                    replaced_backup: Some(PathBuf::from("C:\\Bak\\A.pak")),
+                    pre_merge_bytes: None,
+                },
+                ReceiptFile {
+                    dest: PathBuf::from("C:\\Cfg\\Engine.ini"),
+                    sha256: "h2".into(),
+                    size: 0,
+                    replaced_backup: None,
+                    pre_merge_bytes: Some("[Sec]\r\nk=1\r\n".into()),
+                },
+            ],
+            installed_at: 12345,
+            source: json!({"kind": "zip"}),
+            enabled: true,
+        };
+        r.save(&ud).unwrap();
+
+        let loaded = Receipt::load(&ud, &r.mod_key).expect("receipt loads");
+        assert_eq!(loaded.mod_key, r.mod_key);
+        assert_eq!(loaded.name, r.name);
+        assert_eq!(loaded.txid, r.txid);
+        assert_eq!(loaded.installed_at, r.installed_at);
+        assert_eq!(loaded.source, r.source);
+        assert!(loaded.enabled);
+        assert_eq!(loaded.files.len(), 2);
+
+        let f0 = &loaded.files[0];
+        assert_eq!(f0.dest, PathBuf::from("C:\\Lib\\TestMod\\A.pak"));
+        assert_eq!(f0.sha256, "h1");
+        assert_eq!(f0.size, 42);
+        assert_eq!(f0.replaced_backup, Some(PathBuf::from("C:\\Bak\\A.pak")));
+        assert_eq!(f0.pre_merge_bytes, None);
+
+        let f1 = &loaded.files[1];
+        assert_eq!(f1.dest, PathBuf::from("C:\\Cfg\\Engine.ini"));
+        assert_eq!(f1.sha256, "h2");
+        assert_eq!(f1.size, 0);
+        assert_eq!(f1.replaced_backup, None);
+        assert_eq!(f1.pre_merge_bytes, Some("[Sec]\r\nk=1\r\n".to_string()));
+
+        assert!(Receipt::load(&ud, "nonexistent").is_none(), "missing key loads nothing");
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn merge_ini_text_merges_sections_overrides_keys_and_ignores_comments() {
+        let existing = "[SecA]\n; comment\n# hash\na=1\nb=2\n\n[SecB]\nx=10\n";
+        let merge = "[SecA]\nb=99\nc=3\n\n[SecC]\nz=7\n";
+        let merged = merge_ini_text(existing, merge);
+        assert_eq!(
+            merged,
+            "[SecA]\r\na=1\r\nb=99\r\nc=3\r\n\r\n[SecB]\r\nx=10\r\n\r\n[SecC]\r\nz=7\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn walk_files_skips_junction_cycles_and_external_targets() {
+        let root = crate::testutil::unique_dir("apply-walk");
+        let outside = crate::testutil::unique_dir("apply-out");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a.txt"), b"a").unwrap();
+        std::fs::write(root.join("sub").join("b.txt"), b"b").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+
+        #[cfg(windows)]
+        {
+            let loop_junc = root.join("sub").join("loop_back");
+            let ext_junc = root.join("ext_link");
+            for (link, target) in [(&loop_junc, &root), (&ext_junc, &outside)] {
+                let st = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .expect("mklink spawn");
+                assert!(st.status.success(), "mklink failed: {:?}", st);
+            }
+            let mut files: Vec<String> = walk_files(&root)
+                .iter()
+                .map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+                .collect();
+            files.sort();
+            assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()], "no cycle, no external escape: {:?}", files);
+            let _ = std::fs::remove_dir(&loop_junc);
+            let _ = std::fs::remove_dir(&ext_junc);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }

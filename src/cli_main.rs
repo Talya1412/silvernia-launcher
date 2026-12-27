@@ -230,17 +230,24 @@ struct ModScan {
 }
 
 fn walk_mod_dir(dir: &Path, depth: usize, out: &mut ModScan) {
-    if depth > 3 || !dir.is_dir() {
+    // never descend into a symlink/junction: it could loop the scan back into the
+    // tree or escape to an external target outside the mod directory.
+    let Ok(md) = fs::symlink_metadata(dir) else { return };
+    if depth > 3 || md.file_type().is_symlink() || !md.is_dir() {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut file_set: BTreeSet<String> = BTreeSet::new();
     let mut files: Vec<(String, PathBuf, u64, SystemTime)> = Vec::new();
     for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let p = ent.path();
-        if p.is_dir() {
+        if ft.is_dir() {
             walk_mod_dir(&p, depth + 1, out);
-        } else if p.is_file() {
+        } else if ft.is_file() {
             let nm = ent.file_name().to_string_lossy().to_string();
             let low = nm.to_lowercase();
             let meta = ent.metadata().ok();
@@ -1345,4 +1352,155 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tdir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "silvernia-cm-test-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos,
+            CTR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn arg_val_has_flag_read_json_safe_and_nonempty_helpers() {
+        let args: Vec<String> = ["cli", "--json", "--dir", "D:\\SP"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(has_flag(&args, "--json"));
+        assert!(!has_flag(&args, "--verbose"));
+        assert_eq!(arg_val(&args, "--dir").as_deref(), Some("D:\\SP"));
+        assert_eq!(arg_val(&args, "--missing"), None);
+
+        let dir = tdir("helpers");
+        let missing = dir.join("missing.json");
+        assert!(read_json_safe(&missing).is_none());
+        assert!(!is_file_nonempty(&missing));
+
+        let empty = dir.join("empty.json");
+        fs::write(&empty, b"").unwrap();
+        assert!(!is_file_nonempty(&empty));
+        assert!(read_json_safe(&empty).is_none());
+
+        let bad = dir.join("bad.json");
+        fs::write(&bad, b"{not json").unwrap();
+        assert!(is_file_nonempty(&bad));
+        assert!(read_json_safe(&bad).is_none());
+
+        let ok = dir.join("ok.json");
+        fs::write(&ok, b"{\"a\":1}").unwrap();
+        assert!(is_file_nonempty(&ok));
+        assert_eq!(read_json_safe(&ok).unwrap()["a"], 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn key_status_classifies_missing_empty_plain_and_encrypted() {
+        let dir = tdir("keystatus");
+
+        let missing = dir.join("missing.key");
+        let v = key_status(&missing);
+        assert_eq!(v["exists"], false);
+        assert_eq!(v["encrypted"], false);
+
+        let empty = dir.join("empty.key");
+        fs::write(&empty, "  \r\n ").unwrap();
+        let v = key_status(&empty);
+        assert_eq!(v["exists"], false);
+        assert_eq!(v["encrypted"], false);
+
+        let plain = dir.join("plain.key");
+        fs::write(&plain, "sk-test-123\n").unwrap();
+        let v = key_status(&plain);
+        assert_eq!(v["exists"], true);
+        assert_eq!(v["encrypted"], false);
+
+        let enc = dir.join("enc.key");
+        fs::write(&enc, "enc:deadbeef").unwrap();
+        let v = key_status(&enc);
+        assert_eq!(v["exists"], true);
+        assert_eq!(v["encrypted"], true);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_mod_dir_counts_paks_zero_paks_and_orphans_respecting_depth() {
+        let dir = tdir("walkmod");
+
+        fs::write(dir.join("a.pak"), b"pak").unwrap();
+        fs::write(dir.join("a.utoc"), b"u").unwrap();
+        fs::write(dir.join("a.ucas"), b"c").unwrap();
+        fs::write(dir.join("zero.pak"), b"").unwrap();
+        fs::write(dir.join("orphan.utoc"), b"u").unwrap();
+
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub").join("b.pak"), b"pak2").unwrap();
+
+        let deep = dir.join("d1").join("d2").join("d3").join("d4");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.pak"), b"deep").unwrap();
+
+        let mut scan = ModScan::default();
+        walk_mod_dir(&dir, 0, &mut scan);
+
+        assert_eq!(scan.paks, 3, "a.pak, zero.pak, sub/b.pak (deep.pak excluded)");
+        assert_eq!(scan.zero_paks.len(), 1);
+        assert_eq!(scan.zero_paks[0].file_name().unwrap().to_string_lossy(), "zero.pak");
+        assert_eq!(scan.orphans.len(), 1);
+        assert_eq!(scan.orphans[0].file_name().unwrap().to_string_lossy(), "orphan.utoc");
+        assert!(scan.tmps.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_mod_dir_skips_windows_junctions() {
+        let dir = tdir("walkmod-junc");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(root.join("ok.pak"), b"ok").unwrap();
+        fs::write(outside.join("secret.pak"), b"s").unwrap();
+
+        #[cfg(windows)]
+        {
+            let ext_junc = root.join("ext");
+            let loop_junc = root.join("loop_back");
+            for (link, target) in [(&ext_junc, &outside), (&loop_junc, &root)] {
+                let st = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .expect("mklink spawn");
+                assert!(st.status.success(), "mklink failed: {:?}", st);
+            }
+            let mut scan = ModScan::default();
+            walk_mod_dir(&root, 0, &mut scan);
+            assert_eq!(scan.paks, 1, "only ok.pak counted, junction/loop skipped: paks={}", scan.paks);
+            let _ = fs::remove_dir(&ext_junc);
+            let _ = fs::remove_dir(&loop_junc);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

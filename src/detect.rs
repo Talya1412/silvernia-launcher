@@ -192,7 +192,7 @@ pub fn auto_detect_game_dir() -> Option<PathBuf> {
         }
     }
 
-    cands.sort_by(|a, b| b.0.cmp(&a.0));
+    cands.sort_by_key(|a| std::cmp::Reverse(a.0));
     cands.into_iter().next().map(|(_, p)| p)
 }
 

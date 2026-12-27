@@ -1,17 +1,18 @@
 //! Port of the Electron `tI` mod-action engine (1.7.6.11) onto the
 //! transactional engine. On-disk results match Electron exactly:
-//!  - enable hardlinks/copies the pak set into Content/Paks/<AuroraMods|
-//!    SilverPalaceMods>/<folder>/<name> via a temp dir + atomic rename;
-//!    pure-pak mods instead hardlink into Mods/SpLocalContent.
-//!  - disable in hot-reload (Everlight) mode renames the .pak to .pak.disabled;
-//!    otherwise the deployed copy is removed.
-//!  - delete moves the library copy to the recycle bin and removes deployed.
+//!
+//! - enable hardlinks/copies the pak set into Content/Paks/<AuroraMods|
+//!   SilverPalaceMods>/<folder>/<name> via a temp dir + atomic rename;
+//!   pure-pak mods instead hardlink into Mods/SpLocalContent.
+//! - disable in hot-reload (Everlight) mode renames the .pak to .pak.disabled;
+//!   otherwise the deployed copy is removed.
+//! - delete moves the library copy to the recycle bin and removes deployed.
+//!
 //! All filesystem mutations go through run_tx. Inode identity hardlinks are
 //! observably equivalent to verified copies for every check Electron performs
 //! (sha256 fallback), so CopyVerified is used; declared difference.
 use super::tx::{run_tx, FsOp, TxRun};
 use super::{ModsError, ModsResult};
-use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -339,3 +340,104 @@ pub fn is_bili_platform(game_root: &Path) -> bool {
 }
 
 pub const BILI_MANUAL_OFF_MARKER: &str = ".sp-bili-luaappold-disabled";
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pb(dir: &Path, rel: &str) -> PathBuf {
+        dir.join(rel)
+    }
+
+    #[test]
+    fn preview_bili_and_pak_set_validators() {
+        // is_preview_name
+        assert!(is_preview_name("preview_SP.png"));
+        assert!(is_preview_name("PREVIEW_SP.JPEG"));
+        assert!(is_preview_name("preview_sp.webp"));
+        assert!(!is_preview_name("preview_SP.txt"));
+        assert!(!is_preview_name("other.png"));
+
+        // is_bili_startup
+        assert!(is_bili_startup("Z_LuaAppOld_21474835_P"));
+        assert!(is_bili_startup("z_luaappold_21474835_p"));
+        assert!(!is_bili_startup("other"));
+
+        // vi_valid_set
+        let a = Path::new("a");
+        let b = Path::new("b");
+        let mk = |d: &Path, n: &str| d.join(n);
+        assert!(vi_valid_set(&[mk(a, "m.pak")]), "single pak");
+        assert!(vi_valid_set(&[mk(a, "m.pak"), mk(a, "m.ucas"), mk(a, "m.utoc")]), "full trio");
+        assert!(!vi_valid_set(&[]), "empty");
+        assert!(!vi_valid_set(&[mk(a, "m.ucas")]), "no pak");
+        assert!(!vi_valid_set(&[mk(a, "m.pak"), mk(a, "other.ucas")]), "differing stems");
+        assert!(!vi_valid_set(&[mk(a, "m.pak"), mk(b, "m.ucas")]), "differing dirs");
+        assert!(!vi_valid_set(&[mk(a, "m.pak"), mk(a, "m.txt")]), "non-pak ext");
+
+        // is_pure_pak
+        assert!(is_pure_pak(&[pb(a, "m.PAK")]), "single pak uppercase ext");
+        assert!(!is_pure_pak(&[pb(a, "m.pak"), pb(a, "m.ucas")]), "two files");
+        assert!(!is_pure_pak(&[pb(a, "m.utoc")]), "utoc not pak");
+    }
+
+    #[test]
+    fn inside_rejects_traversal_and_resolves_valid_paths() {
+        let root = Path::new("C:\\lib");
+        // valid resolutions
+        assert_eq!(inside(root, "", "ModA").unwrap(), root.join("ModA"));
+        assert_eq!(inside(root, "Group", "ModA").unwrap(), root.join("Group").join("ModA"));
+
+        // traversal / invalid segments rejected
+        assert!(matches!(inside(root, "", ".."), Err(ModsError::Invalid(_))), "bare ..");
+        assert!(matches!(inside(root, "", "a/../b"), Err(ModsError::Invalid(_))), ".. segment");
+        assert!(matches!(inside(root, "../evil", "ModA"), Err(ModsError::Invalid(_))), "folder traversal");
+        assert!(matches!(inside(root, "", "C:evil"), Err(ModsError::Invalid(_))), "colon");
+        assert!(matches!(inside(root, "", ""), Err(ModsError::Invalid(_))), "empty name");
+    }
+
+    #[test]
+    fn deployed_matches_hot_reload_and_bili_platform() {
+        let dir = crate::testutil::unique_dir("ti-deployed");
+        let lib = dir.join("lib");
+        let dep = dir.join("dep");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(lib.join("m.pak"), b"pakdata").unwrap();
+        std::fs::write(lib.join("m.ucas"), b"ucasdata").unwrap();
+        std::fs::write(dep.join("m.pak"), b"pakdata").unwrap();
+        std::fs::write(dep.join("m.ucas"), b"ucasdata").unwrap();
+        let lib_files = vec![lib.join("m.pak"), lib.join("m.ucas")];
+
+        // exact content match
+        assert!(deployed_matches(&lib_files, &dep, false, false), "matching content");
+
+        // modifying deployed pak breaks the match
+        std::fs::write(dep.join("m.pak"), b"tampered").unwrap();
+        assert!(!deployed_matches(&lib_files, &dep, false, false), "tampered -> no match");
+
+        // restore + rename to .disabled: matches only with disabled_suffix=true
+        std::fs::write(dep.join("m.pak"), b"pakdata").unwrap();
+        std::fs::rename(dep.join("m.pak"), dep.join("m.pak.disabled")).unwrap();
+        assert!(deployed_matches(&lib_files, &dep, false, true), "disabled suffix match");
+        assert!(!deployed_matches(&lib_files, &dep, false, false), "no suffix -> mismatch");
+
+        // xi_launcher_name
+        assert!(xi_launcher_name("SilverPalaceLauncherBiliBili"));
+        assert!(xi_launcher_name("silverpalacelauncherbilibili-v2"));
+        assert!(!xi_launcher_name("SilverPalaceLauncher"));
+
+        // hot_reload marker: absent -> false, correct record -> true, wrong content -> Err
+        let game_root = dir.join("game");
+        std::fs::create_dir_all(&game_root).unwrap();
+        let tg = TiGame::new(&game_root);
+        assert!(matches!(tg.hot_reload(), Ok(false)), "absent marker -> false");
+        std::fs::write(game_root.join(HOT_RELOAD_MARK), HOT_RELOAD_RECORD.as_bytes()).unwrap();
+        assert!(matches!(tg.hot_reload(), Ok(true)), "correct record -> true");
+        std::fs::write(game_root.join(HOT_RELOAD_MARK), b"bogus").unwrap();
+        assert!(matches!(tg.hot_reload(), Err(ModsError::Invalid(_))), "bogus record -> Err");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

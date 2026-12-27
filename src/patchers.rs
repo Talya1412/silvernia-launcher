@@ -154,26 +154,26 @@ pub fn restore_dlss5_nr(path: &Path) -> Result<String, String> {
 // 2. renodx-mfgunlock.addon64 (v1.13.0.0) — map sl::Result 39 -> 0 (eOk)
 // ============================================================================
 
-const ORIG_SET_OPT_VA: u64 = 0x1805B_C210;
-const ORIG_GET_ST_VA: u64 = 0x1805B_C268;
-const REAL_SET_OPT_VA: u64 = 0x18072_B020;
-const REAL_GET_ST_VA: u64 = 0x18072_B028;
+const ORIG_SET_OPT_VA: u64 = 0x0001_805B_C210;
+const ORIG_GET_ST_VA: u64 = 0x0001_805B_C268;
+const REAL_SET_OPT_VA: u64 = 0x0001_8072_B020;
+const REAL_GET_ST_VA: u64 = 0x0001_8072_B028;
 
-const CAVE_INSTALL_SET: u64 = 0x18037_76E0;
-const CAVE_INSTALL_GET: u64 = 0x18037_7700;
-const CAVE_SHIM_SET: u64 = 0x18037_7720;
-const CAVE_SHIM_GET: u64 = 0x18037_7740;
-const CAVE_INSTALL_SET2: u64 = 0x18037_7760;
+const CAVE_INSTALL_SET: u64 = 0x0001_8037_76E0;
+const CAVE_INSTALL_GET: u64 = 0x0001_8037_7700;
+const CAVE_SHIM_SET: u64 = 0x0001_8037_7720;
+const CAVE_SHIM_GET: u64 = 0x0001_8037_7740;
+const CAVE_INSTALL_SET2: u64 = 0x0001_8037_7760;
 
-const S1_VA: u64 = 0x1800A_4008;
+const S1_VA: u64 = 0x0001_800A_4008;
 const S1_ORIG: [u8; 11] = [0x48, 0x8B, 0x07, 0x90, 0x48, 0x89, 0x05, 0xFD, 0x81, 0x51, 0x00];
-const S2_VA: u64 = 0x1800A_408E;
+const S2_VA: u64 = 0x0001_800A_408E;
 const S2_ORIG: [u8; 11] = [0x48, 0x8B, 0x07, 0x90, 0x48, 0x89, 0x05, 0xCF, 0x81, 0x51, 0x00];
-const S3_VA: u64 = 0x18011_CCF9;
+const S3_VA: u64 = 0x0001_8011_CCF9;
 const S3_ORIG: [u8; 8] = [0x90, 0x48, 0x89, 0x05, 0x0F, 0xF5, 0x49, 0x00];
 
 fn va_to_text_off(va: u64) -> usize {
-    (va - 0x18000_0C00) as usize
+    (va - 0x0001_8000_0C00) as usize
 }
 
 fn rel32(next_va: u64, target_va: u64) -> [u8; 4] {
@@ -434,9 +434,17 @@ mod tests {
     #[test]
     fn test_verify_real_backups_if_present() {
         let nr_orig = Path::new(r"C:\Users\hoang\Downloads\SilverPalace-Backups\Before-MFG6x-20261220\SilverPalace\Binaries\Win64\dlss5-nr.addon64");
+        let tag = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         if nr_orig.is_file() {
-            let tmp = std::env::temp_dir().join("sp_test_nr.addon64");
-            let _ = fs::copy(nr_orig, &tmp);
+            let tmp = std::env::temp_dir().join(format!("sp_test_nr_{}.addon64", tag));
+            fs::copy(nr_orig, &tmp).unwrap();
             assert_eq!(verify_dlss5_nr(&tmp), PatchState::Original);
             patch_dlss5_nr(&tmp).unwrap();
             assert_eq!(verify_dlss5_nr(&tmp), PatchState::Patched);
@@ -449,8 +457,8 @@ mod tests {
 
         let mfg_orig = Path::new(r"C:\Users\hoang\Downloads\SilverPalace-Backups\Before-MFG6x-20261220\renodx-mfgunlock.orig.addon64");
         if mfg_orig.is_file() {
-            let tmp = std::env::temp_dir().join("sp_test_mfg.addon64");
-            let _ = fs::copy(mfg_orig, &tmp);
+            let tmp = std::env::temp_dir().join(format!("sp_test_mfg_{}.addon64", tag));
+            fs::copy(mfg_orig, &tmp).unwrap();
             assert_eq!(verify_mfgunlock(&tmp), PatchState::Original);
             patch_mfgunlock(&tmp).unwrap();
             assert_eq!(verify_mfgunlock(&tmp), PatchState::Patched);

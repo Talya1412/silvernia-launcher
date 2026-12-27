@@ -80,7 +80,7 @@ pub fn screenshot_set_cover(ctx: &Ctx, args: &Value, mod_dir: Option<PathBuf>) -
         img
     };
     let mut buf = std::io::Cursor::new(Vec::new());
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
     use image::ImageEncoder;
     let rgb = resized.to_rgb8();
     if enc.write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).is_err() {

@@ -176,7 +176,7 @@ fn update_ue4ss_scanner_threads(content: &str, threads: usize) -> (String, bool)
     let sep = if content.contains("\r\n") { "\r\n" } else { "\n" };
     let mut found = false;
     let mut changed = false;
-    let mut lines: Vec<String> = content.split(|c| c == '\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+    let mut lines: Vec<String> = content.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
     for line in &mut lines {
         let trimmed = line.trim();
         if let Some((k, v)) = trimmed.split_once('=') {
@@ -378,10 +378,11 @@ pub(crate) fn persist_or_restore_gfx_configs_at(
                     }
                 }
             }
-            if restored_any && next != raw {
-                if fs::write(&rs_path, &next).is_ok() {
-                    log("Boot tuning: restored wiped ReShade [RenoDX.DLSS5/MFGUnlock] settings");
-                }
+            if restored_any
+                && next != raw
+                && fs::write(&rs_path, &next).is_ok()
+            {
+                log("Boot tuning: restored wiped ReShade [RenoDX.DLSS5/MFGUnlock] settings");
             }
         }
     }

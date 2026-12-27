@@ -26,7 +26,7 @@ pub fn shell_launch(exe: &Path, work_dir: Option<&Path>) -> Result<(), String> {
                 let mut out = String::with_capacity(t.len() + 2);
                 for c in t.chars() {
                     match c {
-                        '"' => out.push_str("\""),
+                        '"' => out.push('"'),
                         '\\' => out.push_str("\\\\"),
                         c if (c as u32) < 0x20 => out.push(' '),
                         c => out.push(c),
@@ -251,6 +251,7 @@ pub fn read_vi_config(game_dir: Option<&Path>) -> ViModConfig {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn apply_vi_config(
     game_dir: &Path,
     uid_hide: bool,
@@ -607,4 +608,72 @@ pub fn download_and_run_vitools_setup() -> Result<String, String> {
         "Launched {} (v{}, verified SHA-256).",
         manifest.installer.name, manifest.app.version
     ))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tdir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "silvernia-vh-test-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos,
+            CTR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn detect_vimod_status_tracks_installed_files_and_sha256_prefix() {
+        let dir = tdir("vimod");
+        let st = detect_vimod_status(&dir);
+        assert!(!st.installed_in_game);
+        assert!(st.pak_sha256_short.is_empty());
+
+        let win64 = dir.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&win64).unwrap();
+        std::fs::write(win64.join(VIMOD_PAK_NAME), b"vimod-pak-bytes").unwrap();
+        let st = detect_vimod_status(&dir);
+        assert!(!st.installed_in_game, "dll missing -> not installed");
+        assert!(st.pak_sha256_short.is_empty());
+
+        std::fs::write(win64.join(VIMOD_DLL_NAME), b"dll-bytes").unwrap();
+        let st = detect_vimod_status(&dir);
+        assert!(st.installed_in_game);
+        assert_eq!(st.pak_sha256_short.len(), 12);
+        let full = sha256_file(&win64.join(VIMOD_PAK_NAME)).unwrap();
+        assert_eq!(st.pak_sha256_short, full[..12]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_vi_config_detects_installed_in_game_and_clamps_font_size() {
+        assert!(!read_vi_config(None).installed_in_game);
+
+        let dir = tdir("vicfg");
+        let c0 = read_vi_config(Some(&dir));
+        assert!(!c0.installed_in_game);
+        assert!((80..=130).contains(&c0.font_size_pct));
+        assert!(!c0.font_kind.is_empty());
+        assert!(!c0.font_id.is_empty());
+
+        let win64 = dir.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&win64).unwrap();
+        std::fs::write(win64.join(VIMOD_PAK_NAME), b"x").unwrap();
+        std::fs::write(win64.join(VIMOD_DLL_NAME), b"x").unwrap();
+        assert!(read_vi_config(Some(&dir)).installed_in_game);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

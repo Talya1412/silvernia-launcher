@@ -4,9 +4,11 @@
 use serde_json::Value;
 use std::sync::OnceLock;
 
-static EMIT: OnceLock<Box<dyn Fn(&str, Value) + Send + Sync>> = OnceLock::new();
+type EmitFn = Box<dyn Fn(&str, Value) + Send + Sync>;
 
-pub fn set_emitter(f: Box<dyn Fn(&str, Value) + Send + Sync>) {
+static EMIT: OnceLock<EmitFn> = OnceLock::new();
+
+pub fn set_emitter(f: EmitFn) {
     let _ = EMIT.set(f);
 }
 

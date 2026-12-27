@@ -1065,7 +1065,7 @@ mod tests {
         setup_loader_log(&bin, started_ms / 1000);
         let mut info = cg(&bin);
         assert_eq!(info.get("scanStatus").and_then(|x| x.as_str()), Some("not-recorded"));
-        assert_eq!(info.get("sessionStart").and_then(|x| as_i64(x)), Some(started_ms));
+        assert_eq!(info.get("sessionStart").and_then(as_i64), Some(started_ms));
         assert_eq!(info.get("engineLoad").and_then(|x| x.as_str()), Some("loaded"));
         write_mount_log(&bin);
         let f = std::fs::File::options().write(true).open(bin.join("sp_pak_mount.log")).unwrap();
@@ -1079,7 +1079,7 @@ mod tests {
         let failed: Vec<String> = mounts.get("failed").and_then(|x| x.as_array()).unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
         assert_eq!(failed, vec!["bad_1_P.pak"]);
         assert_eq!(mounts.get("found").and_then(|x| x.as_u64()), Some(3));
-        let sess = info.get("sessionStart").and_then(|x| as_i64(x)).unwrap() as u64;
+        let sess = info.get("sessionStart").and_then(as_i64).unwrap() as u64;
         let mut with_paks = info.clone();
         with_paks["paks"] = json!(2);
         assert_eq!(mount_state(&with_paks), "some", "failed PAKs must never report all");

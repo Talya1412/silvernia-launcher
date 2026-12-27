@@ -98,6 +98,7 @@ fn clear_readonly(p: &Path) {
         if let Ok(m) = std::fs::symlink_metadata(p) {
             if m.file_attributes() & 1 != 0 {
                 let mut perm = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
                 perm.set_readonly(false);
                 let _ = std::fs::set_permissions(p, perm);
             }

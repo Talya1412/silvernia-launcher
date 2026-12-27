@@ -180,15 +180,34 @@ fn user_dir(ctx: &Ctx) -> std::path::PathBuf {
 }
 
 fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(dir) {
+        return vec![];
+    }
     let mut out = vec![];
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
         if let Ok(rd) = std::fs::read_dir(&d) {
             for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
                 let p = ent.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.file_type().is_symlink() || crate::mods::is_reparse_point(&p) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if meta.is_file() {
                     out.push(p);
                 }
             }

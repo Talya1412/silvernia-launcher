@@ -106,3 +106,66 @@ pub fn process_queue(user_data: &Path) -> ModsResult<Value> {
     write_queue(user_data, &out_items)?;
     Ok(json!({"processed": processed, "failed": failed, "items": out_items}))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_list_and_read_write_roundtrip() {
+        let ud = crate::testutil::unique_dir("queue-rw");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        // empty queue baseline
+        assert!(read_queue(&ud).is_empty(), "no queue file -> empty");
+        let l = list(&ud);
+        assert_eq!(l["items"], json!([]));
+        assert_eq!(l["applying"], json!(false));
+        // process on empty queue is a no-op success
+        let p = process_queue(&ud).expect("process empty ok");
+        assert_eq!(p["processed"], json!(0));
+        assert_eq!(p["failed"], json!(0));
+        assert_eq!(p["items"], json!([]));
+
+        // enqueue assigns an mq- id, queued status, and round-trips
+        let r = enqueue(&ud, json!({"action": "x"})).expect("enqueue ok");
+        let qid = r["queued"].as_str().unwrap().to_string();
+        assert!(qid.starts_with("mq-"), "id prefix: {}", qid);
+        let items = read_queue(&ud);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["status"], json!("queued"));
+        assert_eq!(items[0]["action"], json!("x"));
+        assert_eq!(items[0]["id"], json!(qid));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+
+    #[test]
+    fn enqueue_download_validates_url_and_host_allowlist() {
+        let ud = crate::testutil::unique_dir("queue-dl");
+        std::fs::create_dir_all(&ud).unwrap();
+
+        // missing url -> Invalid
+        let r = enqueue_download(&ud, json!({"modKey": "k"}));
+        assert!(matches!(r, Err(super::super::ModsError::Invalid(_))), "no url -> Invalid");
+
+        // disallowed host -> Unsafe
+        let r = enqueue_download(&ud, json!({"url": "https://evil.example.com/a.zip"}));
+        assert!(matches!(r, Err(super::super::ModsError::Unsafe(_))), "evil host -> Unsafe");
+
+        // non-https on an allowed host -> Unsafe (https required)
+        let r = enqueue_download(&ud, json!({"url": "http://gamebanana.com/dl/1"}));
+        assert!(matches!(r, Err(super::super::ModsError::Unsafe(_))), "http -> Unsafe");
+
+        // permitted https host -> Ok, item stored as a queued download
+        let r = enqueue_download(&ud, json!({"url": "https://gamebanana.com/dl/12345", "modKey": "k", "version": "1"}));
+        assert!(r.is_ok(), "permitted host accepted: {:?}", r);
+        let items = read_queue(&ud);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["kind"], json!("download"));
+        assert_eq!(items[0]["status"], json!("queued"));
+
+        let _ = std::fs::remove_dir_all(&ud);
+    }
+}

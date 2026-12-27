@@ -152,11 +152,11 @@ fn ctx_for<'a>(ud: &'a Path, running: &'a FakeRunning, clock: &'a FakeClock, fre
     TxCtx { user_data: ud, game_running: running, clock, free_space: free, fault }
 }
 
-fn extractor_for(source: &Path) -> impl Fn(&str, &Path) -> ModsResult<()> + '_ {
+pub(crate) fn extractor_for(source: &Path) -> impl Fn(&str, &Path) -> ModsResult<()> + '_ {
     move |rel: &str, dest: &Path| super::archive::extract_one(source, rel, dest)
 }
 
-fn plan_ctx(ud: &Path) -> PlanCtx<'_> {
+pub(crate) fn plan_ctx(ud: &Path) -> PlanCtx<'_> {
     PlanCtx {
         user_data: ud,
         allow_replace: &[],
@@ -358,6 +358,49 @@ fn item12_sanitize_hardening() {
     assert!(super::sanitize_rel("ok/valid.pak").is_ok());
 }
 
+// ---------- adversarial sanitize_rel: traversal, streams, reserved names, NFC folds
+#[test]
+fn sanitize_rel_rejects_traversal_streams_reserved_names_and_nfc_folds() {
+    use super::sanitize_rel;
+    let bad = [
+        "",
+        ".",
+        "./.",
+        "/abs/a.pak",
+        "\\abs\\a.pak",
+        "../escape.pak",
+        "a/../../b.pak",
+        "C:\\win\\a.pak",
+        "a.pak:Zone.Identifier",
+        "bad<name>.pak",
+        "bad|name.pak",
+        "trail.",
+        "trail ",
+        "CON",
+        "nul.txt",
+        "COM1",
+        "LPT9.pak",
+        "sub/COM\u{00B9}.txt",
+        "ctrl\x00name.pak",
+        "ctrl\tname.pak",
+    ];
+    for input in bad {
+        assert!(
+            matches!(sanitize_rel(input), Err(super::ModsError::Unsafe(_))),
+            "must reject as Unsafe: {:?} (got {:?})",
+            input,
+            sanitize_rel(input).map(|p| p.display().to_string())
+        );
+    }
+
+    // a legitimate nested path is accepted and normalized to OS separators
+    let ok = sanitize_rel("sub/valid_mod_P.pak").expect("valid nested path accepted");
+    assert_eq!(ok, PathBuf::from("sub").join("valid_mod_P.pak"));
+
+    // Unicode NFC + case folding: composed vs decomposed forms must fold equal
+    assert_eq!(super::nfc_lower("Caf\u{00E9}"), super::nfc_lower("cafe\u{0301}"));
+}
+
 // ---------- item 1/2/crash: process-death crash injection
 struct PointFault {
     point: String,
@@ -377,7 +420,7 @@ fn install_with_fault(ud: &Path, game: &GameLayout2, zip_path: &Path, name: &str
     let running = FakeRunning(false);
     let clock = FakeClock(1000);
     let free = FakeFree(1 << 40);
-    let tx = ctx_for(ud, &running, &clock, &free, None);
+    let _tx = ctx_for(ud, &running, &clock, &free, None);
     let lib = game.library();
     // staged extraction happens outside the journal; the tx itself is faulted via TxRun
     // build ops manually like apply does, but through a faulted TxRun to simulate death
@@ -1290,6 +1333,8 @@ fn crash_injection_extras_install_strict() {
     };
     // normalized hash: scrub volatile ids/timestamps/paths inside json files so
     // equal-meaning states compare equal across fixtures
+    let re_ex = regex::Regex::new("ex-[0-9a-z]+-[0-9a-z]{4}").unwrap();
+    let re_ms = regex::Regex::new(r"\b1[6-9]\d{11}\b").unwrap();
     let norm_tree_hash = |root: &Path| -> String {
         let mut entries: Vec<(String, String)> = vec![];
         if root.exists() {
@@ -1302,14 +1347,14 @@ fn crash_injection_extras_install_strict() {
                             stack.push(pth);
                         } else {
                             let rel0 = pth.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-                            let rel = regex::Regex::new("ex-[0-9a-z]+-[0-9a-z]{4}").unwrap().replace_all(&rel0, "<EXID>").to_string();
+                            let rel = re_ex.replace_all(&rel0, "<EXID>").to_string();
                             let raw = std::fs::read(&pth).unwrap_or_default();
                             let mut txt = String::from_utf8_lossy(&raw).to_string();
                             // scrub copy-absolute paths, ex- ids, ms timestamps
                             let base_str = base_norm_root(&pth);
                             txt = txt.replace(&base_str, "<B>");
-                            txt = regex::Regex::new("ex-[0-9a-z]+-[0-9a-z]{4}").unwrap().replace_all(&txt, "<EXID>").to_string();
-                            txt = regex::Regex::new(r"\b1[6-9]\d{11}\b").unwrap().replace_all(&txt, "<MS>").to_string();
+                            txt = re_ex.replace_all(&txt, "<EXID>").to_string();
+                            txt = re_ms.replace_all(&txt, "<MS>").to_string();
                             txt = txt.replace('\\', "/");
                             entries.push((rel, crate::status::sha256_bytes(txt.as_bytes())));
                         }

@@ -247,6 +247,14 @@ mod tests {
     use super::*;
     use crate::readers::Ctx;
 
+    struct FakeRunning(bool);
+    impl crate::mods::GameRunning for FakeRunning {
+        fn running(&self) -> bool {
+            self.0
+        }
+    }
+    static NOT_RUNNING: FakeRunning = FakeRunning(false);
+
     fn mk_env(base: &Path) -> (WriteEnv<'static>, crate::host::RecordingHost) {
         let root = base.join("fakegame");
         let bin = root.join("SilverPalace").join("Binaries").join("Win64");
@@ -259,7 +267,7 @@ mod tests {
         // leak the host box — tests are short-lived; gives WriteEnv its 'static host
         let host_ref: &'static crate::host::RecordingHost = Box::leak(Box::new(crate::host::RecordingHost::new()));
         let ctx = Ctx { user_data: ud, game: Some(game) };
-        (WriteEnv::new(&ctx, host_ref), host)
+        (WriteEnv::with_running(&ctx, host_ref, &NOT_RUNNING), host)
     }
 
     fn tmpbase(tag: &str) -> std::path::PathBuf {

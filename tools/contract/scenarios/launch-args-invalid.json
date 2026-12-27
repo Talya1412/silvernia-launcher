@@ -1,0 +1,10 @@
+{
+ "channel": "sp:toolbox:launch",
+ "name": "launch-args-invalid",
+ "args": {
+  "token": "zz",
+  "action": "bogus",
+  "extra": 1
+ },
+ "expect": "io"
+}

@@ -16,9 +16,8 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path).or_else(|e| {
+    std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-        Err(e)
     })
 }
 
@@ -70,13 +69,32 @@ pub fn perm_denied_path(text: &str) -> Option<String> {
     if !denied {
         return None;
     }
-    // paths in tx error messages follow the operation verb: "<verb> <path>: <err>"
-    for tok in text.split(|c: char| c == ':' || c == '\n') {
-        let t = tok.trim();
-        if (t.len() > 3 && t.chars().nth(1) == Some(':') && t.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false))
-            || t.starts_with("\\")
-        {
-            return Some(t.trim_end_matches('.').to_string());
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        // 1. Look for a Windows drive path: <ASCII letter>:\ or <ASCII letter>:/
+        for i in 0..bytes.len().saturating_sub(2) {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if prev_ok
+                && bytes[i].is_ascii_alphabetic()
+                && bytes[i + 1] == b':'
+                && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+            {
+                let rest = &line[i..];
+                let end = rest.find(": ").unwrap_or(rest.len());
+                let p = rest[..end].trim().trim_end_matches('.');
+                if p.len() > 3 {
+                    return Some(p.to_string());
+                }
+            }
+        }
+        // 2. Fallback: UNC path starting with \\
+        if let Some(pos) = line.find("\\\\") {
+            let rest = &line[pos..];
+            let end = rest.find(": ").unwrap_or(rest.len());
+            let p = rest[..end].trim().trim_end_matches('.');
+            if p.len() > 2 {
+                return Some(p.to_string());
+            }
         }
     }
     None
@@ -105,7 +123,7 @@ pub fn safe_folder(nm: &str) -> Option<String> {
     if s.is_empty() || s.len() > 120 || s == "." || s == ".." {
         return None;
     }
-    if s.chars().any(|c| "<>:\"/|?*".contains(c) || (c as u32) < 0x20) {
+    if s.chars().any(|c| "<>:\"/\\|?*".contains(c) || (c as u32) < 0x20) {
         return None;
     }
     if s.ends_with('.') {
@@ -140,20 +158,26 @@ impl RealClock {
     }
 }
 
+static REAL_RUNNING: RealRunning = RealRunning;
+
 pub struct WriteEnv<'a> {
     pub user_data: PathBuf,
     pub game: Option<crate::game::GameLayout>,
-    pub running: RealRunning,
+    pub running: &'a dyn GameRunning,
     pub clock: RealClock,
     pub host: &'a dyn crate::host::Host,
 }
 
 impl<'a> WriteEnv<'a> {
     pub fn new(ctx: &Ctx, host: &'a dyn crate::host::Host) -> Self {
+        Self::with_running(ctx, host, &REAL_RUNNING)
+    }
+
+    pub fn with_running(ctx: &Ctx, host: &'a dyn crate::host::Host, running: &'a dyn GameRunning) -> Self {
         WriteEnv {
             user_data: ctx.user_data.clone(),
             game: ctx.game.clone(),
-            running: RealRunning,
+            running,
             clock: RealClock,
             host,
         }
@@ -168,7 +192,7 @@ impl<'a> WriteEnv<'a> {
     }
 
     pub fn tx_run<'b>(&'b self, layout: &'b GameLayout2) -> TxRun<'b> {
-        library::tx_run_for(&self.user_data, layout, &self.running, &self.clock)
+        library::tx_run_for(&self.user_data, layout, self.running, &self.clock)
     }
 
     /// tI list equivalent: scan library entries with enabled state.
@@ -202,7 +226,7 @@ pub mod queuex {
     }
 
     pub fn enqueue(user_data: &Path, op: Value, _clock: &dyn Clock) -> ModsResult<Vec<Value>> {
-        crate::writes::queue::enqueue(&qctx(user_data), op).map_err(|e| ModsError::Io(e))
+        crate::writes::queue::enqueue(&qctx(user_data), op).map_err(ModsError::Io)
     }
 }
 // ---------- tI-level helpers ----------
@@ -244,6 +268,7 @@ pub fn remember_after(env: &WriteEnv, layout: &GameLayout2, action: &str, toggle
     remember_after_ex(env, layout, action, toggle_name, toggle_enabled, touched, added, &[])
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the Electron remember() parameter list exactly
 pub fn remember_after_ex(env: &WriteEnv, layout: &GameLayout2, action: &str, toggle_name: &str, toggle_enabled: bool, touched: &[String], added: &[String], exclusive: &[String]) {
     let lib = effective_library(env, layout);
     let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
@@ -1101,7 +1126,7 @@ pub fn ini_get(text: &str, section: &str, key: &str) -> Option<String> {
 }
 
 /// ie: set keys in a section preserving layout; returns text ending with one newline.
-pub fn ini_set(mut text: String, section: &str, entries: &[(&str, &str)]) -> String {
+pub fn ini_set(text: String, section: &str, entries: &[(&str, &str)]) -> String {
     let crlf = text.contains("\r\n");
     let nl = if crlf { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.split("\r\n").flat_map(|l| l.split('\n')).map(String::from).collect();
@@ -1113,8 +1138,8 @@ pub fn ini_set(mut text: String, section: &str, entries: &[(&str, &str)]) -> Str
         let mut sec_start: i64 = -1;
         let mut sec_end = lines.len();
         let mut matches: Vec<usize> = Vec::new();
-        for c in 0..lines.len() {
-            if let Some(s) = ini_is_section(&lines[c]) {
+        for (c, line) in lines.iter().enumerate() {
+            if let Some(s) = ini_is_section(line) {
                 if sec_start >= 0 {
                     sec_end = c;
                     break;
@@ -1123,7 +1148,7 @@ pub fn ini_set(mut text: String, section: &str, entries: &[(&str, &str)]) -> Str
                     sec_start = c as i64;
                 }
             } else if sec_start >= 0 {
-                if let Some((k, _)) = ini_key_of(&lines[c]) {
+                if let Some((k, _)) = ini_key_of(line) {
                     if k.to_lowercase() == key.to_lowercase() {
                         matches.push(c);
                     }
@@ -1344,7 +1369,7 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
         if typ == "lua" {
             patch["luaScripting"] = json!(true);
         }
-        let _ = everlight_cfg(env, &layout, Some(&patch));
+        let _ = everlight_cfg(env, layout, Some(&patch));
     }
     let mut deployed: Vec<Value> = Vec::new();
     let files = item.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -1353,7 +1378,14 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
     // bookkeeping built alongside the ops.
     for mf in files {
         let rel = mf.get("rel").and_then(|v| v.as_str()).unwrap_or("");
-        let src = rel.split('/').fold(extra_mods_dir(&env.user_data).join(id), |acc, part| acc.join(part));
+        // sanitize the registry rel path: a poisoned entry must not escape the
+        // extra-mods store dir. Empty rel (inline iniEntries) maps to the id dir.
+        let src = if rel.is_empty() {
+            extra_mods_dir(&env.user_data).join(id)
+        } else {
+            let safe_rel = crate::mods::sanitize_rel(rel)?;
+            extra_mods_dir(&env.user_data).join(id).join(&safe_rel)
+        };
         let target_kind = mf.get("targetKind").and_then(|v| v.as_str()).unwrap_or("");
         let target_rel = mf.get("targetRel").and_then(|v| v.as_str()).unwrap_or("");
         if target_kind == "ue5-ini-patch" {
@@ -1368,8 +1400,9 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             if entries.is_empty() {
                 continue;
             }
-            let dst = target_rel.split('/').fold(win_cfg_dir.clone(), |acc, part| acc.join(part));
-            let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", target_rel));
+            let safe_target = crate::mods::sanitize_rel(target_rel)?;
+            let dst = win_cfg_dir.join(&safe_target);
+            let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", safe_target.to_string_lossy().replace(['/', '\\'], "_")));
             if !bak.exists() && dst.exists() {
                 let sha = sha256_file(&dst).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                 ops.push(FsOp::CopyVerified { from: dst.clone(), to: bak, sha256: sha });
@@ -1399,29 +1432,33 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
             }
             "tool-data" => {}
             "asi" => {
-                let dst = target_rel.split('/').fold(bin_dir.join("Everlight").join("Plugins"), |acc, part| acc.join(part));
+                let safe_target = crate::mods::sanitize_rel(target_rel)?;
+                let dst = bin_dir.join("Everlight").join("Plugins").join(&safe_target);
                 let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                 ops.push(FsOp::CopyVerified { from: src.clone(), to: dst.clone(), sha256: sha });
                 deployed.push(json!({"path": dst.to_string_lossy()}));
             }
             "lua" => {
                 let mod_folder = mf.get("ue4ssModName").and_then(|v| v.as_str()).unwrap_or(id);
-                let dst1 = target_rel.split('/').fold(bin_dir.join("Everlight").join("Scripts").join(mod_folder), |acc, part| acc.join(part));
+                let safe_folder = crate::mods::sanitize_rel(mod_folder)?;
+                let safe_target = crate::mods::sanitize_rel(target_rel)?;
+                let dst1 = bin_dir.join("Everlight").join("Scripts").join(&safe_folder).join(&safe_target);
                 let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                 ops.push(FsOp::CopyVerified { from: src.clone(), to: dst1.clone(), sha256: sha.clone() });
                 deployed.push(json!({"path": dst1.to_string_lossy()}));
                 let ue4ss_mods = bin_dir.join("ue4ss").join("Mods");
                 if ue4ss_mods.is_dir() {
-                    let dst2 = target_rel.split('/').fold(ue4ss_mods.join(mod_folder), |acc, part| acc.join(part));
+                    let dst2 = ue4ss_mods.join(&safe_folder).join(&safe_target);
                     ops.push(FsOp::CopyVerified { from: src.clone(), to: dst2.clone(), sha256: sha });
                     deployed.push(json!({"path": dst2.to_string_lossy()}));
                 }
             }
             "win64-dll" => {
-                let dst = target_rel.split('/').fold(bin_dir.clone(), |acc, part| acc.join(part));
+                let safe_target = crate::mods::sanitize_rel(target_rel)?;
+                let dst = bin_dir.join(&safe_target);
                 let mut win64_bak = String::new();
                 if dst.exists() {
-                    let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", target_rel.replace(['/', '\\'], "_")));
+                    let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", safe_target.to_string_lossy().replace(['/', '\\'], "_")));
                     let bsha = sha256_file(&dst).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                     ops.push(FsOp::CopyVerified { from: dst.clone(), to: bak.clone(), sha256: bsha });
                     win64_bak = bak.to_string_lossy().to_string();
@@ -1435,7 +1472,8 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 }
             }
             "reshade-shader" | "reshade" => {
-                let dst = bin_dir.join("reshade-shaders").join(target_rel);
+                let safe_target = crate::mods::sanitize_rel(target_rel)?;
+                let dst = bin_dir.join("reshade-shaders").join(&safe_target);
                 let sha = sha256_file(&src).ok_or_else(|| ModsError::Io("hash failed".into()))?;
                 ops.push(FsOp::CopyVerified { from: src.clone(), to: dst.clone(), sha256: sha });
                 deployed.push(json!({"path": dst.to_string_lossy()}));
@@ -1463,7 +1501,7 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
     // game-running guard.
     let res = crate::status::resources_dir().unwrap_or_default();
     let mut installed = crate::deploy::ue_deploy(&game.root, &game.bin_dir, &res, None)
-        .map_err(|e| ModsError::Invalid(e))?;
+        .map_err(ModsError::Invalid)?;
     if patch.is_some() && !installed {
         if env.game_running() {
             return Err(ModsError::Invalid("Hãy đóng game Silver Palace trước khi sửa cấu hình Everlight.".into()));
@@ -1472,7 +1510,7 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
         let paks = project_dir.join("Content").join("Paks").join("SilverPalaceMods");
         let _ = std::fs::create_dir_all(&paks);
         installed = crate::deploy::ue_deploy(&game.root, &game.bin_dir, &res, Some(true))
-            .map_err(|e| ModsError::Invalid(e))?;
+            .map_err(ModsError::Invalid)?;
     }
     let _ = layout;
     let cfg_et = read_edittext_io(&cfg)?;
@@ -1505,8 +1543,10 @@ fn trash_store_dir(env: &WriteEnv, id: &str) {
     if !dir.exists() {
         return;
     }
-    use crate::mods::tx::TrashBin as _;
-    if crate::mods::tx::RealTrashBin.trash(&dir).is_err() {
+    // route through the Host seam: RecordingHost records the trash in
+    // tests/harness runs (and never touches the real Recycle Bin), RealHost
+    // performs the identical SHFileOperationW in production.
+    if env.host.trash(&dir).is_err() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -2164,7 +2204,23 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
                 "move" => remember_after(env, &layout, "move", "", false, &[], &[]),
                 _ => {}
             }
-            scan_list_payload(env)
+            let mut out = scan_list_payload(env);
+            // tI hot live-sync (main_full ~1470001): with hot reload live, the game
+            // running and liveSync enabled, the operation is a live change — the
+            // AutoReload file-RPC (BB) runs and the result carries
+            // liveChange/reloadResult. The outfit-aware branches (EB outfitChange,
+            // autoDisabled outfits, the camera "restart" special case) are
+            // follow-up work — the harness-covered path passes no outfit, which
+            // this reproduces byte-exactly.
+            if hot && running && matches!(action, "toggle" | "delete") {
+                let live_sync_enabled = out.get("liveSync").and_then(|v| v.as_str()) == Some("enabled");
+                if live_sync_enabled {
+                    let result = crate::mods::everlight::bb_live_sync(&layout.bin_dir, 3200, None);
+                    out["liveChange"] = json!(true);
+                    out["reloadResult"] = json!(result);
+                }
+            }
+            out
         }
         Err(e) => mods_err(&e),
     }
@@ -2276,4 +2332,274 @@ pub fn extra_mods_import(env: &WriteEnv) -> Value {
         "items": read_json_or(&extra_file(&env.user_data), json!([])),
         "everlight": everlight_cfg(env, &layout, None).unwrap_or(json!(null)),
     })
+}
+
+// ---------- tests: validation / error mapping / ini engine / import helpers ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::RecordingHost;
+
+    fn mkenv_no_game(dir: &Path) -> WriteEnv<'static> {
+        let host: &'static RecordingHost = Box::leak(Box::new(RecordingHost::new()));
+        let ctx = Ctx { user_data: dir.join("ud"), game: None };
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        WriteEnv::new(&ctx, host)
+    }
+
+    #[test]
+    fn safe_folder_rejects_backslash_traversal_and_invalid_names() {
+        // trimming
+        assert_eq!(safe_folder("  My Mod  "), Some("My Mod".to_string()));
+        // boundary lengths: 120 ok, 121 rejected
+        assert_eq!(safe_folder(&"x".repeat(120)), Some("x".repeat(120)));
+        assert_eq!(safe_folder(&"x".repeat(121)), None);
+        // empty / whitespace / dotnames / trailing dot / control chars
+        for bad in ["", "   ", ".", "..", "trail.", "bad\x1fchar"] {
+            assert_eq!(safe_folder(bad), None, "rejects {:?}", bad);
+        }
+        // backslash forms (traversal + subdir injection)
+        assert_eq!(safe_folder("..\\escape"), None, "backslash traversal rejected");
+        assert_eq!(safe_folder("a\\b"), None, "backslash subdir rejected");
+        // every reserved character rejected individually
+        for ch in ['<', '>', ':', '"', '/', '\\', '|', '?', '*'] {
+            let name = format!("a{}b", ch);
+            assert_eq!(safe_folder(&name), None, "rejects char {:?}", ch);
+        }
+        // ordinary names pass
+        assert!(safe_folder("Normal Mod v2").is_some());
+    }
+
+    #[test]
+    fn perm_denied_path_and_mods_err_extract_full_windows_and_unc_paths() {
+        // drive-letter path preserved whole (the previous implementation split on ':')
+        assert_eq!(
+            perm_denied_path("write C:\\Program Files\\game\\a.pak: Access is denied. (os error 5)"),
+            Some("C:\\Program Files\\game\\a.pak".to_string())
+        );
+        // forward-slash drive path
+        assert_eq!(
+            perm_denied_path("write C:/game/a.pak: os error 5"),
+            Some("C:/game/a.pak".to_string())
+        );
+        // UNC path fallback
+        assert_eq!(
+            perm_denied_path("open \\\\server\\share\\a.pak: PermissionDenied"),
+            Some("\\\\server\\share\\a.pak".to_string())
+        );
+        // no permission indicator -> None even with a path
+        assert_eq!(perm_denied_path("write C:\\a.pak: not found"), None);
+        // permission text but no path -> None
+        assert_eq!(perm_denied_path("Access is denied (os error 5)"), None);
+
+        // mods_err: permission denial anywhere in the chain -> needs-admin with path
+        let e = ModsError::Io("write C:\\Program Files\\game\\a.pak: os error 5".to_string());
+        let v = mods_err(&e);
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"]["code"], "needs-admin");
+        assert!(
+            v["error"]["message"]["en"].as_str().unwrap().contains("C:\\Program Files\\game\\a.pak"),
+            "full path in needs-admin text: {}",
+            v["error"]["message"]["en"]
+        );
+
+        // mods_err: plain Invalid collapses to io bilingual-passthrough (Electron plain-throw)
+        let v2 = mods_err(&ModsError::Invalid("plain error".to_string()));
+        assert_eq!(v2["ok"], false);
+        assert_eq!(v2["error"]["code"], "io");
+        assert_eq!(v2["error"]["message"]["zh"], "plain error");
+        assert_eq!(v2["error"]["message"]["en"], "plain error");
+    }
+
+    #[test]
+    fn parse_prio_and_strip_prio_suffix_handle_variants() {
+        // parse_prio: trailing _<n>_P wins, bare or malformed -> documented fallbacks
+        assert_eq!(parse_prio("MyMod_50_P"), 50);
+        assert_eq!(parse_prio("MyMod_0_p"), 0);
+        assert_eq!(parse_prio("MyMod_P"), 0);
+        assert_eq!(parse_prio("MyMod"), 100);
+        assert_eq!(parse_prio("MyMod_abc_P"), 0);
+        // strip_prio_suffix mirrors the Electron regex (?:_\d+)?_P$
+        assert_eq!(strip_prio_suffix("MyMod_50_P"), "MyMod");
+        assert_eq!(strip_prio_suffix("MyMod_p"), "MyMod");
+        assert_eq!(strip_prio_suffix("MyMod_abc_P"), "MyMod_abc");
+        assert_eq!(strip_prio_suffix("MyMod"), "MyMod");
+        // roundtrip consistency
+        let stem = format!("{}_{}_P", strip_prio_suffix("X_12_P"), 7);
+        assert_eq!(stem, "X_7_P");
+    }
+
+    #[test]
+    fn ini_get_set_remove_and_reshade_se_roundtrip() {
+        // ini_get: case-insensitive section+key, last match wins, comments ignored
+        let text = "[S]\r\nKey=1\r\n;Key=ignored\r\n#Key=ignored\r\nkey=2\r\n[T]\r\nKey=3\r\n";
+        assert_eq!(ini_get(text, "s", "KEY").as_deref(), Some("2"));
+        assert_eq!(ini_get(text, "T", "key").as_deref(), Some("3"));
+        assert_eq!(ini_get(text, "missing", "key"), None);
+
+        // ini_set: replaces first occurrence, drops duplicate keys, keeps CRLF
+        let out = ini_set("[A]\r\nKey=1\r\nkey=2\r\nOther=x\r\n".to_string(), "A", &[("Key", "9")]);
+        assert!(out.contains("\r\nKey=9\r\n"), "first replaced: {:?}", out);
+        assert!(!out.contains("key=2"), "duplicate removed: {:?}", out);
+        assert!(out.contains("Other=x"), "unrelated preserved: {:?}", out);
+        assert!(out.ends_with("\r\n") && !out.ends_with("\r\n\r\n"), "single trailing eol: {:?}", out);
+
+        // ini_set: appends a missing section after trimming blank tail
+        let out2 = ini_set("[A]\r\nK=1\r\n\r\n\r\n".to_string(), "B", &[("X", "1")]);
+        assert!(out2.contains("[B]\r\nX=1"), "new section appended: {:?}", out2);
+        assert!(!out2.contains("\r\n\r\n\r\n["), "blank tail stripped: {:?}", out2);
+
+        // ini_set: LF-only input keeps LF endings
+        let out3 = ini_set("[A]\nK=1\n".to_string(), "A", &[("N", "2")]);
+        assert!(!out3.contains('\r'), "no crlf introduced: {:?}", out3);
+        assert!(out3.ends_with('\n'), "lf trailing eol: {:?}", out3);
+
+        // ini_remove_key: drops only the matching key in the target section
+        let src = "[A]\r\nDrop=1\r\nKeep=2\r\n[B]\r\nDrop=3\r\n";
+        let out4 = ini_remove_key(src, "A", "drop");
+        assert!(!out4.contains("Drop=1"), "target key removed: {:?}", out4);
+        assert!(out4.contains("Keep=2"), "other keys preserved: {:?}", out4);
+        assert!(out4.contains("Drop=3"), "other sections untouched: {:?}", out4);
+
+        // reshade_se: adds missing depth defs, preserves existing, exact no-op when complete
+        let partial = "[GENERAL]\r\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_REVERSED=1,CUSTOM=1\r\n".to_string();
+        let out5 = reshade_se(partial);
+        assert!(out5.contains("CUSTOM=1"), "custom defs preserved: {:?}", out5);
+        assert!(out5.contains("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0"), "upside down added: {:?}", out5);
+        assert!(out5.contains("RESHADE_DEPTH_INPUT_IS_LOGARITHMIC=0"), "logarithmic added: {:?}", out5);
+        assert_eq!(out5.matches("RESHADE_DEPTH_INPUT_IS_REVERSED=1").count(), 1, "no duplicates: {:?}", out5);
+        let complete = "[GENERAL]\r\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0,RESHADE_DEPTH_INPUT_IS_REVERSED=1,RESHADE_DEPTH_INPUT_IS_LOGARITHMIC=0\r\n".to_string();
+        assert_eq!(reshade_se(complete.clone()), complete, "no-op returns input verbatim");
+    }
+
+    #[test]
+    fn sniff_image_ext_and_files_common_stem() {
+        // magic-byte sniffing needs >= 12 bytes
+        assert_eq!(sniff_image_ext(&[0x89, 0x50, 0x4E, 0x47, 0, 0, 0, 0, 0, 0, 0, 0]), Some(".png"));
+        assert_eq!(sniff_image_ext(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0]), Some(".jpg"));
+        assert_eq!(sniff_image_ext(b"GIF89a000000"), Some(".gif"));
+        assert_eq!(sniff_image_ext(b"RIFF0000WEBP"), Some(".webp"));
+        assert_eq!(sniff_image_ext(b"BM0000000000"), Some(".bmp"));
+        assert_eq!(sniff_image_ext(&[0x89, 0x50]), None, "short input rejected");
+        assert_eq!(sniff_image_ext(b"000000000000"), None, "unknown magic rejected");
+
+        // common stem prefers the .pak member and strips .disabled first
+        let mk = |n: &str| PathBuf::from(format!("C:\\mods\\{}", n));
+        let v = vec![mk("mod.ucas"), mk("mod.pak"), mk("mod.utoc")];
+        assert_eq!(files_common_stem(&v), "mod", "pak member preferred");
+        let v2 = vec![mk("mod.pak.disabled"), mk("mod.ucas")];
+        assert_eq!(files_common_stem(&v2), "mod", ".disabled stripped before stem");
+        let v3 = vec![mk("only.utoc"), mk("other.ucas")];
+        assert_eq!(files_common_stem(&v3), "only", "first file fallback without pak");
+        assert_eq!(files_common_stem(&[]), "", "empty input empty stem");
+    }
+
+    #[test]
+    fn mod_meta_set_persists_trims_and_prunes_empty_entries() {
+        let dir = crate::testutil::unique_dir("engine-meta");
+        let env = mkenv_no_game(&dir);
+
+        // invalid input: empty name
+        let r = mod_meta_set(&env, &json!({"name": ""}));
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["error"]["code"], "invalid-input");
+        // invalid input: note over 400 chars
+        let long_note = "x".repeat(401);
+        let r2 = mod_meta_set(&env, &json!({"name": "ok", "note": long_note}));
+        assert_eq!(r2["ok"], false);
+        assert_eq!(r2["error"]["code"], "invalid-input");
+
+        // valid write: trimmed note + hidden persist, keyed lowercase
+        let r3 = mod_meta_set(&env, &json!({"name": "MyMod", "note": "  hello  ", "hidden": true}));
+        assert_eq!(r3["ok"], true, "write errored: {}", r3);
+        assert_eq!(r3["userMeta"]["mymod"]["note"], "hello");
+        assert_eq!(r3["userMeta"]["mymod"]["hidden"], true);
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(meta_file(&env.user_data)).unwrap()).unwrap();
+        assert_eq!(on_disk["mymod"]["note"], "hello", "persisted to disk");
+        assert_eq!(on_disk["mymod"]["hidden"], true, "hidden persisted");
+
+        // clearing both fields prunes the entry entirely
+        let r4 = mod_meta_set(&env, &json!({"name": "MyMod", "note": "   ", "hidden": false}));
+        assert_eq!(r4["ok"], true);
+        assert!(r4["userMeta"].get("mymod").is_none(), "empty entry pruned: {}", r4["userMeta"]);
+        let on_disk2: Value = serde_json::from_str(&std::fs::read_to_string(meta_file(&env.user_data)).unwrap()).unwrap();
+        assert!(on_disk2.get("mymod").is_none(), "prune persisted: {}", on_disk2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mod_bulk_action_priority_validation_and_empty_queue_flush() {
+        let dir = crate::testutil::unique_dir("engine-val");
+        let env = mkenv_no_game(&dir);
+
+        // bulk action validation: bad action, empty names, then no-game
+        let r = mod_bulk_action(&env, &json!({"action": "bogus", "names": ["a"]}));
+        assert_eq!(r["error"]["code"], "invalid-input", "bogus action: {}", r);
+        let r2 = mod_bulk_action(&env, &json!({"action": "enable", "names": []}));
+        assert_eq!(r2["error"]["code"], "invalid-input", "empty names: {}", r2);
+        let r3 = mod_bulk_action(&env, &json!({"action": "enable", "names": ["a"]}));
+        assert_eq!(r3["error"]["code"], "io", "no game: {}", r3);
+
+        // priority validation: empty name, out-of-range priorities, then no-game
+        let r4 = mod_set_priority(&env, &json!({"name": "", "priority": 10}));
+        assert_eq!(r4["error"]["code"], "invalid-input", "empty name: {}", r4);
+        let r5 = mod_set_priority(&env, &json!({"name": "a", "priority": 0}));
+        assert_eq!(r5["error"]["code"], "invalid-input", "zero priority: {}", r5);
+        let r6 = mod_set_priority(&env, &json!({"name": "a", "priority": 10000}));
+        assert_eq!(r6["error"]["code"], "invalid-input", "huge priority: {}", r6);
+        let r7 = mod_set_priority(&env, &json!({"name": "a", "priority": 10}));
+        assert_eq!(r7["error"]["code"], "io", "no game: {}", r7);
+
+        // flush on an empty queue is a no-op with zero counts
+        let r8 = flush_queue(&env, "manual");
+        assert_eq!(r8["applied"], 0);
+        assert_eq!(r8["failed"], 0);
+        assert_eq!(r8["remaining"], json!([]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extra_set_enabled_rejects_traversal_in_registry_paths() {
+        let dir = crate::testutil::unique_dir("engine-extra-trav");
+        let ud = dir.join("ud");
+        let game_root = dir.join("game");
+        let bin_dir = game_root.join("SilverPalace").join("Binaries").join("Win64");
+        std::fs::create_dir_all(&ud).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        // store file the registry entry points at
+        let store = extra_mods_dir(&ud).join("ex-bad");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("p.asi"), b"evil").unwrap();
+        // poisoned registry: asi whose targetRel escapes the plugins dir
+        let reg = json!([{
+            "id": "ex-bad",
+            "name": "Bad",
+            "type": "asi",
+            "enabled": false,
+            "files": [{"rel": "p.asi", "targetKind": "asi", "targetRel": "../../../../escape.asi"}],
+            "deployedPaths": []
+        }]);
+        write_json_atomic(&extra_file(&ud), &reg).unwrap();
+
+        let host = crate::host::RecordingHost::new();
+        let ctx = crate::readers::Ctx {
+            user_data: ud.clone(),
+            game: Some(crate::game::GameLayout {
+                root: game_root.clone(),
+                exe: game_root.join("SilverPalaceClient.exe"),
+                bin_dir: bin_dir.clone(),
+                launcher: None,
+            }),
+        };
+        let env = WriteEnv::new(&ctx, &host);
+        let layout = crate::mods::plan::GameLayout2 { root: game_root.clone(), bin_dir: bin_dir.clone() };
+        let r = extra_set_enabled(&env, &layout, "ex-bad", true);
+        assert!(matches!(r, Err(ModsError::Unsafe(_))), "traversal targetRel rejected: {:?}", r);
+        assert!(!dir.join("escape.asi").exists(), "no escape into test root");
+        assert!(!game_root.join("escape.asi").exists(), "no escape into game root");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

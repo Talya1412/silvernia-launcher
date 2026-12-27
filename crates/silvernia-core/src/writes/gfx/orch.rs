@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::dlss5::{missing_payload_texts, Dirs, PackEntry, PackStore, Wh, P, PR};
 use super::modules::{
-    active_tier, download_offer, ga_module, ka_validate, module_file_name, ss_probe, ue_mb, vt_label, wa_tier, ModuleInfo,
+    active_tier, download_offer, ga_module, ka_validate, ss_probe, ue_mb, vt_label, wa_tier, ModuleInfo,
     ModuleRegistry, Sppack, SppackStore,
 };
 
@@ -52,7 +52,7 @@ impl GfxPaths {
 
     /// `<dataDir>/reshade/<sha256(root lowercase)[..24]>/` — savedReShadeIni.
     pub fn reshade_hash_dir(&self, root: &str) -> PathBuf {
-        self.data_dir.join("reshade").join(de(&root.to_lowercase())[..24].to_string())
+        self.data_dir.join("reshade").join(&de(&root.to_lowercase())[..24])
     }
 
     /// `uS` migration: legacy toolboxDir/modules -> modulesDir.
@@ -76,14 +76,29 @@ fn canon_eq(a: &Path, b: &Path) -> bool {
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    copy_dir_all_depth(src, dst, 0)
+}
+
+/// Depth-bounded recursive copy that never follows symlinks/junctions: a crafted
+/// source tree cannot make the copy loop back into itself or escape outward.
+fn copy_dir_all_depth(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
+    const MAX_DEPTH: usize = 32;
+    if depth >= MAX_DEPTH || crate::mods::is_reparse_point(src) {
+        return Ok(());
+    }
     std::fs::create_dir_all(dst)?;
     for ent in std::fs::read_dir(src)? {
         let ent = ent?;
+        let p = ent.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if meta.file_type().is_symlink() || crate::mods::is_reparse_point(&p) {
+            continue;
+        }
         let to = dst.join(ent.file_name());
-        if ent.file_type()?.is_dir() {
-            copy_dir_all(&ent.path(), &to)?;
-        } else {
-            std::fs::copy(ent.path(), &to)?;
+        if meta.is_dir() {
+            copy_dir_all_depth(&p, &to, depth + 1)?;
+        } else if meta.is_file() {
+            std::fs::copy(&p, &to)?;
         }
     }
     Ok(())
@@ -300,16 +315,35 @@ pub fn game_running_err() -> P {
 // ---------- deep-clean scan (st / OQ / ht) ----------
 
 fn qt_files(root: &Path) -> Vec<PathBuf> {
-    // recursive file list of `root` (Qt helper)
+    // recursive file list of `root` (Qt helper); bounded and junction-safe
+    const MAX_DEPTH: usize = 32;
+    const MAX_ENTRIES: usize = 20_000;
+    if crate::mods::is_reparse_point(root) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((d, depth)) = stack.pop() {
+        if visited >= MAX_ENTRIES {
+            break;
+        }
         if let Ok(rd) = std::fs::read_dir(&d) {
             for ent in rd.flatten() {
+                visited += 1;
+                if visited > MAX_ENTRIES {
+                    break;
+                }
                 let p = ent.path();
-                if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                    stack.push(p);
-                } else {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.file_type().is_symlink() || crate::mods::is_reparse_point(&p) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if meta.is_file() {
                     out.push(p);
                 }
             }
@@ -432,9 +466,10 @@ fn pn(text: &str, section: &str) -> Map<String, Value> {
 }
 
 /// ini section-merge (Electron `ie`): values in `patch` override section.
+#[allow(dead_code)]
 fn ie_merge(text: &str, section: &str, patch: &Map<String, Value>) -> String {
     let sec_head = format!("[{}]", section.to_lowercase());
-    let mut lines: Vec<String> = text.split("\r\n").flat_map(|l| l.split('\n')).map(|s| s.to_string()).collect();
+    let lines: Vec<String> = text.split("\r\n").flat_map(|l| l.split('\n')).map(|s| s.to_string()).collect();
     let mut result: Vec<String> = Vec::new();
     let mut in_sec = false;
     let mut remaining: Map<String, Value> = patch.clone();
@@ -887,4 +922,53 @@ pub fn validate_store(store: &dyn PackStore) -> PR<()> {
     ka_validate(&entries)?;
     let _ = files;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qt_files_and_copy_dir_all_skip_junctions() {
+        let dir = crate::testutil::unique_dir("orch-junc");
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(src.join("ok.ini"), b"ok").unwrap();
+        std::fs::write(src.join("sub").join("sub.ini"), b"sub").unwrap();
+        std::fs::write(outside.join("secret.ini"), b"secret").unwrap();
+
+        #[cfg(windows)]
+        {
+            let loop_junc = src.join("sub").join("loop_back");
+            let ext_junc = src.join("ext");
+            for (link, target) in [(&loop_junc, &src), (&ext_junc, &outside)] {
+                let st = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .expect("mklink spawn");
+                assert!(st.status.success(), "mklink failed: {:?}", st);
+            }
+
+            let files = qt_files(&src);
+            assert_eq!(files.len(), 2, "junctions skipped: {:?}", files);
+            assert!(files.iter().all(|p| !p.to_string_lossy().contains("secret")), "no external file");
+
+            copy_dir_all(&src, &dst).unwrap();
+            assert_eq!(std::fs::read(dst.join("ok.ini")).unwrap(), b"ok");
+            assert_eq!(std::fs::read(dst.join("sub").join("sub.ini")).unwrap(), b"sub");
+            assert!(!dst.join("ext").exists(), "external junction not copied");
+            assert!(!dst.join("sub").join("loop_back").exists(), "loop junction not copied");
+            assert!(!dst.join("secret.ini").exists(), "secret not copied");
+
+            let _ = std::fs::remove_dir(&loop_junc);
+            let _ = std::fs::remove_dir(&ext_junc);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

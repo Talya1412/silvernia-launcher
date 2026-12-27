@@ -62,7 +62,7 @@ fn collect_sets_in_dir(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
     let rd = std::fs::read_dir(dir)?;
     for ent in rd.flatten() {
         let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
-        if ft.is_symlink() {
+        if ft.is_symlink() || super::is_reparse_point(&ent.path()) {
             return Err(ModsError::Invalid(format!(
                 "Mod có chứa liên kết tượng trưng (symlink): {}",
                 ent.path().display()
@@ -99,7 +99,7 @@ fn walk_sets(dir: &Path, out: &mut Vec<PakSet>) -> ModsResult<()> {
     let rd = std::fs::read_dir(dir)?;
     for ent in rd.flatten() {
         let ft = ent.file_type().map_err(|e| ModsError::Io(e.to_string()))?;
-        if ft.is_symlink() {
+        if ft.is_symlink() || super::is_reparse_point(&ent.path()) {
             return Err(ModsError::Invalid(format!(
                 "Mod có chứa liên kết tượng trưng (symlink): {}",
                 ent.path().display()
@@ -143,11 +143,19 @@ pub fn gather_sets(source: &Path) -> ModsResult<(Vec<PakSet>, Option<PathBuf>)> 
         if e.dir {
             continue;
         }
-        let rel = e.rel.replace('/', "\\");
-        let dest = tmp.join(&rel);
-        // containment check — extraction must not escape the temp dir
+        let clean = match super::sanitize_rel(&e.rel) {
+            Ok(p) => p,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(ModsError::Unsafe(format!("archive entry escapes: {}", e.rel)));
+            }
+        };
+        let dest = tmp.join(&clean);
         if let Some(p) = dest.parent() {
-            let _ = std::fs::create_dir_all(p);
+            if let Err(err) = std::fs::create_dir_all(p) {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(err.into());
+            }
         }
         let canon_tmp = tmp.canonicalize().unwrap_or_else(|_| tmp.clone());
         let canon_dest_parent = dest
@@ -156,10 +164,7 @@ pub fn gather_sets(source: &Path) -> ModsResult<(Vec<PakSet>, Option<PathBuf>)> 
             .unwrap_or_else(|| dest.parent().map(|p| p.to_path_buf()).unwrap_or_default());
         if !canon_dest_parent.starts_with(&canon_tmp) {
             let _ = std::fs::remove_dir_all(&tmp);
-            return Err(ModsError::Unsafe(format!("archive entry escapes: {}", rel)));
-        }
-        if let Some(p) = dest.parent() {
-            std::fs::create_dir_all(p)?;
+            return Err(ModsError::Unsafe(format!("archive entry escapes: {}", e.rel)));
         }
         if let Err(e2) = super::archive::extract_one(source, &e.rel, &dest) {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -463,4 +468,115 @@ impl<'a> TiEnv<'a> {
         run_tx(&self.run, &ops, serde_json::json!({"import": name}), serde_json::json!({"kind": "import", "name": name}))?;
         Ok(())
     }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pak_ext_and_pak_set_missing_detect_partial_iostore() {
+        assert_eq!(pak_ext("a.pak"), Some(".pak".to_string()));
+        assert_eq!(pak_ext("a.PAK"), Some(".pak".to_string()));
+        assert_eq!(pak_ext("a.pak.disabled"), Some(".pak".to_string()));
+        assert_eq!(pak_ext("a.pak.DISABLED"), Some(".pak".to_string()));
+        assert_eq!(pak_ext("a.ucas"), Some(".ucas".to_string()));
+        assert_eq!(pak_ext("a.utoc"), Some(".utoc".to_string()));
+        assert_eq!(pak_ext("a.ucas.disabled"), Some(".ucas".to_string()));
+        assert_eq!(pak_ext("a.txt"), None);
+        assert_eq!(pak_ext("pak"), None);
+
+        let set = |exts: &[&str]| {
+            let mut files = BTreeMap::new();
+            for e in exts {
+                files.insert(e.to_string(), PathBuf::from(format!("m{}", e)));
+            }
+            PakSet { stem: "m".into(), dir: PathBuf::from("d"), files }
+        };
+        assert!(set(&[".pak"]).missing().is_empty(), "pure pak complete");
+        assert!(set(&[".pak", ".ucas", ".utoc"]).missing().is_empty(), "full iostore complete");
+        assert_eq!(set(&[".pak", ".ucas"]).missing(), vec![".utoc"]);
+        assert_eq!(set(&[".pak", ".utoc"]).missing(), vec![".ucas"]);
+    }
+
+    #[test]
+    fn gather_sets_walks_folder_and_groups_by_lowercase_stem() {
+        let dir = crate::testutil::unique_dir("tiimport_gather");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // one ioStore set spread across three differently-cased file names
+        std::fs::write(dir.join("RootMod.pak"), b"p").unwrap();
+        std::fs::write(dir.join("rootmod.ucas"), b"c").unwrap();
+        std::fs::write(dir.join("ROOTMOD.utoc"), b"t").unwrap();
+        // a pure pak in a subdir + a non-pak file
+        std::fs::write(dir.join("sub").join("Pure.pak"), b"p").unwrap();
+        std::fs::write(dir.join("sub").join("readme.txt"), b"hi").unwrap();
+
+        let (sets, tmp) = gather_sets(&dir).unwrap();
+        assert!(tmp.is_none(), "folder source extracts no temp dir");
+        assert_eq!(sets.len(), 2, "two stems grouped");
+        let sizes: Vec<usize> = {
+            let mut v: Vec<usize> = sets.iter().map(|s| s.files.len()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sizes, vec![1, 3], "one full set of 3, one pure pak of 1");
+
+        // missing source path -> Invalid
+        let missing = gather_sets(&dir.join("missing_path"));
+        assert!(matches!(missing, Err(ModsError::Invalid(_))), "missing path invalid");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn gather_sets_rejects_windows_junction() {
+        let dir = crate::testutil::unique_dir("tiimport-junc");
+        let outside = dir.join("outside");
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(outside.join("ext.pak"), b"ext").unwrap();
+        std::fs::write(folder.join("real.pak"), b"real").unwrap();
+        let junc = folder.join("junc");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        if !junc.exists() {
+            eprintln!("mklink failed, skipping: {}", String::from_utf8_lossy(&st.stderr));
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(matches!(gather_sets(&folder), Err(ModsError::Invalid(_))), "junction must be rejected");
+        let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gather_sets_rejects_zip_traversal_without_creating_outside_dir() {
+        let dir = crate::testutil::unique_dir("tiimport-zip-slip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("evil.zip");
+        let probe = format!("sp-tiimport-escape-probe-{}", std::process::id());
+        let probe_path = std::env::temp_dir().join(&probe);
+        let _ = std::fs::remove_dir_all(&probe_path);
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            zw.start_file(format!("../{}/evil.pak", probe), opt).unwrap();
+            std::io::Write::write_all(&mut zw, b"evil").unwrap();
+            zw.start_file("good.pak", opt).unwrap();
+            std::io::Write::write_all(&mut zw, b"good").unwrap();
+            zw.finish().unwrap();
+        }
+        let res = gather_sets(&zp);
+        assert!(matches!(res, Err(ModsError::Unsafe(_))), "traversal entry must be rejected: {:?}", res.is_ok());
+        assert!(!probe_path.exists(), "no directory created outside temp before rejection");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&probe_path);
+    }
+
 }

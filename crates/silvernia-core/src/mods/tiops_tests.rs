@@ -85,7 +85,7 @@ fn env_for<'a>(fx: &Fixture, run: TxRun<'a>) -> TiEnv<'a> {
     TiEnv::new(&fx.game_root, fx.library.clone(), run).unwrap()
 }
 
-fn setup(fx: &Fixture) -> (FakeRunning, FakeClock, FakeTrash) {
+fn setup(_fx: &Fixture) -> (FakeRunning, FakeClock, FakeTrash) {
     (FakeRunning(false), FakeClock(1), FakeTrash)
 }
 

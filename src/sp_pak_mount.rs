@@ -466,15 +466,50 @@ fn is_complete_mod_pak(pak_path: &Path) -> bool {
     utoc.is_file() == ucas.is_file()
 }
 
+fn is_reparse_point(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        fs::symlink_metadata(p)
+            .map(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    }
+}
+
 fn collect_paks(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_paks(&p, out);
-        } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-            if ext.eq_ignore_ascii_case("pak") && is_complete_mod_pak(&p) {
-                out.push(p);
+    const MAX_DEPTH: usize = 32;
+    const MAX_PAKS: usize = 4096;
+    if is_reparse_point(dir) {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth >= MAX_DEPTH || out.len() >= MAX_PAKS {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else { continue };
+        for entry in rd.flatten() {
+            if out.len() >= MAX_PAKS {
+                break;
+            }
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+            if meta.file_type().is_symlink() || is_reparse_point(&p) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push((p, depth + 1));
+            } else if meta.is_file() {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    if ext.eq_ignore_ascii_case("pak") && is_complete_mod_pak(&p) {
+                        out.push(p);
+                    }
+                }
             }
         }
     }

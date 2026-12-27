@@ -3,10 +3,10 @@
 //! orchestration downloadModule/importModuleFile/removeModule/selectGpuPack).
 //! Sources: silvernia-build/modules_extract{,2,3}.txt.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use super::dlss5::{be, missing_payload_texts, wa, P, PR};
+use super::dlss5::{missing_payload_texts, P, PR};
 
 pub const PACK_MAGIC: &[u8; 8] = b"SPPACK01";
 pub const PACK_HEADER_CAP: u64 = 8 * 1024 * 1024;
@@ -220,7 +220,7 @@ impl Sppack {
             return Err(xe_err());
         }
         let hlen = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as u64;
-        if hlen < 2 || hlen > PACK_HEADER_CAP || 12 + hlen > data.len() as u64 {
+        if !(2..=PACK_HEADER_CAP).contains(&hlen) || 12 + hlen > data.len() as u64 {
             return Err(xe_err());
         }
         let htext = std::str::from_utf8(&data[12..12 + hlen as usize]).map_err(|_| xe_err())?;
@@ -652,7 +652,7 @@ pub fn resolve_offer_url(base: &str, path: &str) -> PR<String> {
     let bu = urlsplit(base);
     let uu = urlsplit(&joined);
     match (bu, uu) {
-        (Some((bscheme, bhost)), Some((uscheme, uhost))) => {
+        (Some((_bscheme, bhost)), Some((uscheme, uhost))) => {
             let loopback = uhost.starts_with("127.0.0.1") || uhost == "localhost" || uhost.starts_with("[::1]");
             if uscheme != "https" && !loopback {
                 return Err(va());
@@ -682,4 +682,69 @@ fn urlsplit(u: &str) -> Option<(String, String)> {
 pub fn check_modules_offers(catalog: &crate::catalog::Catalog, installed: &[ModuleInfo], app_version: &str) -> Value {
     let inst: Vec<crate::catalog::InstalledModule> = installed.iter().map(|m| crate::catalog::InstalledModule { id: m.id.clone(), version: m.version.clone() }).collect();
     crate::catalog::module_offers(catalog, &inst, app_version, &MODULE_IDS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tier_module_mapping_and_name_validators() {
+        assert_eq!(wa_tier("quality-rtx50"), "rtx50");
+        assert_eq!(wa_tier("quality-rtx2040"), "rtx2040");
+        assert_eq!(ga_module("rtx50"), "quality-rtx50");
+        assert_eq!(ga_module("rtx2040"), "quality-rtx2040");
+        assert_eq!(module_file_name("quality-rtx50"), "quality-rtx50.sppack");
+
+        assert!(name_ok("a/b/c.dll"));
+        for bad in ["", "/a", "a/../b", "a/./b", "a\\b", "a//b", "a:b"] {
+            assert!(!name_ok(bad), "rejected: {:?}", bad);
+        }
+    }
+
+    #[test]
+    fn write_sppack_and_sppack_open_verify_extract_roundtrip() {
+        let base = crate::testutil::unique_dir("mod_sppack");
+        let pack = base.join("test.sppack");
+        write_sppack(
+            &pack,
+            "sp-module",
+            "quality-rtx50",
+            "1.0.0",
+            &[("dlss5", "sub/a.bin", b"hello"), ("dlss5", "b.txt", b"world")],
+        );
+
+        let sp = Sppack::open(&pack).unwrap();
+        assert_eq!(sp.header.id, "quality-rtx50");
+        assert_eq!(sp.header.version, "1.0.0");
+        assert_eq!(sp.entries("dlss5").len(), 2);
+
+        let mut ticks = 0u64;
+        sp.verify_all(|done, total| {
+            ticks = done;
+            assert_eq!(total, 2);
+        })
+        .unwrap();
+        assert_eq!(ticks, 2, "progress fired for each entry");
+
+        let out = base.join("out").join("a.bin");
+        sp.extract("dlss5", "sub/a.bin", &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"hello");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn urlsplit_parses_scheme_and_host_and_rejects_malformed() {
+        assert_eq!(
+            urlsplit("HTTPS://Example.COM/path?q=1"),
+            Some(("https".to_string(), "example.com".to_string()))
+        );
+        assert_eq!(
+            urlsplit("http://127.0.0.1:8080/a"),
+            Some(("http".to_string(), "127.0.0.1:8080".to_string()))
+        );
+        assert_eq!(urlsplit("no-scheme"), None);
+        assert_eq!(urlsplit("https:///only-path"), None);
+    }
 }

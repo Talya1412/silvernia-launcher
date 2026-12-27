@@ -47,12 +47,15 @@ pub fn host_oauth(url_str: &str) -> bool {
     false
 }
 
-fn open_in_browser(url: &str) {
+fn open_in_browser_with(url: &str, host: &dyn silvernia_core::host::Host) {
     if url.starts_with("https://") || url.starts_with("http://") {
-        let _ = std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn();
+        let _ = host.open_url(url);
     }
+}
+
+fn open_in_browser(url: &str) {
+    let host = silvernia_core::host::select_host();
+    open_in_browser_with(url, host.as_ref());
 }
 
 fn data_dir() -> std::path::PathBuf {
@@ -207,4 +210,73 @@ pub fn setup_close_cleanup(app: &tauri::App) {
             }
         }
     });
+}
+
+// ---------- unit tests: webtab host allowlists + browser routing ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_allowed_enforces_https_and_exact_or_subdomain() {
+        for good in [
+            "https://silverpalacetools.com",
+            "https://SILVERPALACETOOLS.COM/vi",
+            "https://sub.silverpalacetools.com/a",
+            "https://silverpalacewikivietnam.com/",
+            "https://docs.silverpalacewikivietnam.com/x",
+        ] {
+            assert!(host_allowed(good), "{} should be allowed", good);
+        }
+        for bad in [
+            "http://silverpalacetools.com/",
+            "https://evilsilverpalacetools.com/",
+            "https://evil.example.com/",
+            "javascript:alert(1)",
+            "not-a-url",
+        ] {
+            assert!(!host_allowed(bad), "{} should be rejected", bad);
+        }
+    }
+
+    #[test]
+    fn host_oauth_enforces_https_and_provider_allowlist() {
+        for good in [
+            "https://accounts.google.com/o/oauth2",
+            "https://discord.com/oauth2",
+            "https://cdn.discordapp.com/x",
+            "https://github.com/login",
+            "https://m.facebook.com/dialog",
+        ] {
+            assert!(host_oauth(good), "{} should be allowed", good);
+        }
+        for bad in [
+            "http://github.com/login",
+            "https://evilgithub.com/",
+            "https://google.com/",
+            "https://example.com/",
+            "bad",
+        ] {
+            assert!(!host_oauth(bad), "{} should be rejected", bad);
+        }
+    }
+
+    #[test]
+    fn open_in_browser_with_routes_http_https_only() {
+        let host = silvernia_core::host::RecordingHost::new();
+        open_in_browser_with("https://example.com/a", &host);
+        open_in_browser_with("http://example.com/b", &host);
+        let rec = host.recorded();
+        assert_eq!(rec.len(), 2);
+        assert_eq!(rec[0].op, "open_url");
+        assert_eq!(rec[0].args["url"], "https://example.com/a");
+        assert_eq!(rec[1].op, "open_url");
+        assert_eq!(rec[1].args["url"], "http://example.com/b");
+
+        for bad in ["file:///C:/Windows/calc.exe", "javascript:alert(1)", ""] {
+            open_in_browser_with(bad, &host);
+        }
+        assert_eq!(host.recorded().len(), 2, "non-http(s) urls never reach the host");
+    }
 }

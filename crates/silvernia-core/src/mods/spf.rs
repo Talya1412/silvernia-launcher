@@ -159,6 +159,14 @@ pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> 
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
         ));
         std::fs::create_dir_all(&tmp).map_err(|e| ModsError::Io(e.to_string()))?;
+        // RAII: any early `?` return below still removes the extraction dir.
+        struct TmpClean(PathBuf);
+        impl Drop for TmpClean {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _tmp_guard = TmpClean(tmp.clone());
         let listing = super::archive::list_archive(source)?;
         for ent in &listing.entries {
             if ent.dir {
@@ -167,7 +175,9 @@ pub fn install(run: &TxRun, bin_dir: &Path, game_root: &Path, source: &Path) -> 
             let low = ent.rel.replace('/', "\\").to_lowercase();
             let base = low.rsplit('\\').next().unwrap_or("");
             if base == "spf.asi" || low.contains("\\_spf\\") || low.starts_with("_spf\\") {
-                let dest = tmp.join(&ent.rel);
+                // reject archive entries whose rel path would escape the temp dir
+                let safe_rel = super::sanitize_rel(&ent.rel)?;
+                let dest = tmp.join(&safe_rel);
                 if let Some(par) = dest.parent() {
                     let _ = std::fs::create_dir_all(par);
                 }
@@ -438,6 +448,25 @@ mod tests {
         let (base, bin, _r, _, _, _) = setup("absent");
         let st = detect(&bin);
         assert!(!st.installed && !st.enabled && !st.user_dir);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_zip_rejects_traversal_entry() {
+        let (base, bin, run, _, _, _) = setup("zip-slip");
+        let game = base.join("game");
+        let zp = base.join("evil-spf.zip");
+        {
+            let f = std::fs::File::create(&zp).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default();
+            zw.start_file("../SPF.asi", opt).unwrap();
+            std::io::Write::write_all(&mut zw, b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        let r = install(&run, &bin, &game, &zp);
+        assert!(matches!(r, Err(ModsError::Unsafe(_))), "zip-slip rel must be rejected: {:?}", r);
+        assert!(!asi_deploy_path(&bin).exists(), "nothing deployed on rejection");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

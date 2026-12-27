@@ -30,6 +30,7 @@ fn pack_entries() -> Vec<(&'static str, &'static str, &'static [u8])> {
     ]
 }
 
+#[allow(dead_code)]
 struct Fixture {
     base: PathBuf,
     user_data: PathBuf,
@@ -81,7 +82,9 @@ fn ctx<'a>(f: &'a Fixture, host: &'a RecordingHost) -> InstallCtx<'a> {
     }
 }
 
-fn events() -> (Events, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
+type LogSink = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn events() -> (Events, LogSink) {
     let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let s1 = sink.clone();
     let s2 = sink.clone();

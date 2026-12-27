@@ -522,8 +522,7 @@ pub fn import_files(ctx: &PresetOpsCtx, ev: &Events, inputs: &[String]) -> PR<Va
             return Err(P::new("unsupported", "预设文件过大（超过 4 MB）。", "Tệp cấu hình quá lớn (vượt quá 4 MB)."));
         }
         let low = input.to_lowercase();
-        let payload: Value;
-        if low.ends_with(".json") {
+        let payload: Value = if low.ends_with(".json") {
             let txt = te(&src)?;
             let parsed: Value = serde_json::from_str(&txt)
                 .map_err(|_| P::new("integrity", "预设文件 JSON 格式无效。", "Định dạng JSON của cấu hình không hợp lệ."))?;
@@ -534,7 +533,7 @@ pub fn import_files(ctx: &PresetOpsCtx, ev: &Events, inputs: &[String]) -> PR<Va
             let dl = obj.get("dlss5").and_then(|x| x.as_object()).cloned().unwrap_or_default();
             obj.insert("dlss5".into(), Value::Object(crate::presets::ri_pub(&dl)));
             obj.insert("updatedAt".into(), json!(iso_now()));
-            payload = Value::Object(obj);
+            Value::Object(obj)
         } else if low.ends_with(".ini") {
             let txt = te(&src)?;
             let fallback = src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
@@ -542,18 +541,18 @@ pub fn import_files(ctx: &PresetOpsCtx, ev: &Events, inputs: &[String]) -> PR<Va
                 return Err(P::new("unsupported", "该 .ini 文件中未包含有效的 [RenoDX.DLSS5] 参数。", "Không tìm thấy thông số [RenoDX.DLSS5] hợp lệ trong tệp .ini này."));
             };
             let now = iso_now();
-            payload = json!({
+            json!({
                 "schemaVersion": 1, "product": "silverpalace-preset", "kind": "dlss5",
                 "name": name, "note": "从原生 ReShade DLSS5 预设导入",
                 "createdAt": now, "updatedAt": now, "dlss5": params,
-            });
+            })
         } else {
             return Err(P::new(
                 "unsupported",
                 "请选择 .sppreset.json 预设文件或原生 DLSS5 .ini 预设。",
                 "Hãy chọn tệp cấu hình .sppreset.json hoặc .ini DLSS5 gốc.",
             ));
-        }
+        };
         let kind = payload.get("kind").and_then(|x| x.as_str()).unwrap_or("dlss5");
         let pname = payload.get("name").and_then(|x| x.as_str()).unwrap_or("Preset");
         let dest = unique_file_path(&kind_dir(&ctx.user_dir, kind), pname, "sppreset.json");
@@ -584,7 +583,7 @@ pub fn remove(ctx: &PresetOpsCtx, ev: &Events, id: &str) -> PR<Value> {
             "Cấu hình dùng chung có thể đang được game khác sử dụng — hãy quản lý trực tiếp trong thư mục dùng chung.",
         ));
     }
-    ctx.filters.host.trash(&path).map_err(|e| io_p("trash", &path, &std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+    ctx.filters.host.trash(&path).map_err(|e| io_p("trash", &path, &std::io::Error::other(e.to_string())))?;
     let name = payload.get("name").and_then(|x| x.as_str()).unwrap_or("");
     ev.log(&format!("已删除用户预设「{}」。", name), &format!("Đã xóa cấu hình cá nhân \"{}\".", name));
     Ok(crate::presets::presets_status_ctx(&ctx.user_dir, &ctx.shared_dir, ctx.filters.game_bin_dir.as_deref()))
@@ -628,4 +627,22 @@ pub fn adopt_shared(ctx: &PresetOpsCtx, ev: &Events, id: &str) -> PR<Value> {
         &format!("Đã lưu cấu hình dùng chung \"{}\" vào thư mục riêng.", name),
     );
     Ok(json!({"preset": summary(&format!("dlss5/{}", fname), &dest, &out, "user"), "status": crate::presets::presets_status_ctx(&ctx.user_dir, &ctx.shared_dir, ctx.filters.game_bin_dir.as_deref())}))
+}
+
+/// `sp:presets:open-folder` — open user or shared presets folder via Host.
+pub fn open_folder(ctx: &PresetOpsCtx, which: &str) -> PR<Value> {
+    let dir = match which {
+        "shared" => ctx.shared_dir.clone(),
+        "user" => ctx.user_dir.clone(),
+        _ => return Err(P::new("invalid-path", "无效的文件夹。", "Thư mục không hợp lệ.")),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    ctx.filters
+        .host
+        .open_target(&crate::host::OpenTarget {
+            path: dir,
+            kind: crate::host::OpenTargetKind::OpenFolder,
+        })
+        .map_err(|e| P::new("io", format!("无法打开文件夹：{}", e), format!("Không mở được thư mục: {}", e)))?;
+    Ok(Value::Null)
 }

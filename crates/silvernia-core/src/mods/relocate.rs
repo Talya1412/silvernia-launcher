@@ -87,12 +87,16 @@ pub fn change(
 
     let result = (|| -> ModsResult<()> {
         for (name, folder) in items {
+            let safe_name = super::sanitize_rel(name)?;
             let rel = if folder.is_empty() {
-                PathBuf::from(name)
+                safe_name
             } else {
-                PathBuf::from(folder).join(name)
+                super::sanitize_rel(folder)?.join(safe_name)
             };
             let src_dir = current.join(&rel);
+            if super::ti::is_reparse(&src_dir) {
+                return Err(ModsError::Unsafe(format!("reparse point mod dir rejected: {}", rel.display())));
+            }
             let dst_dir = staging.join(&rel);
             std::fs::create_dir_all(&dst_dir).map_err(|e| ModsError::Io(e.to_string()))?;
             item_dirs.push(src_dir.clone());
@@ -200,10 +204,8 @@ pub fn change(
             retained = true;
         }
     }
-    if !ops.is_empty() {
-        if run_tx(run, &ops, serde_json::json!({"relocate-cleanup": true}), serde_json::json!({"kind": "relocate"})).is_err() {
-            retained = true;
-        }
+    if !ops.is_empty() && run_tx(run, &ops, serde_json::json!({"relocate-cleanup": true}), serde_json::json!({"kind": "relocate"})).is_err() {
+        retained = true;
     }
     // prune emptied item dirs + their group dirs in the old library (best-effort rmdir)
     for d in &item_dirs {
@@ -244,5 +246,136 @@ fn write_settings_string(path: &Path, resolved: &str) {
     out.extend_from_slice(b"\r\n");
     if std::fs::write(&tmp, out).is_ok() {
         let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_contains_and_regex_lite_preview() {
+        assert!(path_contains(Path::new("C:\\Games\\SP"), Path::new("c:\\games\\sp")));
+        assert!(path_contains(Path::new("C:\\Games\\SP"), Path::new("C:\\Games\\SP\\Mods")));
+        assert!(!path_contains(Path::new("C:\\Games\\SP"), Path::new("C:\\Games\\SP2")));
+        // child outside the parent is never contained
+        assert!(!path_contains(Path::new("C:\\Games\\SP\\Mods"), Path::new("C:\\Games\\SP")));
+
+        assert!(regex_lite_preview("preview_sp.png"));
+        assert!(regex_lite_preview("preview_sp.jpeg"));
+        assert!(regex_lite_preview("preview_sp.webp"));
+        assert!(!regex_lite_preview("preview_sp.txt"));
+        assert!(!regex_lite_preview("other.png"));
+    }
+
+    #[test]
+    fn validate_rejects_relative_same_nested_and_accepts_sibling() {
+        let base = crate::testutil::unique_dir("relocate_val");
+        let game = base.join("game");
+        let current = base.join("current");
+        let settings = base.join("settings");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(base.join("file.txt"), b"x").unwrap();
+
+        // relative target -> Invalid
+        let rel = validate(&game, Path::new("rel/dir"), &current, &settings);
+        assert!(matches!(rel, Err(ModsError::Invalid(_))), "relative rejected");
+
+        // existing file as target -> Invalid
+        let file_t = validate(&game, &base.join("file.txt"), &current, &settings);
+        assert!(matches!(file_t, Err(ModsError::Invalid(_))), "file rejected");
+
+        // same as current -> Invalid
+        let same = validate(&game, &current, &current, &settings);
+        assert!(matches!(same, Err(ModsError::Invalid(_))), "same-as-current rejected");
+
+        // nested inside game -> Invalid
+        let nested_game = validate(&game, &game.join("mods"), &current, &settings);
+        assert!(matches!(nested_game, Err(ModsError::Invalid(_))), "nested-in-game rejected");
+
+        // containing the game -> Invalid
+        let containing = validate(&game, &base, &current, &settings);
+        assert!(matches!(containing, Err(ModsError::Invalid(_))), "containing-game rejected");
+
+        // nested inside settings -> Invalid
+        let nested_settings = validate(&game, &settings.join("m"), &current, &settings);
+        assert!(matches!(nested_settings, Err(ModsError::Invalid(_))), "nested-in-settings rejected");
+
+        // clean sibling -> Ok and the dir now exists
+        let sib = base.join("new_lib");
+        let ok = validate(&game, &sib, &current, &settings);
+        assert!(ok.is_ok(), "sibling accepted: {:?}", ok.err());
+        assert!(sib.is_dir(), "validate created the target dir");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_settings_string_writes_quoted_json_with_crlf() {
+        let base = crate::testutil::unique_dir("relocate_ws");
+        let target = base.join("out.json");
+        write_settings_string(&target, "C:\\Mods\\Lib");
+        let raw = std::fs::read(&target).unwrap();
+        assert!(raw.ends_with(b"\r\n"), "trailing CRLF present");
+        let v: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(v, serde_json::json!("C:\\Mods\\Lib"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct NotRunning;
+    impl crate::mods::GameRunning for NotRunning {
+        fn running(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn change_rejects_traversal_in_item_name_or_folder() {
+        let base = crate::testutil::unique_dir("relocate_trav");
+        let user_data = base.join("ud");
+        let game = base.join("game");
+        let current = base.join("current");
+        let new_lib = base.join("new_lib");
+        let outside = base.join("outside");
+        for d in [&user_data, &game, &current, &new_lib, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // a believable mod set in the outside dir
+        std::fs::write(outside.join("BiliStartup.pak"), b"p").unwrap();
+        std::fs::write(outside.join("BiliStartup.utoc"), b"t").unwrap();
+        std::fs::write(outside.join("BiliStartup.ucas"), b"c").unwrap();
+
+        let nr = NotRunning;
+        let clock = crate::mods::SystemClock;
+        let trash = crate::mods::tx::RealTrashBin;
+        let fault = crate::mods::tx::NoTxFault;
+        let run = TxRun {
+            user_data: &user_data,
+            backup_volume_root: &base,
+            game_running: &nr,
+            clock: &clock,
+            trash: &trash,
+            fault: &fault,
+        };
+
+        // traversal in the name -> Unsafe
+        let r1 = change(&run, &game, &current, &new_lib, &[("../outside".into(), String::new())]);
+        assert!(matches!(r1, Err(ModsError::Unsafe(_))), "name traversal -> Unsafe, got: {:?}", r1);
+
+        // traversal in the folder -> Unsafe
+        let r2 = change(&run, &game, &current, &new_lib, &[("mod".into(), "../outside".into())]);
+        assert!(matches!(r2, Err(ModsError::Unsafe(_))), "folder traversal -> Unsafe, got: {:?}", r2);
+
+        // nothing must have been copied into the new library top-levels for either attempt
+        let leaked: Vec<_> = std::fs::read_dir(&new_lib)
+            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        assert!(leaked.iter().all(|n| n.starts_with(".sp-migrate-") || n == "outside" || n == "mod") || leaked.is_empty(),
+            "no escaped mod content should land in new_lib root: {:?}", leaked);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
