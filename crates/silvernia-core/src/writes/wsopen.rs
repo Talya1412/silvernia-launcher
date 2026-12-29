@@ -18,42 +18,7 @@ pub fn workshop_dismiss(ctx: &Ctx, args: &Value) -> Value {
     if ts.is_empty() {
         return super::err_vi("invalid timestamp");
     }
-    let path = cache_file(ctx);
-    let mut snap = match crate::readers::read_json_file(&path) {
-        Some(v) => v,
-        None => return json!(null),
-    };
-    // vS.restore gate: channel/state/items must validate or the in-memory
-    // snapshot is undefined and dismiss is a no-op.
-    let valid = snap.get("channel").and_then(|v| v.as_str()) == Some("toolbox")
-        && snap.get("state").and_then(|v| v.as_str()) == Some("ready")
-        && snap.get("items").and_then(|v| v.as_array()).is_some();
-    if !valid {
-        return json!(null);
-    }
-    let synced = snap
-        .get("notice")
-        .and_then(|n| n.get("syncedAt"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if synced != ts {
-        return json!(null);
-    }
-    if let Some(map) = snap.as_object_mut() {
-        map.remove("notice");
-    }
-    // vS.save slims notice (absent now) and stamps channel:"toolbox"
-    let mut out = snap.clone();
-    if let Some(map) = out.as_object_mut() {
-        map.insert("channel".to_string(), json!("toolbox"));
-    }
-    // vS.save uses compact JSON.stringify via hA (not _wsWriteJson pretty).
-    let tmp = std::path::PathBuf::from(format!("{}.tmp", path.display()));
-    let ser = serde_json::to_string(&out).unwrap_or_default();
-    if std::fs::write(&tmp, &ser).is_err() || std::fs::rename(&tmp, &path).is_err() {
-        return super::err_vi("cache write failed");
-    }
+    crate::modcatalog::dismiss(&cache_file(ctx), ts);
     json!(null)
 }
 
@@ -139,7 +104,7 @@ mod tests {
         let (dir, ctx) = tctx();
         let snap = json!({
             "channel": "toolbox", "state": "ready",
-            "items": [{"id": 1, "name": "a"}],
+            "items": [{"id": 1, "name": "a", "gameId": "silver-palace"}],
             "notice": {"syncedAt": "2024-01-01T00:00:00.000Z", "added": [{"id": 1}], "updated": []}
         });
         std::fs::write(cache_file(&ctx), serde_json::to_string(&snap).unwrap()).unwrap();
@@ -161,7 +126,7 @@ mod tests {
         let (dir, ctx) = tctx();
         let snap = json!({
             "channel": "toolbox", "state": "ready",
-            "items": [{"id": 5, "name": "a", "pageUrl": "https://modulus.top/mods/5",
+            "items": [{"id": 5, "name": "a", "gameId": "silver-palace", "pageUrl": "https://modulus.top/mods/5",
                         "sources": [{"id": "gb", "url": "https://gamebanana.com/mods/5"}]}]
         });
         std::fs::write(cache_file(&ctx), serde_json::to_string(&snap).unwrap()).unwrap();

@@ -113,7 +113,15 @@ fn tag_ids(map: &mut Map<String, Value>, prefix: &str) {
         for (idx, tg) in tags.iter_mut().enumerate() {
             if let Some(t) = tg.as_object_mut() {
                 if t.get("id").is_none() {
-                    t.insert("id".into(), json!(format!("{}-{}", prefix, idx)));
+                    // oracle `{id: tg.id ?? fallback, ...tg}` — the generated id
+                    // leads the key order, the tag's own keys follow.
+                    let generated = format!("{}-{}", prefix, idx);
+                    let mut rebuilt = Map::new();
+                    rebuilt.insert("id".into(), json!(generated));
+                    for (k, v) in t.clone() {
+                        rebuilt.insert(k, v);
+                    }
+                    *t = rebuilt;
                 }
             }
         }
@@ -146,13 +154,52 @@ pub fn overlay_vi(items: Vec<Value>, vi_cache: &Value) -> Vec<Value> {
         .collect()
 }
 
-pub fn workshop(ctx: &Ctx, mode: &str) -> Value {
-    if mode == "sync" || mode == "full" {
-        let cache = ctx.user_data.join("silver-workshop-extra-cache.json");
-        let _ = crate::syncextra::fetch_extra_catalogs(&cache);
+pub fn cache_file(ctx: &Ctx) -> std::path::PathBuf {
+    ctx.user_data.join("silver-workshop-cache.json")
+}
+
+/// shared translation pass used by both the `silver:workshop` handler (oracle:
+/// `_wsRunTr(merged.items, false)` inline before re-overlay) and
+/// `silver:workshop-translate`. Incremental through the persistent vi cache;
+/// non-fatal by contract.
+/// Oracle `_wsRunTr` request projection: the catalogue fields are
+/// `variantName`/`collectionName` (NOT `variant`/`collection` — that mismatch
+/// silently starved the vi overlay of variant/collection translations).
+pub(crate) fn translate_req_from_item(m: &Value) -> Option<crate::workshopdl::TranslateReqItem> {
+    let id = m.get("id").and_then(|v| v.as_u64())?;
+    let pick = |keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(s) = m.get(*k).and_then(|v| v.as_str()) {
+                return s.to_string();
+            }
+        }
+        String::new()
+    };
+    Some(crate::workshopdl::TranslateReqItem {
+        id,
+        updated_at: pick(&["updatedAt", "updated_at"]),
+        name: pick(&["name"]),
+        name_en: pick(&["nameEn", "name_en"]),
+        desc: pick(&["description", "desc"]),
+        desc_en: pick(&["descriptionEn", "desc_en"]),
+        variant: pick(&["variantName"]),
+        collection: pick(&["collectionName"]),
+    })
+}
+
+pub fn run_translate_pass(ctx: &Ctx, items: &[Value], force: bool) {
+    let reqs: Vec<crate::workshopdl::TranslateReqItem> = items
+        .iter()
+        .filter_map(translate_req_from_item)
+        .collect();
+    if reqs.is_empty() {
+        return;
     }
-    let snap = read_json_file(&ctx.user_data.join("silver-workshop-cache.json"));
-    let extra = read_json_file(&ctx.user_data.join("silver-workshop-extra-cache.json"));
+    let cache_path = ctx.user_data.join("silver-workshop-vi-cache.json");
+    let _ = crate::workshopdl::translate_workshop_items(reqs, &cache_path, force);
+}
+
+fn assemble(snap: Option<Value>, extra: Option<Value>, ctx: &Ctx) -> Value {
     let items = merge_and_overlay(snap.clone(), extra);
     let vi = read_json_file(&ctx.user_data.join("silver-workshop-vi-cache.json")).unwrap_or_else(|| json!({}));
     let raw_items = snap.as_ref().and_then(|s| s.get("items").and_then(|v| v.as_array()).cloned()).unwrap_or_default();
@@ -178,6 +225,46 @@ pub fn workshop(ctx: &Ctx, mode: &str) -> Value {
         }
     }
     out
+}
+
+/// Port of the `n("silver:workshop",…)` handler: cached mode reads the shared
+/// vS state without network; sync/full refresh the Modulus snapshot (failure
+/// keeps the previous snapshot and never overwrites the cache) plus the
+/// GB/Nexus extras (60s throttle unless full), merge, run the translation
+/// pass inline, then re-overlay.
+pub fn workshop(ctx: &Ctx, mode: &str) -> Value {
+    let file = cache_file(ctx);
+    let extra_path = ctx.user_data.join("silver-workshop-extra-cache.json");
+    if mode == "cached" {
+        let snap = crate::modcatalog::load(&file, "cached").ok().flatten();
+        let extra = read_json_file(&extra_path);
+        return assemble(snap, extra, ctx);
+    }
+    // sync / full: refresh both catalogs; oracle fetches them concurrently —
+    // the extras run on a worker thread so a slow network overlaps rather than adds.
+    let file2 = file.clone();
+    let mode_owned = mode.to_string();
+    let cat_handle = std::thread::spawn(move || {
+        match crate::modcatalog::load(&file2, &mode_owned) {
+            Ok(s) => s,
+            Err(_) => crate::modcatalog::snapshot(&file2),
+        }
+    });
+    let force_extra = mode == "full";
+    let extra_path2 = extra_path.clone();
+    let ex_handle = std::thread::spawn(move || {
+        crate::syncextra::fetch_extra_throttled(&extra_path2, force_extra);
+        read_json_file(&extra_path2)
+    });
+    let snap = cat_handle.join().unwrap_or(None);
+    let extra = ex_handle.join().unwrap_or(None);
+    let merged = assemble(snap.clone(), extra.clone(), ctx);
+    let items = merged.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if !items.is_empty() {
+        run_translate_pass(ctx, &items, false);
+        return assemble(snap, extra, ctx);
+    }
+    merged
 }
 
 pub fn workshop_installed(ctx: &Ctx) -> Value {
@@ -301,7 +388,10 @@ fn read_enc_key(fp: &std::path::Path) -> String {
 pub fn workshop_auto_download(ctx: &Ctx, args: &Value) -> Value {
     let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("updates").to_string();
     let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5);
-    let snap = read_json_file(&ctx.user_data.join("silver-workshop-cache.json"));
+    let file = cache_file(ctx);
+    let snap = crate::modcatalog::snapshot(&file)
+        .or_else(|| crate::modcatalog::load(&file, "sync").ok().flatten())
+        .or_else(|| crate::modcatalog::snapshot(&file));
     let extra = read_json_file(&ctx.user_data.join("silver-workshop-extra-cache.json"));
     let items = merge_and_overlay(snap.clone(), extra);
     let inst_map = workshop_installed(ctx);
@@ -429,39 +519,53 @@ pub fn workshop_auto_download(ctx: &Ctx, args: &Value) -> Value {
 /// returns the freshly overlaid merge — exactly like the Electron handler which
 /// re-runs `_wsMergeAndOverlay` after the translation pass.
 pub fn workshop_translate(ctx: &Ctx, force: bool) -> Value {
-    let merged = workshop(ctx, "cached");
+    // oracle: snapshot ?? load("cached") ?? load("sync").catch(null); extras
+    // read-then-fetch fallback; translate(force) then re-overlay.
+    let file = cache_file(ctx);
+    let snap = crate::modcatalog::snapshot(&file)
+        .or_else(|| crate::modcatalog::load(&file, "cached").ok().flatten())
+        .or_else(|| crate::modcatalog::load(&file, "sync").ok().flatten())
+        .or_else(|| crate::modcatalog::snapshot(&file));
+    let extra_path = ctx.user_data.join("silver-workshop-extra-cache.json");
+    let extra = read_json_file(&extra_path).or_else(|| {
+        crate::syncextra::fetch_extra_throttled(&extra_path, false);
+        read_json_file(&extra_path)
+    });
+    let merged = assemble(snap.clone(), extra.clone(), ctx);
     let items = merged.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     if !items.is_empty() {
-        let reqs: Vec<Value> = items
-            .iter()
-            .filter_map(|m| {
-                let id = m.get("id").and_then(|v| v.as_u64())?;
-                Some(json!({
-                    "id": id,
-                    "updated_at": m.get("updatedAt").and_then(|v| v.as_str()).or_else(|| m.get("updated_at").and_then(|v| v.as_str())).unwrap_or(""),
-                    "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                    "name_en": m.get("nameEn").and_then(|v| v.as_str()).or_else(|| m.get("name_en").and_then(|v| v.as_str())).unwrap_or(""),
-                    "desc": m.get("description").and_then(|v| v.as_str()).or_else(|| m.get("desc").and_then(|v| v.as_str())).unwrap_or(""),
-                    "desc_en": m.get("descriptionEn").and_then(|v| v.as_str()).or_else(|| m.get("desc_en").and_then(|v| v.as_str())).unwrap_or(""),
-                    "variant": m.get("variant").and_then(|v| v.as_str()).unwrap_or(""),
-                    "collection": m.get("collection").and_then(|v| v.as_str()).unwrap_or(""),
-                }))
-            })
-            .collect();
-        if !reqs.is_empty() {
-            let tmp_in = ctx.user_data.join(format!("silver-workshop-tr-in-{}.json", std::process::id()));
-            if serde_json::to_string(&reqs).ok().and_then(|s| std::fs::write(&tmp_in, s).ok()).is_some() {
-                let cache_path = ctx.user_data.join("silver-workshop-vi-cache.json");
-                let _ = crate::workshopdl::translate_workshop(&tmp_in, &cache_path, force);
-            }
-            let _ = std::fs::remove_file(&tmp_in);
-        }
+        run_translate_pass(ctx, &items, force);
     }
-    workshop(ctx, "cached")
+    assemble(snap, extra, ctx)
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn translate_req_carries_variant_and_collection_from_catalogue_fields() {
+        // Oracle `_wsRunTr` reads m.variantName / m.collectionName; a regression
+        // to the bare `variant`/`collection` keys must fail this test.
+        let item = json!({
+            "id": 10937,
+            "updatedAt": "2026-12-20T10:00:00.000Z",
+            "name": "灰姑娘-泳装与体型物理",
+            "nameEn": "Cinderella-Phoenix Outfit",
+            "description": "说明",
+            "descriptionEn": "desc",
+            "variantName": "V1.0",
+            "collectionName": "泳装与体型物理"
+        });
+        let req = super::translate_req_from_item(&item).expect("request item");
+        assert_eq!(req.variant, "V1.0");
+        assert_eq!(req.collection, "泳装与体型物理");
+        assert_eq!(req.name_en, "Cinderella-Phoenix Outfit");
+        // bare keys must NOT be picked up (oracle parity: they do not exist in the catalogue)
+        let bare = json!({"id": 1, "variant": "X", "collection": "Y"});
+        let req2 = super::translate_req_from_item(&bare).expect("request item");
+        assert_eq!(req2.variant, "");
+        assert_eq!(req2.collection, "");
+    }
     use super::*;
     use crate::readers::Ctx;
 
@@ -549,7 +653,7 @@ mod tests {
         let ud = crate::testutil::unique_dir("ws-cached");
         std::fs::write(
             ud.join("silver-workshop-cache.json"),
-            r#"{"channel":"x","items":[{"id":5,"name":"Orig"}],"notice":{"added":[{"id":5}],"updated":[]}}"#,
+            r#"{"channel":"toolbox","state":"ready","items":[{"id":5,"name":"Orig","gameId":"silver-palace"}],"notice":{"syncedAt":"2025-01-02T00:00:00.000Z","added":[{"id":5}],"updated":[]}}"#,
         )
         .unwrap();
         std::fs::write(ud.join("silver-workshop-vi-cache.json"), r#"{"5":{"nameVi":"Ten"}}"#).unwrap();
@@ -625,15 +729,26 @@ mod tests {
         assert_eq!(out["thirdPartyModules"], false);
 
         // auto-download with empty cache: ok:true, total:0
+        // oracle fallback chain snapshot ?? sync hits the network — point the
+        // modulus base at a closed port so the fetch fails fast and the test
+        // stays deterministic (failed fetch = no snapshot, oracle semantics).
+        let _lock = crate::modcatalog::tests::env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let prev_base = std::env::var("SILVERNIA_MODULUS_BASE").ok();
+        std::env::set_var("SILVERNIA_MODULUS_BASE", "http://127.0.0.1:9");
         let ctx2 = ctx_for(&ud);
         let out = workshop_auto_download(&ctx2, &json!({}));
         assert_eq!(out["ok"], true);
         assert_eq!(out["total"], 0);
 
         // cache item installed at the same version: nothing needed -> ok:true total:0
+        // fresh user-data dir: the vS state machine is process-global per cache
+        // file and restores once — the oracle never re-reads a cache that
+        // appears after first use in the same process.
+        let ud = crate::testutil::unique_dir("ws-everlight2");
+        let ctx2 = ctx_for(&ud);
         std::fs::write(
             ud.join("silver-workshop-cache.json"),
-            r#"{"items":[{"id":1,"gbModUrl":"https://gamebanana.com/mods/777","version":"1.0","updatedAt":"2025-01-01"}]}"#,
+            r#"{"channel":"toolbox","state":"ready","items":[{"id":1,"name":"m","gameId":"silver-palace","description":"get it at https://gamebanana.com/mods/777","version":"1.0","updatedAt":"2025-01-01"}]}"#,
         )
         .unwrap();
         std::fs::write(ud.join("silver-workshop-installed.json"), r#"{"1":{"version":"1.0","updatedAt":"2025-01-01"}}"#).unwrap();
@@ -646,6 +761,10 @@ mod tests {
         let out = workshop_auto_download(&ctx2, &json!({}));
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"]["code"], "unsupported");
+        match &prev_base {
+            Some(v) => std::env::set_var("SILVERNIA_MODULUS_BASE", v),
+            None => std::env::remove_var("SILVERNIA_MODULUS_BASE"),
+        }
         let _ = std::fs::remove_dir_all(&ud);
     }
 }

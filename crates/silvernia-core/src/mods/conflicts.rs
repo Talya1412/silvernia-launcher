@@ -41,6 +41,8 @@ pub fn compute_conflicts_with_staged(game_root: &Path, user_data: &Path, enabled
             added_at: 0,
             updated_at: 0,
             dir: staged_dir.to_path_buf(),
+            outfit: None,
+            preview: None,
         });
     }
     let refs: Vec<&crate::mods_scan::ModItem> = if enabled_only {

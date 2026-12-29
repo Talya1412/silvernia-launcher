@@ -14,6 +14,7 @@ pub mod misc;
 pub mod status;
 pub mod vietnam;
 pub mod workshop;
+pub mod modcatalog;
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod catalog;

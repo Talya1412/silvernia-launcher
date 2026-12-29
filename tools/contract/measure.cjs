@@ -2,6 +2,7 @@
 // the process tree (incl. WebView2 children), exe size. 5 runs per binary.
 // usage: node measure.cjs <label> <exePath> [resourcesDir]
 const fs = require('fs');
+const { launchHarnessApp } = require('./safelaunch.cjs');
 const path = require('path');
 const { spawn, execSync } = require('child_process');
 
@@ -99,7 +100,7 @@ function measureMemory(exeResolved, udf) {
     for (const d of [env.LOCALAPPDATA, env.TEMP]) fs.mkdirSync(d, { recursive: true });
 
     const t0 = Date.now();
-    const child = spawn(path.resolve(EXE), [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
+    const child = launchHarnessApp(path.resolve(EXE), [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' , workRoot: WORK, label: 'probe'});
     let firstContentMs = -1;
     try {
       const deadline = Date.now() + 25000;

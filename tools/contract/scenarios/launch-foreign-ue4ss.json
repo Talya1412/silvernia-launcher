@@ -1,0 +1,12 @@
+{
+ "channel": "sp:toolbox:launch",
+ "name": "launch-foreign-ue4ss",
+ "seedGame": [
+  {
+   "rel": "SilverPalace/Binaries/Win64/dbghelp.dll",
+   "text": "FOREIGN UE4SS PAYLOAD — not the bundled component"
+  }
+ ],
+ "expect": "integrity",
+ "expectNote": "reseeded 2026-12-29: foreign dbghelp.dll (the hot-mode payload) instead of dwmapi.dll — in hot mode (ue4ss/Mods/AutoReload present) dwmapi is not the active proxy and a foreign one is inert (both sides launch, convergent). With foreign dbghelp BOTH sides refuse with error code integrity \"Mod 加载器组件不完整\" byte-identical — the original expect \"conflict\" was a mislabel; the refusal path is genuinely exercised."
+}

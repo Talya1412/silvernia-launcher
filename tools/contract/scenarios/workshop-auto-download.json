@@ -13,5 +13,6 @@
   }
  ],
  "name": "workshop-auto-download",
- "expect": "invoke-error"
+ "expect": "io",
+ "expectNote": "convergent byte-identical zod invalid_value rejection surfaced as io (lead-approved flip)"
 }

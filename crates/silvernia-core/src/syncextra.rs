@@ -313,6 +313,28 @@ fn fetch_nexus_catalog() -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
+/// 60s process-global throttle per cache file (oracle `_wsFetchExtra`):
+/// non-full refreshes within the window reuse the on-disk cache. `full`
+/// always refetches. Failures are non-fatal and never truncate the cache.
+pub fn fetch_extra_throttled(cache_path: &Path, full: bool) {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static LAST: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, Instant>>> = OnceLock::new();
+    let map = LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    {
+        let g = map.lock().unwrap();
+        if !full {
+            if let Some(at) = g.get(cache_path) {
+                if at.elapsed().as_millis() < 60_000 {
+                    return;
+                }
+            }
+        }
+    }
+    let _ = fetch_extra_catalogs(cache_path);
+    map.lock().unwrap().insert(cache_path.to_path_buf(), Instant::now());
+}
+
 pub fn fetch_extra_catalogs(cache_path: &Path) -> Result<String, String> {
     let (gb_res, nx_res) = std::thread::scope(|s| {
         let h_gb = s.spawn(fetch_gamebanana_catalog);

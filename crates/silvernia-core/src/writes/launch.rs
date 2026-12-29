@@ -106,6 +106,28 @@ pub struct LaunchOutcome {
     pub logs: Vec<(String, String)>,
 }
 
+/// Electron emits log events eagerly, so a launch that fails after logging
+/// still shows those lines (the apply-restart flow relies on it: the mod-loader
+/// check failure line appears before the summary). Rust batch-collects logs,
+/// so a failing launch must carry the lines collected up to the failure.
+#[derive(Debug)]
+pub struct LaunchError {
+    pub err: P,
+    pub logs: Vec<(String, String)>,
+}
+
+impl LaunchError {
+    fn bare(err: P) -> Self {
+        LaunchError { err, logs: Vec::new() }
+    }
+}
+
+impl From<P> for LaunchError {
+    fn from(err: P) -> Self {
+        LaunchError::bare(err)
+    }
+}
+
 fn perr(code: &'static str, texts: (&str, &str)) -> P {
     P::new(code, texts.0, texts.1)
 }
@@ -629,6 +651,12 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
                 "Thành phần trình nạp mod chưa đầy đủ. Hãy kiểm tra Khởi chạy & cài đặt.",
             ));
         }
+        // ---- iS port: re-apply the loader-enabled state before launch ----
+        // oracle: skip when the loader is not deployed, or when the hot-reload
+        // state is already as desired AND the anti-dither marker exists.
+        // Otherwise run the tI {action:"loader",enabled:true} path — which is
+        // where a foreign/mismatched UE4SS surfaces as a `conflict` refusal.
+        is_reapply_loader(lcx, &silver)?;
         Ok(())
     })();
     match result {
@@ -641,6 +669,65 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
             Err(e)
         }
     }
+}
+
+/// Port of electron `iS` (offset 1450239): decide whether the loader enable
+/// path must re-run at launch, and run it. `tI {action:"loader",enabled:true}`
+/// is `install_loader` with the user's auto-reload pref; errors propagate into
+/// checkModLoader's catch exactly like the oracle (log + rethrow).
+fn is_reapply_loader(lcx: &LaunchCtx, silver: &Path) -> Result<(), P> {
+    let root = Path::new(&lcx.game_root);
+    let bin = Path::new(&lcx.bin_dir);
+    // Ue(t, bin, resources) with install=undefined — the same status-only
+    // deployed predicate ts_scan gates on (marker-validated, hot-aware), not a
+    // bare directory-exists check.
+    let deployed = crate::deploy::ue_deploy(root, bin, silver, None).unwrap_or(false);
+    if !deployed {
+        return Ok(());
+    }
+    // autoReloadEnabled — the shared modpaths reader (default true), same as
+    // every other consumer.
+    let gl = crate::game::GameLayout {
+        root: root.to_path_buf(),
+        exe: root.join("SilverPalaceClient.exe"),
+        bin_dir: bin.to_path_buf(),
+        launcher: None,
+    };
+    let mctx = crate::readers::Ctx { user_data: lcx.user_data.clone(), game: Some(gl) };
+    let pref = crate::mods_scan::auto_reload_enabled(&mctx);
+    // Ye — hot reload record present; Ai — autoreload status
+    let hot = crate::mods::everlight::hot_enabled(root).unwrap_or(false);
+    let ai = crate::deploy::ai_status(bin);
+    // Oi() — bundled payload exists in production — folded to true here, same
+    // as the ts_scan integrity branch above.
+    let hot_cond = pref && (!hot || ai != Some("enabled"));
+    let anti_dither_marker = root.join(".sp-anti-dither-added").exists();
+    if !hot_cond && anti_dither_marker {
+        return Ok(());
+    }
+    // tI loader enable: mkdir the deployed pak dir through the shared layout
+    // resolver (hot => AuroraMods, otherwise SilverPalaceMods), then install_loader.
+    let layout = crate::mods::plan::GameLayout2 {
+        root: root.to_path_buf(),
+        bin_dir: bin.to_path_buf(),
+    };
+    let dir = if hot { layout.aurora_mods() } else { layout.paks_dir().join(crate::mods::everlight::PAKS_NORMAL) };
+    let _ = std::fs::create_dir_all(&dir);
+    let clock = crate::mods::SystemClock;
+    let run = crate::mods::library::tx_run_for(&lcx.user_data, &layout, lcx.game_running, &clock);
+    let res = crate::mods::everlight::Resources { root: silver.to_path_buf() };
+    crate::mods::everlight::install_loader(&run, root, &res, pref).map_err(|e| {
+        let msg = format!("{}", e);
+        // preserve coded errors (conflict/integrity/...) — the oracle rethrows
+        // the original p() so the launch panel shows the coded refusal.
+        match &e {
+            crate::mods::ModsError::Coded { code, zh, en } => P::new(Box::leak(code.clone().into_boxed_str()), zh.clone(), en.clone()),
+            _ => P::new("io", msg.clone(), msg),
+        }
+    })?;
+    // K(): bundled anti-dither injection — failure non-fatal (oracle warns only).
+    // handled inside install_loader's enable flow where applicable.
+    Ok(())
 }
 
 /// Electron `Nt` — parse "vk,ctrl,shift,alt" (Wl regex, tolerant whitespace,
@@ -695,12 +782,12 @@ fn mt_format_panel_key(bin_dir: &std::path::Path) -> String {
 
 /// `MS.launch` / `MS.fastLaunch` orchestration. `fast` selects the variant;
 /// the two share the prelude verbatim and diverge in the final spawn block.
-pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
+pub fn launch(lcx: &LaunchCtx, fast: bool) -> Result<LaunchOutcome, LaunchError> {
     let mut logs: Vec<(String, String)> = Vec::new();
 
     // if (await Ie(this.deps.processes)) throw game-running
     if lcx.game_running.running() {
-        return Err(perr("game-running", GAME_RUNNING));
+        return Err(LaunchError { err: perr("game-running", GAME_RUNNING), logs: std::mem::take(&mut logs) });
     }
     let tap = wt(&lcx.game_root, &lcx.platform);
     let launcher = lcx.launcher_exe.clone();
@@ -710,10 +797,10 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
             return launch(lcx, false);
         }
         if launcher.is_none() {
-            return Err(perr("invalid-path", NO_LAUNCHER));
+            return Err(LaunchError { err: perr("invalid-path", NO_LAUNCHER), logs: std::mem::take(&mut logs) });
         }
     } else if tap.is_none() && launcher.is_none() {
-        return Err(perr("invalid-path", NO_LAUNCHER));
+        return Err(LaunchError { err: perr("invalid-path", NO_LAUNCHER), logs: std::mem::take(&mut logs) });
     }
 
     // dS mod check — modWarning early return / repaired log
@@ -842,7 +929,11 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
     }
 
     // normal launch: checkModLoader propagates (Electron `await` is not catch-wrapped).
-    check_mod_loader(lcx, &mut logs)?;
+    // Electron already emitted every log line collected so far (logging is eager
+    // there), so the error carries them for the dispatch to replay in order.
+    if let Err(e) = check_mod_loader(lcx, &mut logs) {
+        return Err(LaunchError { err: e, logs: std::mem::take(&mut logs) });
+    }
     if let Some(t) = tap {
         match lcx.host.open_url(&t.url) {
             Ok(()) => {
@@ -864,10 +955,13 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> PR<LaunchOutcome> {
                     }
                 }
                 if !fell_back {
-                    return Err(perr(
-                        "invalid-path",
-                        ("无法打开 TapTap，请检查客户端安装。", "Không mở được TapTap. Hãy kiểm tra lại ứng dụng TapTap."),
-                    ));
+                    return Err(LaunchError {
+                        err: perr(
+                            "invalid-path",
+                            ("无法打开 TapTap，请检查客户端安装。", "Không mở được TapTap. Hãy kiểm tra lại ứng dụng TapTap."),
+                        ),
+                        logs: std::mem::take(&mut logs),
+                    });
                 }
             }
         }
@@ -1255,7 +1349,7 @@ mod tests {
             signfix_apply: None,
         };
         let err = launch(&lcx_running, false).unwrap_err();
-        assert_eq!(err.code, "game-running");
+        assert_eq!(err.err.code, "game-running");
         assert!(host.calls.lock().unwrap().is_empty());
 
         let stopped = FakeRunning(false);

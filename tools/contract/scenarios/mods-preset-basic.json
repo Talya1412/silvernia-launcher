@@ -8,15 +8,15 @@
   "expected": [
    "Alf Meo meo!",
    "Bentham-không áo lót Trang phục nâng cao",
+   "ConflictAlpha",
    "ConflictBeta",
-   "DisabledTestMod",
-   "Tính năng - Trợ giúp lựa chọn Poker",
-   "Xe - Hoàng Gia Damask",
    "mở khóa phím nóng",
+   "Xe - Hoàng Gia Damask",
    "功能-反虚化v1.1"
   ],
   "library": "copy://library"
  },
  "name": "mods-preset-basic",
- "expect": "ok"
+ "expect": "ok",
+ "expectNote": "expected = pristine enabled set (derived from the scan payload: ConflictAlpha/ConflictBeta/mở khóa/Xe/功能-反虚化v1.1/Bentham/Alf ON in the pristine fixture), so the oracle staleness guard passes and the ok path is exercised"
 }

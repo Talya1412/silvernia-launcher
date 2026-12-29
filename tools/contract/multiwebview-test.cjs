@@ -5,6 +5,7 @@
 //   list mods, minimize/maximize, picker owner, language switch, deep link.
 // usage: node multiwebview-test.cjs <exePath>
 const fs = require('node:fs');
+const { launchHarnessApp } = require('./safelaunch.cjs');
 const path = require('node:path');
 const { spawn, execSync } = require('node:child_process');
 
@@ -63,7 +64,7 @@ function check(name, ok, detail) {
   env.WEBVIEW2_USER_DATA_FOLDER = path.join(COPY, 'webview2');
   for (const d of [env.LOCALAPPDATA, env.TEMP]) fs.mkdirSync(d, { recursive: true });
   const exeResolved = path.resolve(EXE);
-  const child = spawn(exeResolved, [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
+  const child = launchHarnessApp(exeResolved, [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' , workRoot: WORK, label: 'probe'});
 
   const playwrightPath = require('path').join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');
   const { chromium } = require(playwrightPath);
@@ -147,7 +148,7 @@ function check(name, ok, detail) {
       }).then(() => 'listening');
     });
     await eventsP;
-    const child2 = spawn(exeResolved, ['silvernia://open?tab=mods'], { env, stdio: 'ignore' });
+    const child2 = launchHarnessApp(exeResolved, ['silvernia://open?tab=mods'], { env, stdio: 'ignore' , workRoot: WORK, label: 'probe'});
     await page.waitForTimeout(3500);
     child2.kill();
     const evs = await page.evaluate(() => (window.__mwEvents || []).map((e) => e && e.channel));

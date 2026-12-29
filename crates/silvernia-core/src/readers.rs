@@ -377,17 +377,43 @@ pub fn app_update_prefs_get(ctx: &Ctx) -> Value {
     update_prefs_readonly::get(&ctx.user_data)
 }
 
+
+/// Strictly-increasing log timestamps: the in-app panel sorts on them, so lines
+/// emitted in the same millisecond must still keep their emission order (electron
+/// writes each line when the work happens, so real gaps usually order them).
+fn log_ts() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut ms = LAST.load(Ordering::SeqCst);
+    loop {
+        let want = if now > ms { now } else { ms + 1 };
+        match LAST.compare_exchange(ms, want, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => {
+                ms = want;
+                break;
+            }
+            Err(cur) => ms = cur,
+        }
+    }
+    let secs = ms / 1000;
+    let millis = ms % 1000;
+    let dt = chrono::DateTime::from_timestamp(secs as i64, (millis * 1_000_000) as u32).unwrap_or_default();
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
     let log = ctx.silver_dir().join("logs").join("toolbox.log");
     if let Some(parent) = log.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut lines = vec![];
-    // electron emits the game-location line twice per session (initial resolve +
-    // re-resolution), with the launcher line in between; verified against goldens
-    // in all three fixture states.
-    let mut game_line: Option<String> = None;
+    // electron's useGame emits the game-location line once per startup (shadow-
+    // verified against raw toolbox.log tails); a second emission only happens on
+    // runtime re-resolution, not boot.
     if let Some(game) = &ctx.game {
         let exe = game.exe.to_string_lossy().replace('/', "\\");
         // label composition ported from electron qr(): LI(identity) + source —
@@ -397,13 +423,10 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
         let base = crate::deploy::li_region(platform.as_deref(), &region);
         let bzh = base.get("zh").and_then(|v| v.as_str()).unwrap_or("未知区服");
         let bvi = base.get("en").and_then(|v| v.as_str()).unwrap_or("Không rõ khu vực");
-        game_line = Some(format!(
+        lines.push(format!(
             "Thư mục game ({} · Dùng gần nhất): {} | 游戏位置（{} · 上次使用）：{}",
             bvi, exe, bzh, exe
         ));
-        if let Some(l) = game_line.clone() {
-            lines.push(l);
-        }
     }
     let has_launcher = ctx.game.as_ref().and_then(|g| g.launcher.as_ref()).is_some();
     if ctx.game.is_some() {
@@ -413,13 +436,13 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
         } else {
             lines.push("Chọn trình khởi chạy chính thức tương ứng ở trang chính. | 未找到匹配的官方启动器，请在首页选择启动器。".to_string());
         }
-        if let Some(l) = game_line {
-            lines.push(l);
-        }
     }
     lines.push(format!("started {} toolbox={} packaged={}", crate::status::APP_VERSION, toolbox_dir.to_string_lossy(), packaged));
     let mut out = String::new();
     for l in lines {
+        // each line gets its own emission timestamp, matching electron's
+        // per-call log writes (the in-app panel sorts on them).
+        let ts = log_ts();
         out.push_str(&format!("{} {}
 ", ts, l));
     }

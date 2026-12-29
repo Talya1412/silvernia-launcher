@@ -237,6 +237,22 @@ impl IpcState {
         if let Ok(mut l) = self.lang.lock() {
             *l = lang.to_string();
         }
+        // Electron setLang: with a resolved, not-running game whose DLSS5 is
+        // installed, re-render ReShade.ini with the new language (best-effort,
+        // failures swallowed exactly like the oracle's .catch(()=>{})).
+        if let Some(game) = silvernia_core::game::resolve(&self.user_data) {
+            use silvernia_core::writes::gfx::settings as gfx;
+            let running = silvernia_core::process::find_process("SilverPalaceClient-Win64-Shipping.exe")
+                || silvernia_core::process::find_process("SilverPalaceClient.exe");
+            if !running && gfx::dlss5_status(&game.bin_dir) == "installed" {
+                let ctx = silvernia_core::readers::Ctx { user_data: self.user_data.clone(), game: Some(game.clone()) };
+                let host = silvernia_core::host::select_host();
+                let env = silvernia_core::writes::engine::WriteEnv::new(&ctx, &*host);
+                let profile = gfx::pt(gfx::active_tier(&env).as_deref());
+                let obj = gfx::nt_read(&game.bin_dir);
+                let _ = gfx::is_write(&game.bin_dir, &obj, lang, &profile);
+            }
+        }
         Ok(())
     }
 }

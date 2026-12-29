@@ -339,8 +339,13 @@ pub fn installed_modules(ctx: &Ctx) -> Vec<InstalledModule> {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for ent in rd.flatten() {
                 let name = ent.file_name().to_string_lossy().to_string();
+                // electron counts both versioned (id-x.y.z.sppack) and plain
+                // (id.sppack) pack files — real installs use the plain name.
                 let stem = format!("{}-", id);
-                if !name.starts_with(&stem) || !(name.ends_with(".sppack") || name.ends_with(".azpack")) {
+                let plain = format!("{}.sppack", id);
+                let plain_az = format!("{}.azpack", id);
+                let versioned = name.starts_with(&stem) && (name.ends_with(".sppack") || name.ends_with(".azpack"));
+                if !versioned && name != plain && name != plain_az {
                     continue;
                 }
                 let ep = ent.path();

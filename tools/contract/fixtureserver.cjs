@@ -197,6 +197,40 @@ const srv = http.createServer((req, res) => {
     return;
   }
   // translate endpoint — google transpose shape: [[["translated","src",null,null,1]],null,"en"]
+  // modulus catalog: /api/mods?gameId=silver-palace&channel=toolbox[&since=...]
+  // deterministic two-item catalog; the item list shifts when `since` is present
+  // so incremental-merge scenarios can observe adds/updates/deletes.
+  if (u.pathname.startsWith('/api/mods')) {
+    if (u.searchParams.get('fail') === '1' || u.pathname.startsWith('/api/mods-fail')) {
+      res.writeHead(500, { 'content-type': 'text/plain' });
+      res.end('boom');
+      return;
+    }
+    const since = u.searchParams.get('since');
+    const base = (id, name, ver, upd) => ({
+      id, name, gameId: 'silver-palace', version: ver, updatedAt: upd,
+      description: '', descriptionEn: '', downloadCount: 3,
+      images: [], tags: [], characterSearchAliases: [], sources: [],
+    });
+    if (since) {
+      // incremental: update 900002, add 900003, delete 900001
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true, gameId: 'silver-palace', isIncremental: true,
+        syncTimestamp: '2026-01-03T00:00:00.000Z',
+        deletedIds: [900001],
+        mods: [base(900002, 'fixture-mod-b', '1.1', '2026-01-03T00:00:00.000Z'), base(900003, 'fixture-mod-c', '1.0', '2026-01-03T00:00:00.000Z')],
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true, gameId: 'silver-palace', isIncremental: false,
+      syncTimestamp: '2026-01-02T00:00:00.000Z',
+      mods: [base(900001, 'fixture-mod-a', '1.0', '2026-01-01T00:00:00.000Z'), base(900002, 'fixture-mod-b', '1.0', '2026-01-01T00:00:00.000Z')],
+    }));
+    return;
+  }
   if (u.pathname.startsWith('/translate')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify([[['dich thuat', 'hello', null, null, 1]], null, 'en']));

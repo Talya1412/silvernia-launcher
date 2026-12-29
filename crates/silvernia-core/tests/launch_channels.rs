@@ -106,7 +106,7 @@ fn launch_guards_running_and_missing_launcher() {
 
     let r_true = FakeRunning(true);
     let lcx_run = make_lcx(&ud, &layout, &host, &r_true, None);
-    let err: P = launch::launch(&lcx_run, false).unwrap_err();
+    let err: P = launch::launch(&lcx_run, false).unwrap_err().err;
     assert_eq!(err.code, "game-running");
     assert_eq!(err.zh, "游戏已经在运行。");
     assert_eq!(err.en, "Game đang chạy rồi.");
@@ -114,12 +114,12 @@ fn launch_guards_running_and_missing_launcher() {
     let r_false = FakeRunning(false);
     let layout_no_launcher = game_layout(&game_root, None);
     let lcx_nl = make_lcx(&ud, &layout_no_launcher, &host, &r_false, None);
-    let err = launch::launch(&lcx_nl, false).unwrap_err();
+    let err = launch::launch(&lcx_nl, false).unwrap_err().err;
     assert_eq!(err.code, "invalid-path");
     assert_eq!(err.zh, "未找到匹配的官方启动器，请在首页点击「选择启动器」，选择官方启动器目录里的 Launcher.exe。");
     assert_eq!(err.en, "Hãy chọn Launcher.exe chính thức của bản game này ở trang Chơi.");
 
-    let err = launch::launch(&lcx_run, true).unwrap_err();
+    let err = launch::launch(&lcx_run, true).unwrap_err().err;
     assert_eq!(err.code, "game-running");
 
     let _ = std::fs::remove_dir_all(&base);

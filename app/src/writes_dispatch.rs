@@ -814,7 +814,30 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "silver:mod-meta-set" => engine::mod_meta_set(&env, &a0),
         "silver:mod-rename" => engine::mod_rename(&env, &a0),
         "silver:mod-bulk-action" => engine::mod_bulk_action(&env, &a0),
-        "silver:mod-set-priority" => engine::mod_set_priority(&env, &a0),
+        "silver:mod-set-priority" => {
+            // capture the pre-change stem so the success log can mirror Electron's
+            // `已调整 Mod 优先级（name → prio）` / `... = prio (newStem).` line.
+            let pre_stem = a0.get("name").and_then(|v| v.as_str()).and_then(|nm| {
+                engine::scan_items(&env).into_iter().find(|e| e.name == nm).map(|e| e.stem)
+            });
+            let out = engine::mod_set_priority(&env, &a0);
+            if out.get("error").is_none() && out.get("queued").is_none() {
+                if let (Some(nm), Some(pr), Some(stem)) = (
+                    a0.get("name").and_then(|v| v.as_str()),
+                    a0.get("priority").and_then(|v| v.as_i64()),
+                    pre_stem,
+                ) {
+                    let new_stem = format!("{}_{}_P", engine::strip_prio_suffix(&stem), pr);
+                    if new_stem != stem {
+                        filter_events().log(
+                            &format!("已调整 Mod 优先级（{} → {}）", nm, pr),
+                            &format!("Đã đặt độ ưu tiên mod «{}» = {} ({}).", nm, pr, new_stem),
+                        );
+                    }
+                }
+            }
+            out
+        }
         "silver:mod-queue-remove" => queue::queue_remove(&ctx, &a0),
         "silver:mod-queue-flush" => {
             let out = engine::mod_queue_flush(&env);
@@ -936,7 +959,13 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                         fast_launch = lout.result.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);
                     }
                     Err(e) => {
-                        launch_err = e.en.clone();
+                        // eager-log parity: lines collected before the failure were
+                        // already visible in electron (e.g. the mod-loader check line).
+                        let ev2 = filter_events();
+                        for (zh, vi) in &e.logs {
+                            ev2.log(zh, vi);
+                        }
+                        launch_err = e.err.en.clone();
                     }
                 }
             } else {
@@ -974,7 +1003,24 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             filter_events().log("", "");
             out
         }
-        "silver:workshop-auto-download" => silvernia_core::writes::wsinstall::auto_download(&env, &a0),
+        "silver:workshop-auto-download" => {
+            // zod boundary: z.enum(["installed-updates","notice","updates","all"])
+            // on `mode` — invalid values are rejected before any work (byte-parity
+            // with the issues dump electron surfaces as code "io").
+            const AUTODL_MODES: [&str; 4] = ["installed-updates", "notice", "updates", "all"];
+            if let Some(mv) = a0.get("mode") {
+                let valid = mv.as_str().map(|s| AUTODL_MODES.contains(&s)).unwrap_or(false);
+                if !valid {
+                    return Some(zod_issues_error(vec![json!({
+                        "code": "invalid_value",
+                        "values": AUTODL_MODES,
+                        "path": ["mode"],
+                        "message": "Invalid option: expected one of \"installed-updates\"|\"notice\"|\"updates\"|\"all\""
+                    })]));
+                }
+            }
+            silvernia_core::writes::wsinstall::auto_download(&env, &a0)
+        }
         "silver:workshop-uninstall" => engine::workshop_uninstall(&env, &a0),
         "silver:workshop-open" => wsopen::workshop_open(&ctx, args, host),
         "silver:workshop-dismiss" => wsopen::workshop_dismiss(&ctx, &a0),
@@ -1092,7 +1138,13 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                     }
                     out.result
                 }
-                Err(e) => e.envelope(),
+                Err(e) => {
+                    let ev = filter_events();
+                    for (zh, vi) in &e.logs {
+                        ev.log(zh, vi);
+                    }
+                    e.err.envelope()
+                }
             }
         }
         "sp:toolbox:save-settings" => {

@@ -5,5 +5,6 @@
   "modId": 5004,
   "enabled": true
  },
- "expect": "io"
+ "expect": "ok",
+ "expectNote": "convergent-ok on pristine fixture: electron toggles modId 5004 (installed record exists in fixture) successfully; original io dated from a harness era when the library did not resolve"
 }

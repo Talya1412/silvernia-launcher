@@ -1,0 +1,16 @@
+{
+ "channel": "sp:toolbox:mods",
+ "args": {
+  "action": "preset",
+  "pak": [
+   "ConflictBeta"
+  ],
+  "expected": [
+   "ConflictBeta"
+  ],
+  "library": "copy://library"
+ },
+ "name": "mods-preset-stale-expected",
+ "expect": "io",
+ "expectNote": "expected list deliberately mismatches the pristine enabled set — the oracle staleness guard must refuse with the \"Kho mod...\" io error on both sides"
+}

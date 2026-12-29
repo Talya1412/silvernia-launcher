@@ -10,5 +10,6 @@
   "fontPath": "",
   "fontSizePct": 100
  },
- "expect": "ok"
+ "expect": "ok",
+ "expectNote": "2026-12-29: earlier flip to helper-error was caused by a STALE sp-helper.exe (Dec-27 build) embedded in the electron test copy while the rust side used the current build. The current helper (sha1 39724a4a62) succeeds on the pristine fixture with oracle-exact args in any env; after syncing the test copy helper both sides return ok byte-identical (treeDiffs=0). helper-error was never product truth."
 }

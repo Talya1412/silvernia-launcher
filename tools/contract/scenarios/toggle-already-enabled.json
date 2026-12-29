@@ -5,5 +5,6 @@
   "modId": 5002,
   "enabled": true
  },
- "expect": "io"
+ "expect": "ok",
+ "expectNote": "convergent-ok: electron toggles already-enabled modId 5002 as a no-op success"
 }

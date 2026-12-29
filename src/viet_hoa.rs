@@ -183,8 +183,30 @@ pub struct ViModConfig {
     pub font_size_pct: u32,
 }
 
+
+/// Harness-isolatable %LOCALAPPDATA%: in testing/debug builds the
+/// SLN_TEST_LOCALAPPDATA (or LOCALAPPDATA) override wins so the write harness
+/// can sandbox SilverPalaceViTools state; release builds always use the real
+/// known folder (dirs ignores the env var on Windows).
+fn vi_data_local_dir() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(v) = silvernia_core::testenv::var("SLN_TEST_LOCALAPPDATA") {
+            if !v.is_empty() {
+                return Some(std::path::PathBuf::from(v));
+            }
+        }
+        if let Ok(v) = std::env::var("LOCALAPPDATA") {
+            if !v.is_empty() {
+                return Some(std::path::PathBuf::from(v));
+            }
+        }
+    }
+    dirs::data_local_dir()
+}
+
 fn vitools_config_path() -> Option<PathBuf> {
-    Some(dirs::data_local_dir()?.join("SilverPalaceViTools").join("config.json"))
+    Some(vi_data_local_dir()?.join("SilverPalaceViTools").join("config.json"))
 }
 
 pub fn read_vi_config(game_dir: Option<&Path>) -> ViModConfig {
@@ -405,7 +427,7 @@ pub struct ViRemoteInstaller {
 }
 
 pub fn find_vitools_exe() -> Option<PathBuf> {
-    let p = dirs::data_local_dir()?
+    let p = vi_data_local_dir()?
         .join("Programs")
         .join("SilverPalaceTools Viet Hoa")
         .join("silverpalace-vi-tools.exe");
@@ -413,7 +435,7 @@ pub fn find_vitools_exe() -> Option<PathBuf> {
 }
 
 fn vitools_mod_build_win64() -> Option<PathBuf> {
-    let p = dirs::data_local_dir()?
+    let p = vi_data_local_dir()?
         .join("SilverPalaceViTools")
         .join("mod_build")
         .join("SilverPalace")
@@ -457,7 +479,7 @@ pub fn detect_vimod_status(game_dir: &Path) -> ViModStatus {
 
     let mut local_version = String::new();
     let mut local_strings = 0u64;
-    if let Some(local) = dirs::data_local_dir() {
+    if let Some(local) = vi_data_local_dir() {
         let cfg_p = local.join("SilverPalaceViTools").join("config.json");
         if let Ok(raw) = fs::read_to_string(cfg_p) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {

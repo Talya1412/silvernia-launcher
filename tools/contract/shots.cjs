@@ -8,6 +8,7 @@
 // the document language and sample nav text before shooting. Wrong-language
 // strings are scanned per locale (audit_i18n style) and reported.
 const { spawn, execSync } = require('node:child_process');
+const { launchHarnessApp } = require('./safelaunch.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -52,6 +53,39 @@ function wrongLanguageScan(lang, text) {
   cpdir(LOCAL.fixtureGame, path.join(COPY, 'game'));
   cpdir(LOCAL.fixtureProfile, path.join(COPY, 'profile'));
 
+    // rewrite every json file under profile that references the fixture game
+    // path, so both apps operate on the copy only (config.json, silver/config.json, ...)
+    const oldGameParent = LOCAL.fixtureGame.replace(/\//g, '\\').toLowerCase();
+    const newGameParent = path.join(COPY, 'game').toLowerCase();
+    const rewriteJsonPaths = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fp = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (!/webview|cache|storage|partitions|network|blob/i.test(e.name)) rewriteJsonPaths(fp);
+          continue;
+        }
+        if (!/\.json$/i.test(e.name)) continue;
+        let txt;
+        try {
+          txt = fs.readFileSync(fp, 'utf8');
+        } catch {
+          continue;
+        }
+        // variants: raw backslashes, json-escaped backslashes, forward slashes;
+        // case-insensitive because config stores the original casing. the json
+        // form doubles every backslash, so a plain substring gate cannot see it.
+        const rxEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escBs = (s) => s.replace(/\\/g, '\\\\');
+        let out = txt.replace(new RegExp(rxEsc(escBs(oldGameParent)), 'gi'), escBs(newGameParent));
+        out = out.replace(new RegExp(rxEsc(oldGameParent), 'gi'), newGameParent);
+        const fwOld = oldGameParent.replace(/\\/g, '/');
+        const fwNew = newGameParent.replace(/\\/g, '/');
+        out = out.replace(new RegExp(rxEsc(fwOld), 'gi'), fwNew);
+        if (out !== txt) fs.writeFileSync(fp, out);
+      }
+    };
+    rewriteJsonPaths(path.join(COPY, 'profile'));
+
   const port = 19900 + (process.pid % 90);
   const killByPath = (exePath) => {
     try {
@@ -77,7 +111,7 @@ function wrongLanguageScan(lang, text) {
   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
   env.WEBVIEW2_USER_DATA_FOLDER = path.join(COPY, 'webview2');
   for (const d of [env.LOCALAPPDATA, env.TEMP]) fs.mkdirSync(d, { recursive: true });
-  const child = spawn(path.resolve(EXE), [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' });
+  const child = launchHarnessApp(path.resolve(EXE), [`--remote-debugging-port=${port}`], { env, stdio: 'ignore' , workRoot: WORK, label: 'probe'});
 
   try {
     const playwrightPath = require('path').join(process.env.APPDATA, 'npm/node_modules/@playwright/cli/node_modules/playwright-core');

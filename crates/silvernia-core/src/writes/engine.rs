@@ -111,9 +111,16 @@ pub fn mods_err(e: &ModsError) -> Value {
     // (state/conflict/needs-admin/...) keep their own shape; ModsError::Invalid
     // is the plain-throw kind everywhere in the ported write paths.
     let j = e.to_json();
-    let msg = j["message"].as_str().unwrap_or("error").to_string();
     let kind = j["kind"].as_str().unwrap_or("io").to_string();
     let kind = if kind == "invalid" || kind == "unsafe" { "io".to_string() } else { kind };
+    // ModsError::Coded carries a bilingual message object and keeps it verbatim;
+    // the plain-throw kinds carry a flat vi string duplicated into zh+en.
+    if let Some(mobj) = j["message"].as_object() {
+        let zh = mobj.get("zh").and_then(|v| v.as_str()).unwrap_or("error");
+        let en = mobj.get("en").and_then(|v| v.as_str()).unwrap_or("error");
+        return err_envelope(&kind, zh, en);
+    }
+    let msg = j["message"].as_str().unwrap_or("error").to_string();
     err_envelope(&kind, &msg, &msg)
 }
 
@@ -445,6 +452,9 @@ pub fn mod_rename(env: &WriteEnv, args: &Value) -> Value {
         if let Err(e) = ti.disable_or_delete(&item_name, false) {
             return mods_err(&e);
         }
+        // Oracle call sequence: the toggle-off is its own tI action, whose
+        // successful end runs I.remember — even if the rename later fails.
+        remember_after(env, &layout, "toggle", &item_name, false, &[item_name.clone()], &[]);
     }
     let run = env.tx_run(&layout);
     if let Err(e) = run_tx(
@@ -463,6 +473,10 @@ pub fn mod_rename(env: &WriteEnv, args: &Value) -> Value {
         if let Err(e) = ti.enable(&clean, None) {
             return mods_err(&e);
         }
+        // Electron's rename drives the disable/enable through tI(action:"toggle"),
+        // which persists .enabled/.order after each action (I.remember). The final
+        // toggle-on carries the renamed mod in its touched set.
+        remember_after(env, &layout, "toggle", &clean, true, &[clean.clone()], &[]);
     }
     let instf = inst_file(&env.user_data);
     let mut im = read_json_or(&instf, json!({}));
@@ -661,6 +675,9 @@ pub fn do_set_priority(env: &WriteEnv, layout: &GameLayout2, name: &str, prio: i
     if was_on {
         let ti = ti_env(env, layout)?;
         ti.disable_or_delete(&target_name, false)?;
+        // Oracle: the toggle-off tI succeeds on its own and persists
+        // .enabled/.order before the rename step runs (and possibly fails).
+        remember_after(env, layout, "toggle", &target_name, false, &[target_name.clone()], &[]);
     }
     let mut ops = Vec::new();
     for ext in [".pak", ".ucas", ".utoc"] {
@@ -677,6 +694,9 @@ pub fn do_set_priority(env: &WriteEnv, layout: &GameLayout2, name: &str, prio: i
     if was_on {
         let ti = ti_env(env, layout)?;
         ti.enable(&target_name, None)?;
+        // See mod_rename: Electron reaches the re-enable through tI(action:"toggle"),
+        // so the .enabled/.order persistence runs with the mod in the touched set.
+        remember_after(env, layout, "toggle", &target_name, true, &[target_name.clone()], &[]);
     }
     Ok(())
 }
@@ -770,9 +790,14 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
                 "ws-update" => {
                     // Electron: resolve the mod record from the merged workshop
                     // snapshot+extra cache, then _wsInstallOne(m, autoEnable).
+                    // Oracle fallback chain: live snapshot ?? (restoring) load ?? snapshot.
                     let mid = op.get("modId").and_then(|v| v.as_i64()).unwrap_or(0);
                     let auto_enable = op.get("autoEnable").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let snap = crate::readers::read_json_file(&env.user_data.join("silver-workshop-cache.json"));
+                    let cachef = env.user_data.join("silver-workshop-cache.json");
+                    let snap = crate::modcatalog::snapshot(&cachef)
+                        .or_else(|| crate::modcatalog::load(&cachef, "sync").ok().flatten())
+                        .or_else(|| crate::modcatalog::snapshot(&cachef))
+                        .or_else(|| crate::readers::read_json_file(&cachef));
                     let extra = crate::readers::read_json_file(&env.user_data.join("silver-workshop-extra-cache.json"));
                     let merged = crate::workshop::merge_and_overlay(snap, extra);
                     let m = merged.iter().find(|x| x.get("id").and_then(|v| v.as_i64()).unwrap_or(0) == mid).cloned();
@@ -1993,7 +2018,7 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         // Electron: the payload's library must be the resolved current one
         let la = crate::mods::modpaths::resolve_str(std::path::Path::new(lib_arg));
         if !la.eq_ignore_ascii_case(&crate::mods::modpaths::resolve_str(&cur_lib)) {
-            return err_envelope("state", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
+            return err_envelope("io", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
         }
         // scan enabled set must match `expected` exactly (stale-list guard)
         let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
@@ -2003,7 +2028,7 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         enabled_names.sort();
         exp_sorted.sort();
         if enabled_names != exp_sorted {
-            return err_envelope("state", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
+            return err_envelope("io", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.", "Kho mod hoặc danh sách đang bật đã thay đổi. Hãy kiểm tra lại cấu hình.");
         }
         return match ti.apply_preset(&pak) {
             Ok(auto_off) => {
@@ -2090,7 +2115,7 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         });
         if !rec {
             return err_envelope(
-                "state",
+                "io",
                 "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.",
                 "Bản sao trong game đã đổi hoặc kho đã có tệp trùng tên. Hãy làm mới để kiểm tra.",
             );

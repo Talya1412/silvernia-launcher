@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execSync } = require('child_process');
+const { launchHarnessApp } = require('./safelaunch.cjs');
 const http = require('http');
 
 const KEEP = process.argv.includes('--keep');
@@ -164,7 +165,16 @@ function treeMap(root, ignore) {
           sha = '<unreadable>';
         }
         const rnorm = scrubNondet(normalize(rlow, root)).replace(/\b[0-9a-f]{64}\b/g, '<H>');
-        out.set(rnorm, { sha, size: fs.statSync(full).size, rel: r });
+        // transient files (the operation lock is created and unlinked while an
+        // operation runs) can vanish between readdir and stat — skip them
+        // instead of crashing the whole comparison.
+        let fsize = 0;
+        try {
+          fsize = fs.statSync(full).size;
+        } catch {
+          continue;
+        }
+        out.set(rnorm, { sha, size: fsize, rel: r });
       }
     }
   };
@@ -331,6 +341,36 @@ function libDigests(copyRoot) {
 }
 
 // normalize a json value for comparison: scrub copy roots, timestamps, ids
+// jpeg dimensions without a decoder: scan for the SOF0/1/2 marker.
+function jpegDims(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) { i++; continue; }
+    const marker = buf[i + 1];
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      const h = buf.readUInt16BE(i + 5);
+      const w = buf.readUInt16BE(i + 7);
+      return w + 'x' + h;
+    }
+    const len = buf.readUInt16BE(i + 2);
+    i += 2 + len;
+  }
+  return null;
+}
+
+// preview data-urls: electron re-encodes through nativeImage, rust through the
+// image crate — jpeg bytes never match across encoders, so compare mime +
+// decoded dimensions. raw passthrough types (webp/gif/bmp) are byte-identical
+// copies and kept verbatim.
+function normDataUrl(s) {
+  const m = s.match(/^data:(image\/[a-z0-9+.-]+);base64,(.+)$/i);
+  if (!m) return s;
+  if (m[1] !== 'image/jpeg') return s;
+  const buf = Buffer.from(m[2], 'base64');
+  return 'data:' + m[1] + ';dims=' + (jpegDims(buf) || '?') + ';';
+}
+
 function normalize(v, copyRoot) {
   if (typeof v === 'number') {
     // epoch-ms timestamps arrive as json numbers, not strings — scrub the same range
@@ -345,6 +385,15 @@ function normalize(v, copyRoot) {
     for (const dig of libDigests(copyRoot)) {
       s = s.split(dig).join('<L>');
     }
+    // machine LOCALAPPDATA: rust testing builds redirect it into the sandbox copy,
+    // electron resolves the real one (known-folder APIs ignore the env override).
+    // both mean "the machine-local appdata" in production — map to the same token.
+    const realLa = process.env.LOCALAPPDATA || '';
+    if (realLa) {
+      for (const v of [realLa, realLa.toLowerCase(), realLa.replace(/\\/g, '/'), realLa.replace(/\\/g, '\\\\'), realLa.toLowerCase().replace(/\\/g, '\\\\')]) {
+        s = s.split(v).join('<C>\\localappdata');
+      }
+    }
     s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g, '<TS>');
     s = s.replace(/mq-[0-9a-z]+-[0-9a-z]{4}/g, '<QID>');
     s = s.replace(/ex-[0-9a-z]+-[0-9a-z]{4}/g, '<EXID>');
@@ -355,7 +404,7 @@ function normalize(v, copyRoot) {
     s = s.replace(/enc:[A-Za-z0-9+/=]+/g, 'enc:<ENC>');
     // app version is inherently per-side (Electron 1.7.6.11 vs Rust 2.0.0)
     if (s === '1.7.6.11' || s === '2.0.0' || s === '2.0.0-preview.1') return '<VER>';
-    return scrubNondet(s);
+    return scrubNondet(normDataUrl(s));
   }
   if (Array.isArray(v)) return v.map((x) => normalize(x, copyRoot));
   if (v && typeof v === 'object') {
@@ -564,6 +613,20 @@ async function main() {
     };
     for (const sf of (SC.seedProfile || [])) seedRoot(sf.rel, sf, path.join(copy, 'profile'));
     for (const sf of (SC.seedLocalAppdata || [])) seedRoot(sf.rel, sf, path.join(copy, 'localappdata'));
+    // SilverPalaceTools Viet Hoa fake: the vi-config flow shell-launches the real
+    // vitools build otherwise (real machine state, nondeterministic exit 1 in the
+    // harness). The fake honours --build-mod with deterministic dummy outputs.
+    // Applies to both sides identically (same sp-helper binary resolves it through
+    // the harness-redirected LOCALAPPDATA in testing builds).
+    try {
+      const fakeVt = path.join(SC.resourcesDir || '', 'fakevitools', 'silverpalace-vi-tools.exe');
+      if (fs.existsSync(fakeVt)) {
+        const dst = path.join(copy, 'localappdata', 'Programs', 'SilverPalaceTools Viet Hoa', 'silverpalace-vi-tools.exe');
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(fakeVt, dst);
+      }
+    } catch {}
+
     for (const rel of (SC.seedGameDelete || [])) {
       // deletion seeds: remove fixture files so scenarios can start from a
       // cleaner state than the shipped fixture (rels use '/' separators)
@@ -669,6 +732,7 @@ async function main() {
     fixtureServerEnv.SILVERNIA_TRANSLATE_BASE = `http://127.0.0.1:${fsPort}/translate`;
     fixtureServerEnv.SILVERNIA_DL_EXTRA_HOSTS = '127.0.0.1';
     fixtureServerEnv.SILVERNIA_SP_UPDATE_BASE = `http://127.0.0.1:${fsPort}/sp/`;
+    fixtureServerEnv.SILVERNIA_MODULUS_BASE = `http://127.0.0.1:${fsPort}`;
     try {
       fixtureServerEnv.SILVERNIA_SP_UPDATE_PUBKEY = JSON.parse(fs.readFileSync(path.join(__dirname, 'testkey.json'), 'utf8')).publicKey;
     } catch {}
@@ -685,7 +749,7 @@ async function main() {
   for (const d of [env1.LOCALAPPDATA, env1.TEMP]) fs.mkdirSync(d, { recursive: true });
   env1.SP_TEST_OFFLINE = SC.offlineFlag || '';
   Object.assign(env1, fixtureServerEnv);
-  const p1 = spawn(electronExe, [`--remote-debugging-port=${port1}`], { env: env1, detached: false, stdio: 'ignore' });
+  const p1 = launchHarnessApp(electronExe, [`--remote-debugging-port=${port1}`], { env: env1, detached: false, stdio: 'ignore', workRoot: work, label: 'write-electron' });
 
   const env2 = { ...process.env };
   env2.AZUR_USERDATA = path.join(c2, 'profile');
@@ -703,7 +767,7 @@ async function main() {
     fs.writeFileSync(hsPath, JSON.stringify(SC.hostScript));
     env2.SLN_HOST_SCRIPT = hsPath;
   }
-  env2.SILVERNIA_RESOURCES = SC.resourcesDir || '';
+  env2.SILVERNIA_RESOURCES = process.env.SLN_WRITE_RESOURCES || SC.resourcesDir || '';
   env2.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port2}`;
   // per-copy WebView2 user-data folder: the default location is shared across
   // instances, so rapid back-to-back scenario runs collide on the folder lock
@@ -714,7 +778,7 @@ async function main() {
   }
   env2.SP_TEST_OFFLINE = SC.offlineFlag || '';
   Object.assign(env2, fixtureServerEnv);
-  const p2 = spawn(tauriExe, [`--remote-debugging-port=${port2}`], { env: env2, detached: false, stdio: 'ignore' });
+  const p2 = launchHarnessApp(tauriExe, [`--remote-debugging-port=${port2}`], { env: env2, detached: false, stdio: 'ignore' , workRoot: work, label: 'write-rust' });
 
   const waitExit = (cp) => new Promise((res) => {
     if (!cp || cp.exitCode !== null || cp.killed) return res();

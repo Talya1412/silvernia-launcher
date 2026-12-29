@@ -223,10 +223,14 @@ fn workshop_translate_returns_cached_overlay_without_network() {
         game: None,
     };
 
+    // restore() requires the stamped cache shape (oracle: channel "toolbox" +
+    // state "ready" + items array) — bare {"items": ...} is not a cache file.
     let snap = json!({
+        "channel": "toolbox",
+        "state": "ready",
         "items": [
-            {"id": 101, "name": "Cool Bikini", "description": "A cool bikini mod", "updatedAt": "2024-01-01"},
-            {"id": 202, "name": "Shader Pack", "description": "ReShade shaders", "updatedAt": "2024-01-02"}
+            {"id": 101, "name": "Cool Bikini", "description": "A cool bikini mod", "gameId": "silver-palace", "version": "1.0", "updatedAt": "2024-01-01"},
+            {"id": 202, "name": "Shader Pack", "description": "ReShade shaders", "gameId": "silver-palace", "version": "1.0", "updatedAt": "2024-01-02"}
         ]
     });
     std::fs::write(ud.join("silver-workshop-cache.json"), serde_json::to_string_pretty(&snap).unwrap()).unwrap();

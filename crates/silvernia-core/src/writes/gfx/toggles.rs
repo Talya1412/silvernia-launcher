@@ -157,9 +157,12 @@ pub fn apply_fast_boot_file(root: &Path, on: bool) -> Result<Vec<FsOp>, crate::e
             );
         } else {
             let re = regex::Regex::new(FASTBOOT_OFF_KEYS).expect("re");
+            // oracle: split(/\r?\n/) then join("\r\n") — splitting on '\n' alone
+            // leaves the '\r' on each line and produces \r\r\n.
             o = o
                 .split('\n')
-                .filter(|r| !re.is_match(r.trim_end_matches('\r').trim()))
+                .map(|r| r.strip_suffix('\r').unwrap_or(r))
+                .filter(|r| !re.is_match(r.trim()))
                 .collect::<Vec<_>>()
                 .join("\r\n");
         }
@@ -305,7 +308,8 @@ pub fn apply_low_latency_files(root: &Path, bin_dir: &Path, on: bool) -> Result<
             let re = regex::Regex::new(LOWLAT_OFF_KEYS).expect("re");
             o = o
                 .split('\n')
-                .filter(|r| !re.is_match(r.trim_end_matches('\r').trim()))
+                .map(|r| r.strip_suffix('\r').unwrap_or(r))
+                .filter(|r| !re.is_match(r.trim()))
                 .collect::<Vec<_>>()
                 .join("\r\n");
         }

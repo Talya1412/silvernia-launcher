@@ -451,13 +451,24 @@ fn mods_err_value(e: &crate::mods::ModsError) -> Value {
 /// silver:workshop-install channel entry — Electron validates `{modId: int>0,
 /// autoEnable?}` with zod and resolves the record from the merged workshop cache
 /// (`_wsMergedItems`); the record is never taken from the payload.
+/// Oracle fallback chain shared by the workshop write consumers:
+/// live in-memory snapshot ?? load(mode) — which restores the cache even when
+/// the network refresh fails — ?? the post-restore snapshot ?? raw cache file.
+fn ws_snap_chain(user_data: &std::path::Path) -> Option<serde_json::Value> {
+    let cachef = user_data.join("silver-workshop-cache.json");
+    crate::modcatalog::snapshot(&cachef)
+        .or_else(|| crate::modcatalog::load(&cachef, "sync").ok().flatten())
+        .or_else(|| crate::modcatalog::snapshot(&cachef))
+        .or_else(|| crate::readers::read_json_file(&cachef))
+}
+
 pub fn workshop_install(env: &WriteEnv, args: &Value) -> Value {
     let mod_id = args.get("modId").and_then(|v| v.as_i64()).filter(|x| *x > 0);
     let Some(mod_id) = mod_id else {
         return super::err_vi("modId: Invalid input: expected number, received undefined");
     };
     let auto_enable = args.get("autoEnable").and_then(|v| v.as_bool()).unwrap_or(false);
-    let snap = crate::readers::read_json_file(&env.user_data.join("silver-workshop-cache.json"));
+    let snap = ws_snap_chain(&env.user_data);
     let extra = crate::readers::read_json_file(&env.user_data.join("silver-workshop-extra-cache.json"));
     let items = crate::workshop::merge_and_overlay(snap, extra);
     let Some(mod_rec) = items.iter().find(|x| x.get("id").and_then(|v| v.as_i64()) == Some(mod_id)) else {
@@ -473,7 +484,7 @@ pub fn workshop_install(env: &WriteEnv, args: &Value) -> Value {
 pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
     let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("updates").to_string();
     let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 60);
-    let snap = crate::readers::read_json_file(&env.user_data.join("silver-workshop-cache.json"));
+    let snap = ws_snap_chain(&env.user_data);
     let extra = crate::readers::read_json_file(&env.user_data.join("silver-workshop-extra-cache.json"));
     let items = crate::workshop::merge_and_overlay(snap.clone(), extra);
     let inst_map = live_installed(env);

@@ -11,6 +11,8 @@ pub struct ModItem {
     pub added_at: u64,
     pub updated_at: u64,
     pub dir: PathBuf,
+    pub outfit: Option<String>,
+    pub preview: Option<String>,
 }
 
 fn ts_ms(path: &Path) -> u64 {
@@ -332,7 +334,20 @@ fn item_enabled(ctx: &Ctx, files: &[PathBuf], folder: &str, name: &str) -> bool 
     false
 }
 
+/// Cheap internal scan — no outfit/preview decoding. Electron computes those
+/// only for user-facing detailed lists (K=true); internal scans (conflicts,
+/// tiops, queue apply, status) must not pay the JPEG encode cost.
 pub fn scan_library(ctx: &Ctx) -> Vec<ModItem> {
+    scan_library_impl(ctx, false)
+}
+
+/// Detailed scan for user-facing lists (Electron K=true): outfit classification
+/// + preview thumbnails included.
+pub fn scan_library_detailed(ctx: &Ctx) -> Vec<ModItem> {
+    scan_library_impl(ctx, true)
+}
+
+fn scan_library_impl(ctx: &Ctx, detailed: bool) -> Vec<ModItem> {
     let mut items = vec![];
     let Some(lib) = current_library(ctx) else { return items };
     let order = order_map(ctx, &lib);
@@ -344,6 +359,8 @@ pub fn scan_library(ctx: &Ctx) -> Vec<ModItem> {
         let key = js_key(&name, &stem);
         let (added, updated) = order.get(&key).copied().unwrap_or((birth, birth));
         let size: u64 = files.iter().filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len())).sum();
+        let outfit = if detailed && hot_reload_active(ctx) { cb_scan(&files) } else { None };
+        let preview = if detailed { gs_preview(&dir) } else { None };
         items.push(ModItem {
             name,
             folder,
@@ -353,13 +370,271 @@ pub fn scan_library(ctx: &Ctx) -> Vec<ModItem> {
             added_at: added,
             updated_at: updated,
             dir,
+            outfit,
+            preview,
         });
     }
 
     items
 }
 
+
+// ---------------------------------------------------------------------------
+// Outfit classification — port of electron cB (offset 1443285): parse the
+// .utoc container chunk-id table and classify the mod by which character /
+// outfit object ids it references.
+// ---------------------------------------------------------------------------
+
+fn hex_ids(spec: &[&str]) -> std::collections::HashSet<[u8; 12]> {
+    spec.iter()
+        .filter_map(|h| {
+            let mut out = [0u8; 12];
+            for i in 0..12 {
+                out[i] = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).ok()?;
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+fn outfit_tables() -> (
+    std::collections::HashSet<[u8; 12]>,
+    Vec<(&'static str, std::collections::HashSet<[u8; 12]>)>,
+    Vec<(&'static str, [u8; 12])>,
+    Vec<[u8; 12]>,
+) {
+    let zg: [u8; 12] = {
+        let h = "6bc140ed9e3c02dd00000001";
+        let mut out = [0u8; 12];
+        for i in 0..12 {
+            out[i] = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
+    };
+    let wardrobe = hex_ids(&["59a431703876768d00000001", "cbaf708215ee81a900000001"]);
+    let munin = hex_ids(&["742746accf110b5600000001", "8243a0867e3f93f200000001"]);
+    let knit = hex_ids(&[
+        "6bc140ed9e3c02dd00000001",
+        "edaa9d914a5db90600000001",
+        "93927da2b46f5c2f00000001",
+        "85610d0ce87d09c300000001",
+    ]);
+    let camera: Vec<[u8; 12]> = hex_ids(&[
+        "63bc61160a784ab700000001",
+        "4a6405ae280325b200000001",
+        "8591cc51bbd496fc00000001",
+    ])
+    .into_iter()
+    .collect();
+    let chars: Vec<(&'static str, [u8; 12])> = [
+        ("body", "6bc140ed9e3c02dd00000001"),
+        ("gratia", "f64adb70077e863200000001"),
+        ("ashley", "e8210f91b0096ee400000001"),
+        ("bentham", "5d65cda865949d7d00000001"),
+        ("tinsley", "e41f602ef655bf8500000001"),
+        ("faessy", "44a237f2f516ba2800000001"),
+        ("firtho", "aadc5fed7aa8ebea00000001"),
+        ("cordelia", "ef686bb8c900d50100000001"),
+        ("alf", "1bafbb81ee23711500000001"),
+        ("morgane", "5a5b8e3f89d6204e00000001"),
+        ("rosy", "b92f9f57f7bf3fab00000001"),
+    ]
+    .iter()
+    .map(|(n, h)| {
+        let mut out = [0u8; 12];
+        for i in 0..12 {
+            out[i] = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        (*n, out)
+    })
+    .collect();
+    let mut all: std::collections::HashSet<[u8; 12]> = std::collections::HashSet::new();
+    for s in [&wardrobe, &munin, &knit] {
+        for x in s {
+            all.insert(*x);
+        }
+    }
+    for (_, x) in &chars {
+        all.insert(*x);
+    }
+    for x in &camera {
+        all.insert(*x);
+    }
+    let _ = zg;
+    (
+        all,
+        vec![("wardrobe", wardrobe), ("munin", munin), ("knit", knit)],
+        chars,
+        camera,
+    )
+}
+
+/// cB(files): read the first .utoc, walk its chunk id table, classify.
+pub fn cb_scan(files: &[PathBuf]) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let utoc = files.iter().find(|f| {
+        f.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case("utoc")).unwrap_or(false)
+    })?;
+    let mut f = std::fs::File::open(utoc).ok()?;
+    let mut head = [0u8; 28];
+    if f.read_exact(&mut head).is_err() {
+        return None;
+    }
+    if &head[0..16] != b"-==--==--==--==-" {
+        return None;
+    }
+    let n = u32::from_le_bytes([head[20], head[21], head[22], head[23]]) as u64;
+    let s = u32::from_le_bytes([head[24], head[25], head[26], head[27]]) as u64;
+    if n < 28 || n > 4096 || s == 0 || s > 16384 {
+        return None;
+    }
+    if f.seek(SeekFrom::Start(n)).is_err() {
+        return None;
+    }
+    let buf_len = (s * 12) as usize;
+    let mut buf = vec![0u8; buf_len];
+    if f.read_exact(&mut buf).is_err() {
+        return None;
+    }
+    let (all, groups, chars, camera) = outfit_tables();
+    let mut found: std::collections::HashSet<[u8; 12]> = std::collections::HashSet::new();
+    for c in (0..buf_len).step_by(12) {
+        if buf[c + 11] != 1 {
+            continue;
+        }
+        let mut id = [0u8; 12];
+        id.copy_from_slice(&buf[c..c + 12]);
+        if all.contains(&id) {
+            found.insert(id);
+        }
+    }
+    if camera.iter().all(|c| found.contains(c)) {
+        return Some("camera".into());
+    }
+    let group_hits: Vec<&str> = groups
+        .iter()
+        .filter(|(_, set)| set.iter().all(|x| found.contains(x)))
+        .map(|(n, _)| *n)
+        .collect();
+    let char_hits: Vec<&str> = chars.iter().filter(|(_, id)| found.contains(id)).map(|(n, _)| *n).collect();
+    if group_hits.len() > 1
+        || char_hits.len() > 1
+        || (!group_hits.is_empty() && !char_hits.is_empty() && char_hits[0] != "body")
+    {
+        return Some("shared".into());
+    }
+    if let Some(g) = group_hits.first() {
+        return Some(g.to_string());
+    }
+    char_hits.first().map(|c| c.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Preview — port of gS + _S: preview_SP.(png|jpe?g|webp|gif|bmp), 8 MiB cap,
+// JPEG data-url q82 width<=480 when decodable, raw data-url fallback for
+// webp/gif/bmp <= 2 MiB, cached per path by size:mtime.
+// ---------------------------------------------------------------------------
+
+fn preview_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (String, Option<String>)>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (String, Option<String>)>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn encode_preview(path: &Path) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = std::fs::read(path).ok()?;
+    if let Ok(img) = image::load_from_memory(&bytes) {
+        let img = if img.width() > 480 {
+            let h = ((img.height() as u64 * 480 + img.width() as u64 / 2) / img.width() as u64).max(1) as u32;
+            image::DynamicImage::ImageRgba8(image::imageops::resize(&img.to_rgba8(), 480, h, image::imageops::FilterType::CatmullRom))
+        } else {
+            img
+        };
+        let mut out: Vec<u8> = vec![];
+        let mut cursor = std::io::Cursor::new(&mut out);
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 82);
+        if image::ImageEncoder::write_image(
+            encoder,
+            img.to_rgb8().as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .is_ok()
+        {
+            return Some(format!(
+                "data:image/jpeg;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&out)
+            ));
+        }
+    }
+    // raw passthrough fallback: webp/gif/bmp <= 2 MiB keep their own mime
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mime = match ext.as_str() {
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => return None,
+    };
+    if bytes.len() <= 2 * 1024 * 1024 {
+        return Some(format!(
+            "data:{};base64,{}",
+            mime,
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        ));
+    }
+    None
+}
+
+/// gS(dir): find preview_SP.* in dir, cap 8 MiB, cache by size:mtime.
+pub fn gs_preview(dir: &Path) -> Option<String> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let cand = rd.filter_map(|e| e.ok()).find(|e| {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if !n.starts_with("preview_sp.") {
+            return false;
+        }
+        matches!(
+            n.rsplit('.').next().unwrap_or(""),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+        )
+    })?;
+    let path = cand.path();
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let key = format!("{}:{}", meta.len(), mtime_ms);
+    {
+        let cache = preview_cache().lock().unwrap();
+        if let Some((k, url)) = cache.get(&path) {
+            if *k == key {
+                return url.clone();
+            }
+        }
+    }
+    let url = encode_preview(&path);
+    preview_cache().lock().unwrap().insert(path, (key, url.clone()));
+    url
+}
+
 pub fn scan_unmanaged(ctx: &Ctx, items: &[ModItem]) -> Vec<Value> {
+    scan_unmanaged_impl(ctx, items, false)
+}
+
+/// detailed variant for the user-facing list path (Electron K=true) — includes
+/// the outfit classification on unmanaged entries.
+pub fn scan_unmanaged_detailed(ctx: &Ctx, items: &[ModItem]) -> Vec<Value> {
+    scan_unmanaged_impl(ctx, items, true)
+}
+
+fn scan_unmanaged_impl(ctx: &Ctx, items: &[ModItem], detailed: bool) -> Vec<Value> {
     let mut out = vec![];
     let Some(deployed) = deployed_dir(ctx) else { return out };
     let Some(lib) = current_library(ctx) else { return out };
@@ -377,30 +652,44 @@ pub fn scan_unmanaged(ctx: &Ctx, items: &[ModItem]) -> Vec<Value> {
         let name_clash = items.iter().any(|m| m.name.eq_ignore_ascii_case(&name));
         let recoverable = valid_folder_name(&folder) && !name_clash && !lib_target.exists() && total_entries == files.len();
         let stem = files[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-        out.push(json!({"folder": folder, "name": name, "stem": stem, "recoverable": recoverable}));
+        let mut entry = json!({"folder": folder, "name": name, "stem": stem, "recoverable": recoverable});
+        if detailed && hot_reload_active(ctx) {
+            if let Some(o) = cb_scan(&files) {
+                entry["outfit"] = json!(o);
+            }
+        }
+        out.push(entry);
     }
     out
 }
 
 pub fn mods_action_list(ctx: &Ctx) -> Value {
-    let items = scan_library(ctx);
+    let items = scan_library_detailed(ctx);
     let lib = current_library(ctx).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let installed = ctx.bin_dir().map(|b| crate::deploy::hot_issues(&b).is_empty() && (b.join("Everlight").exists() || b.join("ModLoader").exists())).unwrap_or(false);
     let list: Vec<Value> = items
         .iter()
         .map(|it| {
-            json!({
+            // Electron key order: outfit/preview sit between folder and addedAt.
+            let mut v = json!({
                 "name": it.name,
                 "enabled": it.enabled,
                 "stem": it.stem,
                 "folder": it.folder,
-                "addedAt": it.added_at,
-                "updatedAt": it.updated_at,
-                "sizeBytes": it.size_bytes,
-            })
+            });
+            if let Some(o) = &it.outfit {
+                v["outfit"] = json!(o);
+            }
+            if let Some(p) = &it.preview {
+                v["preview"] = json!(p);
+            }
+            v["addedAt"] = json!(it.added_at);
+            v["updatedAt"] = json!(it.updated_at);
+            v["sizeBytes"] = json!(it.size_bytes);
+            v
         })
         .collect();
-    let unmanaged = scan_unmanaged(ctx, &items);
+    let unmanaged = scan_unmanaged_detailed(ctx, &items);
     let live_keys_saved = saved_live_keys(ctx);
     let mut out = json!({"library": lib, "installed": installed, "items": list});
     out["liveKeys"] = live_keys_saved.unwrap_or_else(|| json!({"toggle": "F12", "reload": "F10"}));
@@ -707,6 +996,8 @@ mod tests {
             added_at: 0,
             updated_at: 0,
             dir: lib.join(name),
+            outfit: None,
+            preview: None,
         }
     }
 

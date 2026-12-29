@@ -5,5 +5,6 @@
   "oldName": "ConflictAlpha",
   "newName": "ConflictAlphaRenamed"
  },
- "expect": "io"
+ "expect": "ok",
+ "expectNote": "electron renames ConflictAlpha successfully on the pristine fixture; both sides persist .order/.enabled"
 }

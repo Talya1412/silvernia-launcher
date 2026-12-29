@@ -655,12 +655,22 @@ pub fn toolbox_status(ctx: &Ctx, silver: bool) -> Value {
         // Electron `Ws`: remembered 上次使用/Dùng gần nhất, launcher 官方启动器记录/
         // Dữ liệu trình khởi chạy — keyed by how resolveLauncher found it.
         let lsrc = crate::game::session_launcher_source(&root).unwrap_or_else(|| "remembered".into());
-        let (zh, vi) = if lsrc == "launcher" {
-            ("官方启动器记录", "Dữ liệu trình khởi chạy")
+        // Oracle `this.text(Ws[src])` goes through __SP_TR: vi mode exact-hits the
+        // zh->vi table first (上次使用 => Lần dùng trước, NOT the Ws en-column
+        // "Dùng gần nhất"); en mode exact-hits the zh->en table; zh passes through.
+        let (zh, vi, en) = if lsrc == "launcher" {
+            ("官方启动器记录", "Dữ liệu trình khởi chạy", "Launcher record")
         } else {
-            ("上次使用", "Dùng gần nhất")
+            ("上次使用", "Lần dùng trước", "Last used")
         };
-        lo.insert("source".into(), json!(sp_pick(zh, vi, lang)));
+        let picked = if lang == "vi" {
+            vi
+        } else if lang == "en" {
+            en
+        } else {
+            zh
+        };
+        lo.insert("source".into(), json!(picked));
         a.insert("launcher".into(), Value::Object(lo));
     }
     Value::Object(a)

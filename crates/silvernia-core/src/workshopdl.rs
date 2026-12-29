@@ -705,6 +705,12 @@ pub fn translate_workshop(input_path: &Path, cache_path: &Path, force: bool) -> 
         .map_err(|e| format!("Failed reading translate input: {}", e))?;
     let items: Vec<TranslateReqItem> =
         serde_json::from_str(&raw_req).map_err(|e| format!("Invalid translate input JSON: {}", e))?;
+    translate_workshop_items(items, cache_path, force)
+}
+
+/// in-process variant — electron translates in the main process without any
+/// temp files, and transient input files showed up in harness tree comparisons.
+pub fn translate_workshop_items(items: Vec<TranslateReqItem>, cache_path: &Path, force: bool) -> Result<String, String> {
 
     let mut cache: HashMap<String, TranslatedEntry> = if cache_path.is_file() {
         fs::read_to_string(cache_path)

@@ -6,5 +6,6 @@
   "enabled": true
  },
  "name": "mods-toggle-enable",
- "expect": "io"
+ "expect": "ok",
+ "expectNote": "convergent-ok on pristine fixture, electron performs the enable byte-identically"
 }
