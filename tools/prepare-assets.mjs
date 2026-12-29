@@ -24,7 +24,7 @@ import { upgradeLangSwitcher } from './lang-switcher-upgrade.mjs';
 import { upgradeWorkshopRenderer } from './workshop-markup-upgrade.mjs';
 import { upgradeStatusChipsI18n } from './status-chips-i18n.mjs';
 import { redesign } from './redesign/index.mjs';
-import { upgrade, upgradeStyles } from './redesign/upgrade.mjs';
+import { upgrade, upgradeStyles, previewFive, previewFiveStyles } from './redesign/upgrade.mjs';
 import { launchPreload } from './redesign/launch-guard.mjs';
 import { installFreecam } from './redesign/freecam-assets.mjs';
 
@@ -126,7 +126,11 @@ for (const k of renderer) {
       const fixture = path.join(repoRoot, 'target', 'redesign-fixture', 'index-BKBZt0e8.js');
       fs.mkdirSync(path.dirname(fixture), { recursive: true });
       fs.writeFileSync(fixture, redesigned);
-      files.set(k, Buffer.from(upgrade(redesigned)));
+      const preview4 = upgrade(redesigned);
+      const preview4Fixture = path.join(repoRoot, 'target', 'preview4-fixture', 'index-BKBZt0e8.js');
+      fs.mkdirSync(path.dirname(preview4Fixture), { recursive: true });
+      fs.writeFileSync(preview4Fixture, preview4);
+      files.set(k, Buffer.from(previewFive(preview4)));
     }
     aboutPanels++;
   }
@@ -149,6 +153,7 @@ html = html.replace(/connect-src 'self'/, "connect-src 'self' ipc: http://ipc.lo
 if (!legacyUi) {
   fs.copyFileSync(path.join(repoRoot, 'app', 'redesign', 'redesign.css'), path.join(outDir, 'redesign.css'));
   for (const name of upgradeStyles) fs.appendFileSync(path.join(outDir, 'redesign.css'), '\n' + fs.readFileSync(path.join(repoRoot, 'app', 'redesign', name + '.css'), 'utf8'));
+  for (const name of previewFiveStyles) fs.appendFileSync(path.join(outDir, 'redesign.css'), '\n' + fs.readFileSync(path.join(repoRoot, 'app', 'redesign', name + '.css'), 'utf8'));
   html = html.replace('</head>', '<link rel="stylesheet" href="redesign.css">\n</head>');
 }
 fs.writeFileSync(indexPath, html);

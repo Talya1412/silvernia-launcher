@@ -154,6 +154,11 @@ fn dispatch(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) ->
     };
     let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
     let bin = ev::bin_dir(&layout.root);
+    if crate::writes::separation::separated(&layout.root)
+        && matches!(action, "loader" | "autoReload" | "hotReload" | "liveSync")
+    {
+        return mods_err(&ev::separated_incompatible_error());
+    }
     let result: ModsResult<()> = (|| {
         match action {
             "liveKeys" => {
@@ -170,6 +175,9 @@ fn dispatch(env: &WriteEnv, layout: &GameLayout2, action: &str, args: &Value) ->
                 // state==="damaged" || state==="update") throw` — a missing/not-deployed
                 // autoreload does NOT throw; the keys are only remembered.
                 let state = ev::autoreload_state(&bin, &res);
+                if crate::writes::separation::separated(&layout.root) && state != "available" {
+                    return Err(ev::separated_incompatible_error());
+                }
                 if state == "enabled" {
                     let run = env.tx_run(layout);
                     ev::live_keys_write(&run, &bin, &res, toggle, reload, ashley)?;

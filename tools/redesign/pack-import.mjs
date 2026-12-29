@@ -106,8 +106,8 @@ function SpPackImport$ember({ mods, disabled, change, ask, root }) {
   return j(Panel$1, {
     title: t('Nhập gói mod', 'Import mod pack', '导入整合包'), en: 'PAK',
     children: j('div', { className: 'sp-pack-import', children: [
-      j('span', { className: 'dim', children: t('Thư mục hoặc ZIP: modulus-pack.json v1 hay nhiều bộ PAK hoàn chỉnh. Không ghi đè hoặc tự bật.', 'Folder or ZIP: modulus-pack.json v1 or complete PAK sets. No overwriting or auto-enable.', '文件夹或 ZIP：modulus-pack.json v1 或多套完整 PAK。不覆盖、不自动启用。') }, 'hint'),
-      j('div', { children: [button(t('Chọn thư mục', 'Choose folder', '选择文件夹'), pick('folder')), button('ZIP', pick('zip'))] }, 'pick'),
+      j('span', { className: 'dim', children: t('Thư mục hoặc ZIP/7Z đã tải xuống và xác minh: modulus-pack.json v1 hay nhiều bộ PAK hoàn chỉnh. Không ghi đè hoặc tự bật.', 'Folder or verified downloaded ZIP/7Z: modulus-pack.json v1 or complete PAK sets. No overwriting or auto-enable.', '文件夹或已下载并验证的 ZIP/7Z：modulus-pack.json v1 或多套完整 PAK。不覆盖、不自动启用。') }, 'hint'),
+      j('div', { children: [button(t('Chọn thư mục', 'Choose folder', '选择文件夹'), pick('folder')), button('ZIP / 7Z', pick('zip'))] }, 'pick'),
       review && j('section', { children: [
         j('strong', { children: review.name }, 'name'),
         j('p', { children: review.library }, 'dest'),

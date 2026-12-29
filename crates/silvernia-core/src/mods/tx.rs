@@ -156,14 +156,162 @@ pub fn backup_root_for(backup_volume_root: &Path, txid: &str) -> PathBuf {
     backup_volume_root.join(".silvernia-tx").join(txid)
 }
 
+fn temp_sibling(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.sln-tmp",
+        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    ))
+}
+
+fn file_identity(file: &std::fs::File) -> Option<(u64, u64)> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // The borrowed handle remains valid for this call.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        Some((info.dwVolumeSerialNumber as u64, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        return Some((metadata.dev(), metadata.ino()));
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        let _ = file;
+        return None;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let mut old: Vec<u16> = from.as_os_str().encode_wide().collect();
+    old.push(0);
+    let mut new: Vec<u16> = to.as_os_str().encode_wide().collect();
+    new.push(0);
+    unsafe {
+        MoveFileExW(
+            windows::core::PCWSTR(old.as_ptr()),
+            windows::core::PCWSTR(new.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    }
+    .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+struct OwnedTemp {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    identity: Option<(u64, u64)>,
+    armed: bool,
+}
+
+impl OwnedTemp {
+    fn create(target: &Path) -> std::io::Result<Self> {
+        let path = temp_sibling(target);
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let identity = file_identity(&file);
+        Ok(Self { path, file: Some(file), identity, armed: true })
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("owned temp already closed"))?
+            .write_all(data)
+    }
+
+    fn owns_path(&self) -> bool {
+        if !self.armed {
+            return false;
+        }
+        let meta = match std::fs::symlink_metadata(&self.path) {
+            Ok(m) => m,
+            Err(_) => return false,
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return false;
+        }
+        match (self.identity, std::fs::File::open(&self.path).ok().as_ref().and_then(file_identity)) {
+            (Some(owned), Some(current)) => owned == current,
+            _ => false,
+        }
+    }
+
+    fn cleanup(&mut self) {
+        self.file.take();
+        if self.owns_path() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        self.armed = false;
+    }
+
+    fn persist(mut self, target: &Path) -> std::io::Result<()> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("owned temp already closed"))?
+            .sync_all()?;
+        if !self.owns_path() {
+            return Err(std::io::Error::other(format!("owned temp was replaced: {}", self.path.display())));
+        }
+        self.file.take();
+        let renamed = rename_replace(&self.path, target);
+        if renamed.is_ok() {
+            self.armed = false;
+            if let Some(parent) = target.parent() {
+                if let Ok(dir) = std::fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+            }
+        }
+        renamed
+    }
+}
+
+impl Drop for OwnedTemp {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+fn write_bytes_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    if super::has_reparse_ancestor_or_target(target) {
+        return Err(std::io::Error::other(format!("reparse point rejected: {}", target.display())));
+    }
+    let mut tmp = OwnedTemp::create(target)?;
+    tmp.write_all(data)?;
+    tmp.persist(target)
+}
+
 fn append_line(path: &Path, line: &Value) -> ModsResult<()> {
     if super::has_reparse_ancestor_or_target(path) {
         return Err(ModsError::Unsafe(format!("refusing to write journal through reparse point: {}", path.display())));
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    use std::io::Write;
-    writeln!(f, "{}", serde_json::to_string(line).unwrap_or_default())?;
-    f.sync_all()?;
+    let mut data = match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(ModsError::Unsafe(format!("refusing to rewrite non-file journal: {}", path.display())));
+            }
+            std::fs::read(path)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(ModsError::Io(format!("journal stat {}: {}", path.display(), e))),
+    };
+    data.extend_from_slice(serde_json::to_string(line).unwrap_or_default().as_bytes());
+    data.push(b'\n');
+    write_bytes_atomic(path, &data)?;
     Ok(())
 }
 
@@ -380,15 +528,7 @@ fn execute_op(op: &FsOp, trash: &dyn TrashBin) -> ModsResult<()> {
                     std::fs::create_dir_all(parent)?;
                 }
             }
-            let tmp = path.with_file_name(format!(
-                "{}.sln-tmp",
-                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-            ));
-            std::fs::write(&tmp, data)?;
-            if path.exists() {
-                std::fs::remove_file(path)?;
-            }
-            std::fs::rename(&tmp, path)?;
+            write_bytes_atomic(path, data)?;
         }
         FsOp::RemoveFile { path } => {
             if path.exists() {
@@ -425,8 +565,10 @@ pub fn run_tx(run: &TxRun, ops: &[FsOp], commit_payload: Value, intent_extra: Va
     let dir = journal_dir(run.user_data);
     std::fs::create_dir_all(&dir)?;
     let journal_path = dir.join(format!("{}.json", txid));
-    if journal_path.exists() {
-        return Err(ModsError::Invalid(format!("txid collision: {}", txid)));
+    match std::fs::symlink_metadata(&journal_path) {
+        Ok(_) => return Err(ModsError::Invalid(format!("txid collision: {}", txid))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ModsError::Io(format!("journal collision stat {}: {}", journal_path.display(), e))),
     }
     let backup_root = backup_root_for(run.backup_volume_root, &txid);
     let intent = json!({
@@ -1120,6 +1262,40 @@ mod tx_move_rollback_tests {
         // walkdir must error on the reparse point too
         assert!(walkdir(&src).is_err(), "walkdir must reject junction");
         let _ = std::fs::remove_dir(&junc);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_file_foreign_temp_hardlink_target_and_temp_untouched() {
+        let base = crate::testutil::unique_dir("tx_foreign_tmp");
+        dir2(&base);
+        let target = base.join("real-user-file.bin");
+        std::fs::write(&target, b"user-original").unwrap();
+        let tmp = temp_sibling(&target);
+        std::fs::hard_link(&target, &tmp).unwrap();
+        let r = execute_op(
+            &FsOp::WriteFile { path: target.clone(), data: b"replacement".to_vec() },
+            &RealTrashBin,
+        );
+        assert!(r.is_err(), "foreign temp must fail closed: {:?}", r);
+        assert_eq!(std::fs::read(&target).unwrap(), b"user-original", "target untouched");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"user-original", "foreign temp untouched");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn journal_append_foreign_temp_preserves_existing_journal() {
+        let base = crate::testutil::unique_dir("tx_journal_tmp");
+        dir2(&base);
+        let journal = base.join("tx-test.json");
+        append_line(&journal, &json!({"type":"intent"})).unwrap();
+        let before = std::fs::read(&journal).unwrap();
+        let tmp = temp_sibling(&journal);
+        std::fs::hard_link(&journal, &tmp).unwrap();
+        let r = append_line(&journal, &json!({"type":"commit"}));
+        assert!(r.is_err(), "foreign journal temp must fail closed: {:?}", r);
+        assert_eq!(std::fs::read(&journal).unwrap(), before, "journal untouched");
+        assert_eq!(std::fs::read(&tmp).unwrap(), before, "foreign temp untouched");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

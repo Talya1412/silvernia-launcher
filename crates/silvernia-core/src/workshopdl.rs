@@ -58,6 +58,14 @@ pub struct DownloadResult {
     pub gb_file: String,
 }
 
+/// Control hooks supplied by the workshop installer for user-visible transfers.
+/// Implementations provide only cancellation and progress callbacks; download
+/// destinations and credentials stay inside the backend.
+pub trait DownloadControl: Send + Sync {
+    fn cancel_token(&self) -> crate::net::CancelToken;
+    fn progress_cb(&self, cover: bool) -> Option<crate::net::ProgressCb>;
+}
+
 pub fn build_agent(timeout_secs: u64) -> ureq::Agent {
     let cfg = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
@@ -1180,12 +1188,22 @@ pub fn pick_best_gb_file<'a>(
     Some(best)
 }
 
-fn stream_download(agent: &ureq::Agent, url: &str, dst: &Path) -> Result<u64, String> {
+fn stream_download(
+    agent: &ureq::Agent,
+    url: &str,
+    dst: &Path,
+    control: Option<&dyn DownloadControl>,
+    cover: bool,
+) -> Result<u64, String> {
     // Routed through core::net::download: .part + Range/ETag resume, retries, allowlist,
     // size verification. The agent param is kept for signature compatibility with the
     // original helper; the download manager builds its own agent with the same UA/timeouts.
     let _ = agent;
     let mut opts = crate::net::DownloadOpts::new(url, dst);
+    if let Some(control) = control {
+        opts.cancel = control.cancel_token();
+        opts.progress = control.progress_cb(cover);
+    }
     opts.extra_headers = Vec::new();
     crate::net::download(&opts)
 }
@@ -1197,6 +1215,18 @@ pub fn download_workshop_mod(
     expected_size: u64,
     image_url: Option<&str>,
     out_dir: &Path,
+) -> Result<String, String> {
+    download_workshop_mod_controlled(gb_url, title, variant, expected_size, image_url, out_dir, None)
+}
+
+pub fn download_workshop_mod_controlled(
+    gb_url: &str,
+    title: &str,
+    variant: &str,
+    expected_size: u64,
+    image_url: Option<&str>,
+    out_dir: &Path,
+    control: Option<&dyn DownloadControl>,
 ) -> Result<String, String> {
     let gb_id = extract_gamebanana_mod_id(gb_url)
         .ok_or_else(|| "No public GameBanana download link found for this mod.".to_string())?;
@@ -1222,7 +1252,7 @@ pub fn download_workshop_mod(
     let file_name = format!("{}.{}", stem, ext);
     let dst = out_dir.join(&file_name);
 
-    let size = stream_download(&agent, &picked.url, &dst)?;
+    let size = stream_download(&agent, &picked.url, &dst, control, false)?;
 
     // Optional cover image download for Mod Library thumbnail
     let mut cover_path: Option<String> = None;
@@ -1235,7 +1265,7 @@ pub fn download_workshop_mod(
             "jpg"
         };
         let cover_dst: PathBuf = out_dir.join(format!("{}.cover.{}", stem, img_ext));
-        if stream_download(&agent, img, &cover_dst).is_ok() {
+        if stream_download(&agent, img, &cover_dst, control, true).is_ok() {
             cover_path = Some(cover_dst.to_string_lossy().to_string());
         }
     }
@@ -1646,6 +1676,17 @@ pub fn download_nexus_mod(
     image_url: Option<&str>,
     out_dir: &Path,
 ) -> Result<String, String> {
+    download_nexus_mod_controlled(nexus_mod_id, api_key, title, image_url, out_dir, None)
+}
+
+pub fn download_nexus_mod_controlled(
+    nexus_mod_id: u64,
+    api_key: &str,
+    title: &str,
+    image_url: Option<&str>,
+    out_dir: &Path,
+    control: Option<&dyn DownloadControl>,
+) -> Result<String, String> {
     let key = api_key.trim();
     if key.is_empty() {
         return Err("NEXUS_KEY_REQUIRED".into());
@@ -1731,7 +1772,7 @@ pub fn download_nexus_mod(
     let stem = sanitize_filename(title);
     let file_name = format!("{}.{}", stem, ext);
     let dst = out_dir.join(&file_name);
-    let size = stream_download(&agent, direct_url, &dst)?;
+    let size = stream_download(&agent, direct_url, &dst, control, false)?;
 
     let mut cover_path: Option<String> = None;
     if let Some(img) = image_url.filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
@@ -1743,7 +1784,7 @@ pub fn download_nexus_mod(
             "jpg"
         };
         let cover_dst: PathBuf = out_dir.join(format!("{}.cover.{}", stem, img_ext));
-        if stream_download(&agent, img, &cover_dst).is_ok() {
+        if stream_download(&agent, img, &cover_dst, control, true).is_ok() {
             cover_path = Some(cover_dst.to_string_lossy().to_string());
         }
     }

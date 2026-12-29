@@ -3,6 +3,8 @@ use crate::mods::ti;
 use crate::writes::wsinstall::gb_url_of;
 use std::collections::BTreeMap;
 
+pub(crate) static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn blocked(reason: &str) -> Value {
     let msg = format!("Không thể xác minh đúng bản mod ({reason}). Hãy kiểm tra thư viện trước.");
     let mut v = err_envelope("identity-conflict", &msg, &msg);
@@ -65,6 +67,9 @@ pub(crate) fn check_source(rec: &Value, m: &Value) -> Result<(), &'static str> {
     if let Some(s) = rec.get("verifiedSource") {
         if source(m).as_ref() != Some(s) { return Err("source-mismatch"); }
     }
+    if let (Some(new), Some(old)) = (version(m), version(rec)) {
+        if new < old { return Err("downgrade"); }
+    }
     if let Some(file) = m["gbFile"].as_str().or_else(|| m["fileName"].as_str()) {
         if !file_matches(rec, file) { return Err("file-mismatch"); }
     }
@@ -118,7 +123,6 @@ pub(crate) fn verify<'a>(env: &WriteEnv, inst: &Value, id: &str, items: &'a [sca
 pub(crate) fn commit(
     env: &WriteEnv, ti: &TiEnvX<'_>, id: i64, staged: &Path, receipt: Value, expected: Option<&Value>,
 ) -> Result<(), Value> {
-    static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _lock = COMMIT.lock().map_err(|_| blocked("busy"))?;
     let mut inst = registry(env).map_err(blocked)?;
     let key = id.to_string();
@@ -166,6 +170,25 @@ pub(crate) fn commit(
         if ti::lexists(&backup) || crate::mods::has_reparse_ancestor_or_target(&backup) {
             return Err(blocked("unsafe-backup"));
         }
+        let metadata = backup.with_extension("json");
+        let metadata_tmp = metadata.with_file_name(format!(
+            "{}.sln-tmp",
+            metadata.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        ));
+        let occupied = |p: &Path| match std::fs::symlink_metadata(p) {
+            Ok(_) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
+        if occupied(&metadata) || occupied(&metadata_tmp)
+            || crate::mods::has_reparse_ancestor_or_target(&metadata)
+            || crate::mods::has_reparse_ancestor_or_target(&metadata_tmp) {
+            return Err(blocked("unsafe-backup"));
+        }
+        ops.push(FsOp::WriteFile {
+            path: metadata,
+            data: serde_json::to_vec(&json!({"id":id,"before":inst[&key],"after":receipt,"oldFingerprint":expected["payload"]}))
+                .map_err(|_| blocked("invalid-registry"))?,
+        });
         ops.push(FsOp::Move { from: old.dir.clone(), to: backup });
         old.dir.clone()
     } else {
@@ -221,11 +244,27 @@ pub(crate) fn delete_op(env: &WriteEnv, name: &str) -> Result<Value, &'static st
     Ok(op)
 }
 
+pub(crate) fn toggle_op(env: &WriteEnv, id: i64, name: &str, enabled: bool) -> Result<Value, &'static str> {
+    let inst = registry(env)?;
+    let key = id.to_string();
+    let items = scan_items(env);
+    let item = verify(env, &inst, &key, &items)?;
+    if item.name.to_lowercase() != name.to_lowercase() { return Err("name-mismatch"); }
+    Ok(json!({
+        "kind":"toggle",
+        "modId":id,
+        "modName":item.name,
+        "enabled":enabled,
+        "identity":queue_stamp(&inst[&key], &item.dir)?,
+    }))
+}
+
 pub(crate) fn check_queue(env: &WriteEnv, op: &Value) -> ModsResult<()> {
     let name = op["modName"].as_str().unwrap_or("");
     let fail = |s: &str| ModsError::Invalid(format!("Workshop identity conflict: {s}"));
     let owner = protect_delete(env,name,op.get("modId")).map_err(fail)?;
-    if op["kind"] == "ws-update" || (op["kind"] == "delete" && owner.is_some()) || op.get("identity").is_some() {
+    if op["kind"] == "ws-update" || (op["kind"] == "delete" && owner.is_some())
+        || (op["kind"] == "toggle" && op.get("modId").is_some()) || op.get("identity").is_some() {
         let id = owner.ok_or_else(|| fail("missing-record"))?;
         let inst = registry(env).map_err(fail)?;
         let items = scan_items(env);
@@ -311,6 +350,19 @@ mod tests {
     }
 
     #[test]
+    fn numeric_downgrade_rejected_and_legacy_same_version_allowed() {
+        let manual = json!({"version":"1.10","gbFile":"Pegasus.zip"});
+        let older = json!({"version":"1.2","gbFile":"Pegasus.zip"});
+        assert_eq!(check_source(&manual, &older), Err("downgrade"));
+        let same = json!({"version":"v1.10.0","gbFile":"Pegasus.zip"});
+        assert!(check_source(&manual, &same).is_ok());
+        let newer = json!({"version":"1.11","gbFile":"Pegasus.zip"});
+        assert!(check_source(&manual, &newer).is_ok());
+        let incomparable = json!({"version":"beta","gbFile":"Pegasus.zip"});
+        assert!(check_source(&manual, &incomparable).is_ok());
+    }
+
+    #[test]
     fn queue_stale_rejected() {
         fixture(json!({"11211":{"modName":"PegasusSkins","version":"1.0","gbFile":"Pegasus.zip"}}), |env, _| {
             let inst = registry(env).unwrap();
@@ -323,5 +375,80 @@ mod tests {
             let err = check_queue(env, &op).unwrap_err();
             assert!(format!("{err:?}").contains("stale-queue"), "{err:?}");
         });
+    }
+
+    #[test]
+    fn toggle_op_stamps_identity_and_missing_stamp_is_stale() {
+        fixture(json!({"11211":{"modName":"PegasusSkins","version":"1.0","gbFile":"Pegasus.zip"}}), |env, _| {
+            let op = toggle_op(env, 11211, "PegasusSkins", true).unwrap();
+            assert_eq!(op["modName"], "PegasusSkins");
+            assert!(op["identity"].is_object());
+            assert!(check_queue(env, &op).is_ok());
+            let missing = json!({"kind":"toggle","modName":"PegasusSkins","modId":11211,"enabled":true});
+            let err = check_queue(env, &missing).unwrap_err();
+            assert!(format!("{err:?}").contains("stale-queue"), "{err:?}");
+        });
+    }
+
+    #[test]
+    fn commit_valid_update_stores_receipt_with_fingerprint() {
+        let root = crate::testutil::unique_dir("ws-commit-identity");
+        let game = root.join("game");
+        let ctx = Ctx {
+            user_data: root.join("ud"),
+            game: Some(crate::game::GameLayout {
+                exe: game.join("test.exe"), launcher: None,
+                bin_dir: game.join("SilverPalace/Binaries/Win64"), root: game,
+            }),
+        };
+        let host = crate::host::RecordingHost::new();
+        let env = WriteEnv::with_running(&ctx, &host, &Idle);
+        let lib = scan::current_library(&ctx).unwrap();
+        let dir = lib.join("PegasusSkins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&ctx.user_data).unwrap();
+        std::fs::write(dir.join("Pegasus.pak"), b"old").unwrap();
+        let before_fp = fingerprint(&dir).unwrap();
+        let before = json!({
+            "version":"1.0",
+            "updatedAt":"2026-01-01",
+            "modName":"PegasusSkins",
+            "gbFile":"Pegasus.zip",
+            "verifiedSource":{"provider":"gamebanana","id":11211,"variant":""},
+            "verifiedFile":"Pegasus.zip",
+            "contentFingerprint":before_fp,
+        });
+        write_json_atomic(&inst_file(&ctx.user_data), &json!({"11211":before.clone()})).unwrap();
+        let inst = registry(&env).unwrap();
+        let items = scan_items(&env);
+        let item = verify(&env, &inst, "11211", &items).unwrap();
+        let expected = queue_stamp(&inst["11211"], &item.dir).unwrap();
+        let layout = env.layout().unwrap();
+        let ti = ti_env(&env, &layout).unwrap();
+        let staged = root.join("stage").join("payload");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("Pegasus.pak"), b"new").unwrap();
+        let mut receipt = before.clone();
+        receipt["version"] = json!("1.1");
+        receipt["contentFingerprint"] = fingerprint(&staged).unwrap();
+        commit(&env, &ti, 11211, &staged, receipt.clone(), Some(&expected)).unwrap();
+
+        assert_eq!(std::fs::read(dir.join("Pegasus.pak")).unwrap().as_slice(), b"new");
+        let after = registry(&env).unwrap();
+        assert_eq!(after["11211"], receipt);
+        assert_eq!(after["11211"]["contentFingerprint"], fingerprint(&dir).unwrap());
+        let backup_root = lib.join(".sp-workshop-backups");
+        let metas: Vec<_> = std::fs::read_dir(&backup_root).unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        assert_eq!(metas.len(), 1);
+        let meta: Value = serde_json::from_slice(&std::fs::read(&metas[0]).unwrap()).unwrap();
+        assert_eq!(meta["id"], json!(11211));
+        assert_eq!(meta["before"], before);
+        assert_eq!(meta["after"], receipt);
+        assert_eq!(meta["oldFingerprint"], expected["payload"]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

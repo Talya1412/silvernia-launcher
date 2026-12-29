@@ -252,11 +252,11 @@ pub fn aurora_is_link(ctx: &Ctx) -> bool {
     std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
-/// deployed root per Electron: hot mode -> AuroraMods, else SilverPalaceMods
+/// deployed root per Electron: hot mode -> AuroraMods, otherwise the active classic root
 pub fn deployed_dir(ctx: &Ctx) -> Option<PathBuf> {
     let game = ctx.game.as_ref()?;
-    let paks = game.root.join("SilverPalace").join("Content").join("Paks");
-    Some(paks.join(if hot_reload_active(ctx) { "AuroraMods" } else { "SilverPalaceMods" }))
+    let ti = crate::mods::ti::TiGame::new(&game.root);
+    Some(ti.deployed_root(hot_reload_active(ctx)))
 }
 
 fn sp_local_paks(ctx: &Ctx) -> Option<PathBuf> {
@@ -323,7 +323,8 @@ fn item_enabled(ctx: &Ctx, files: &[PathBuf], folder: &str, name: &str) -> bool 
             return true;
         }
     }
-    if !hot_reload_active(ctx) && !aurora_is_link(ctx) && folder.is_empty() {
+    let separated = ctx.game.as_ref().map(|g| crate::writes::separation::separated(&g.root)).unwrap_or(false);
+    if !separated && !hot_reload_active(ctx) && !aurora_is_link(ctx) && folder.is_empty() {
         if let Some(game) = ctx.game.as_ref() {
             let legacy = game.root.join("SilverPalace").join("Content").join("Paks").join("AuroraMods").join(name);
             if files_match_dir(files, &legacy) {

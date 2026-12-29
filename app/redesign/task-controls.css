@@ -1,0 +1,55 @@
+.silver-task-controls {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.silver-task-controls p { margin: 0; }
+.silver-task-head,
+.silver-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.silver-task-running {
+  color: var(--gold, #dbab61);
+  font-weight: 700;
+}
+.silver-task-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px 12px;
+  align-items: end;
+}
+.silver-task-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.silver-task-field span {
+  font-size: 0.86em;
+  opacity: 0.78;
+}
+.silver-task-field select,
+.silver-task-field input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.silver-task-error {
+  color: var(--danger, #ff8383);
+}
+.silver-task-note {
+  opacity: 0.78;
+  font-size: 0.92em;
+}
+.silver-task-history {
+  display: grid;
+  gap: 4px;
+  font-size: 0.9em;
+  opacity: 0.88;
+}
+.silver-task-controls [role="status"]:empty { display: none; }

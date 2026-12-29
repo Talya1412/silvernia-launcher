@@ -499,6 +499,7 @@ fn main() {
     if let Err(e) = Command::new(&target_exe)
         .args(&pass_args)
         .current_dir(&cache_dir)
+        .env("SILVERNIA_SFX_PATH", &exe_path)
         .spawn()
     {
         show_error(&format!("Failed to start SilverniaLauncher.exe: {}", e));

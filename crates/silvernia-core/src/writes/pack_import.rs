@@ -120,23 +120,37 @@ struct Entry {
 struct Source {
     path: PathBuf,
     zip: Option<zip::ZipArchive<File>>,
+    archive: Option<crate::mods::archive::Listing>,
+    temp: Option<PathBuf>,
 }
 
 impl Source {
     fn open(path: &Path) -> Result<Self> {
         safe(path)?;
-        let zip = if path.is_dir() {
-            None
-        } else {
-            check(
-                path.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("zip")),
-            )?;
-            Some(zip::ZipArchive::new(File::open(path)?)?)
-        };
+        let mut zip = None;
+        let mut archive = None;
+        if !path.is_dir() {
+            check(path.extension().is_some_and(|e| {
+                matches!(e.to_string_lossy().to_lowercase().as_str(), "zip" | "7z" | "rar")
+            }))?;
+            match crate::mods::archive::sniff_kind(path) {
+                crate::mods::archive::ArchiveKind::Zip => {
+                    zip = Some(zip::ZipArchive::new(File::open(path)?)?);
+                }
+                crate::mods::archive::ArchiveKind::SevenZ | crate::mods::archive::ArchiveKind::Rar => {
+                    let listing = crate::mods::archive::list_archive(path)
+                        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+                    check(!listing.encrypted)?;
+                    archive = Some(listing);
+                }
+                _ => check(false)?,
+            }
+        }
         Ok(Self {
             path: path.into(),
             zip,
+            archive,
+            temp: None,
         })
     }
 
@@ -177,6 +191,18 @@ impl Source {
                     f.is_dir(),
                 )?;
             }
+        } else if let Some(listing) = &self.archive {
+            check(listing.entries.len() <= 20000)?;
+            for (i, f) in listing.entries.iter().enumerate() {
+                let name = f.rel.as_str();
+                check(!name.contains('\0'))?;
+                add(
+                    name.strip_suffix(['/', '\\']).unwrap_or(name).into(),
+                    i,
+                    f.size,
+                    f.dir,
+                )?;
+            }
         } else {
             let mut dirs = vec![self.path.clone()];
             while let Some(dir) = dirs.pop() {
@@ -206,8 +232,35 @@ impl Source {
         Ok(entries)
     }
 
+    fn temp_root(&mut self) -> Result<PathBuf> {
+        if self.temp.is_none() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "sln-pack-import-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir(&dir)?;
+            safe(&dir)?;
+            self.temp = Some(dir);
+        }
+        Ok(self.temp.as_ref().unwrap().clone())
+    }
+
     fn read(&mut self, e: &Entry) -> Result<Box<dyn Read + '_>> {
-        if let Some(zip) = &mut self.zip {
+        if self.archive.is_some() {
+            let root = self.temp_root()?;
+            let p = root.join(format!("entry-{}", e.index));
+            crate::mods::archive::extract_one(&self.path, &e.path, &p)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            safe(&p)?;
+            let f = File::open(&p)?;
+            let m = f.metadata()?;
+            check(m.is_file() && m.len() == e.size)?;
+            Ok(Box::new(f))
+        } else if let Some(zip) = &mut self.zip {
             let f = zip.by_index(e.index)?;
             check(relative(f.name())? == e.path && f.size() == e.size && f.is_file())?;
             Ok(Box::new(f))
@@ -246,6 +299,57 @@ impl Source {
         }
         check(n == e.size && n > 0)?;
         Ok(hash.finalize().to_vec())
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.temp {
+            if safe(dir).is_ok() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod archive_source_tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn invalid_archives_and_duplicate_entries_fail_closed() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "pack-invalid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let _guard = Temp(root.clone());
+        for ext in ["zip", "7z", "rar"] {
+            let path = root.join(format!("bad.{ext}"));
+            fs::write(&path, b"not an archive")?;
+            assert!(Source::open(&path).is_err(), "{ext}");
+        }
+        let path = root.join("dup.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path)?);
+        for name in ["a.pak", "A.pak"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+            zip.write_all(b"data")?;
+        }
+        zip.finish()?;
+        assert!(Source::open(&path)?.files().is_err());
+        assert!(Source::open(&root.join("missing.zip")).is_err());
+        Ok(())
     }
 }
 
@@ -505,7 +609,7 @@ fn dispatch(env: &WriteEnv, req: &Value) -> Result<Value> {
                     filters: if folder {
                         vec![]
                     } else {
-                        vec![("ZIP".into(), vec!["zip".into()])]
+                        vec![("ZIP / 7Z".into(), vec!["zip".into(), "7z".into()])]
                     },
                     ..Default::default()
                 })

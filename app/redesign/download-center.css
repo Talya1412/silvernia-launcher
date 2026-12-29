@@ -42,3 +42,40 @@
 .sp-dc button:hover:not(:disabled) { background: rgb(216 179 106 / 22%); }
 .sp-dc button:disabled, .sp-dc-add:disabled { opacity: .6; cursor: default; }
 .sp-dc :focus-visible, .sp-dc-add:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.sp-dc-active { align-items: flex-start; }
+.sp-dc-file {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.sp-dc-progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  margin-top: 7px;
+  accent-color: var(--gold);
+}
+.sp-dc-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.sp-dc-limit {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.sp-dc-limit select {
+  max-width: 116px;
+  color: var(--gold);
+  background: rgb(21 17 16 / 92%);
+  border: 1px solid rgb(216 179 106 / 35%);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+}
+.sp-dc-limit select:disabled { opacity: .6; }

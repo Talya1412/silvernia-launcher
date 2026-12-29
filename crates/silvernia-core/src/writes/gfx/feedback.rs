@@ -110,6 +110,184 @@ pub fn feedback_status_entries(game_root: &Path, status: &Value) -> PR<[(&'stati
     Ok([("toolbox-status.json", encode(&toolbox)?), ("pak-status.json", encode(&pak)?)])
 }
 
+fn redacted_loader_path(game_root: &Path, bin_dir: &Path, target: &Path) -> String {
+    let bases: [(&Path, &str); 2] = [(bin_dir, "<game-bin>"), (game_root, "<game>")];
+    for (base, prefix) in bases {
+        if let Ok(rel) = target.strip_prefix(base) {
+            let parts: Vec<String> = rel.components().filter_map(|c| match c {
+                std::path::Component::Normal(part) => Some(part.to_string_lossy().to_string()),
+                _ => None,
+            }).collect();
+            return if parts.is_empty() { prefix.to_string() } else { format!("{}/{}", prefix, parts.join("/")) };
+        }
+    }
+    "<external>".to_string()
+}
+
+fn project_loader_file(game_root: &Path, bin_dir: &Path, target: &Path, state: &str, sha256: Option<&str>) -> Value {
+    let state = match state {
+        "current" | "old" | "foreign" | "missing" | "unsafe" | "unreadable" | "not-scanned" | "present-uncompared" => state,
+        _ => "unknown",
+    };
+    let sha256 = sha256.filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    json!({
+        "file": redacted_loader_path(game_root, bin_dir, target),
+        "state": state,
+        "sha256": sha256,
+    })
+}
+
+fn pinned_loader_hash(rel: &str) -> &'static str {
+    include_str!("../../../../../tools/silver-manifest.sha256")
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .find_map(|(hash, name)| (name == rel).then_some(hash))
+        .unwrap_or("")
+}
+
+fn loader_reference_available(resources: &Path, rel: &str, auto_reload: bool) -> bool {
+    if auto_reload && rel == crate::writes::loader::GE {
+        return false;
+    }
+    let (path, key) = if auto_reload && !rel.ends_with(".cfg") {
+        let embedded = match rel {
+            "dbghelp.dll" => "dbghelp-wrapper.dll",
+            "Everlight/Everlight.asi" => "everlight-hot.asi",
+            _ => return false,
+        };
+        (resources.join("embedded").join(embedded), format!("embedded/{embedded}"))
+    } else {
+        (crate::writes::loader::kt(resources, rel), format!("mod-loader/{rel}"))
+    };
+    let pin = pinned_loader_hash(&key);
+    !pin.is_empty() && path.is_file() && crate::status::sha256_file(&path) == pin
+}
+
+fn loader_target_state(target: &Path, rel: &str, resources: Option<&Path>, auto_reload: bool, scan_content: bool) -> (&'static str, Option<String>) {
+    if crate::mods::has_reparse_ancestor_or_target(target) {
+        return ("unsafe", None);
+    }
+    let metadata = match std::fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ("missing", None),
+        Err(_) => return ("unreadable", None),
+    };
+    if !metadata.file_type().is_file() {
+        return ("unsafe", None);
+    }
+    if !scan_content {
+        return ("not-scanned", None);
+    }
+    let Some(hash) = crate::writes::loader::ai_hash(target) else {
+        return ("unreadable", None);
+    };
+    let comparable = resources.is_some_and(|root| loader_reference_available(root, rel, auto_reload));
+    let state = if comparable {
+        crate::writes::loader::er(rel, target, resources.unwrap(), auto_reload)
+    } else {
+        "present-uncompared"
+    };
+    (state, Some(hash))
+}
+
+fn loader_resources_root() -> Option<PathBuf> {
+    let base = crate::status::resources_dir()?;
+    if base.join("silver").join("mod-loader").is_dir() { Some(base.join("silver")) } else { Some(base) }
+}
+
+/// Read-only, privacy-projected mod-loader facts for the feedback archive.
+/// The interactive loader-health IPC is deliberately not reused here: its
+/// non-repair preview records scan state for a later repair, so calling it
+/// from export would mutate launcher state. This report therefore exposes
+/// observations only and intentionally no overall healthy/repairable verdict.
+pub fn mod_loader_report(game_root: &Path, bin_dir: &Path, status: &Value, running: bool) -> Value {
+    let status_running = status.get("running").and_then(Value::as_bool);
+    let running = running || status_running.unwrap_or(true);
+    let expected_bin = crate::mods::everlight::bin_dir(game_root);
+    let layout_valid = bin_dir == expected_bin.as_path();
+    let junctioned = crate::mods::has_reparse_ancestor_or_target(game_root)
+        || crate::mods::has_reparse_ancestor_or_target(bin_dir);
+    let auto_reload = crate::writes::loader::ve(bin_dir);
+    let hot_record = crate::deploy::ye_hot_reload(game_root);
+    let scan_content = layout_valid && !junctioned && !running;
+    let resources = loader_resources_root();
+    let mut files = Vec::new();
+    for (rel, target) in crate::writes::loader::ka(game_root, bin_dir, auto_reload) {
+        let (state, hash) = loader_target_state(&target, &rel, resources.as_deref(), auto_reload, scan_content);
+        files.push(project_loader_file(game_root, bin_dir, &target, state, hash.as_deref()));
+    }
+    let fixed_path = |rel: &str| {
+        let mut path = bin_dir.to_path_buf();
+        for part in rel.split('/') {
+            path.push(part);
+        }
+        path
+    };
+    let hi_targets_safe = crate::writes::loader::RN.iter().all(|(_, target, _)| {
+        let mapped = if auto_reload { crate::writes::loader::zt(target) } else { target.to_string() };
+        !crate::mods::has_reparse_ancestor_or_target(&fixed_path(&mapped))
+    });
+    let verification_failures = if scan_content && hi_targets_safe {
+        Value::Array(crate::writes::loader::hi_scan(bin_dir).iter()
+            .map(|path| json!(redacted_loader_path(game_root, bin_dir, path)))
+            .collect())
+    } else {
+        Value::Null
+    };
+    let marker_dir = bin_dir.join(if auto_reload { "ModLoader" } else { "Everlight" });
+    let dlss5 = match status.get("dlss5").and_then(Value::as_str) {
+        Some(state @ ("none" | "installed" | "uninstalling" | "broken" | "interrupted")) => json!(state),
+        _ => Value::Null,
+    };
+    json!({
+        "schemaVersion": 1,
+        "reportType": "silvernia-mod-loader",
+        "scanLimited": true,
+        "limitations": [
+            "interactive loader health is not used because its preview cache is mutable",
+            "no overall healthy or repairable verdict is inferred",
+            "absolute paths, file contents, tokens and login material are not included"
+        ],
+        "contentScan": if running {
+            "skipped-running-game"
+        } else if !layout_valid {
+            "skipped-stale-layout"
+        } else if junctioned {
+            "skipped-junction-or-symlink"
+        } else {
+            "performed"
+        },
+        "running": running,
+        "toolbox": {
+            "running": status_running,
+            "dlss5": dlss5
+        },
+        "loader": {
+            "mode": if auto_reload { "AutoReload" } else if hot_record { "HotReload" } else { "Everlight" },
+            "autoReloadMarker": auto_reload,
+            "hotReloadRecord": hot_record,
+            "installMarker": crate::writes::loader::za_marker_kind(&marker_dir),
+            "payloadComparisonResources": if resources.is_some() { "located" } else { "unavailable" }
+        },
+        "files": files,
+        "payloadVerification": if !scan_content {
+            "skipped"
+        } else if !hi_targets_safe {
+            "skipped-unsafe-path"
+        } else {
+            "performed"
+        },
+        "payloadVerificationFailures": verification_failures
+    })
+}
+
+pub fn mod_loader_report_entry(game_root: &Path, bin_dir: &Path, status: &Value, running: bool) -> PR<(&'static str, Vec<u8>)> {
+    let report = mod_loader_report(game_root, bin_dir, status, running);
+    serde_json::to_vec_pretty(&report)
+        .map(|bytes| ("mod-loader-report.txt", bytes))
+        .map_err(|e| P::new("io", e.to_string(), e.to_string()))
+}
+
 /// Only collect files after a successful Save As selection.
 pub fn with_save_choice<T>(
     host: &dyn crate::host::Host,
@@ -517,6 +695,7 @@ pub fn collect_archived_logs(toolbox_root: &Path) -> Vec<(PathBuf, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn sanitize_status_for_feedback_strips_absolute_game_and_launcher_paths() {
@@ -531,6 +710,24 @@ mod tests {
         assert!(out["game"].get("extra").is_none(), "extra fields stripped");
         assert_eq!(out["launcher"]["exe"], json!("<launcher>/Launcher.exe"));
         assert_eq!(out["version"], json!("1.7"), "unrelated keys preserved");
+    }
+
+    #[test]
+    fn loader_file_projection_redacts_user_paths() {
+        let root = Path::new(r"C:\Users\Alice\login-token\SilverPalace");
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+        let target = bin.join("Everlight").join("Everlight.asi");
+        let projected = project_loader_file(root, &bin, &target, "current", Some("abc123"));
+        let text = serde_json::to_string(&projected).unwrap();
+        assert_eq!(projected["file"], json!("<game-bin>/Everlight/Everlight.asi"));
+        assert!(!text.contains("Alice"));
+        assert!(!text.contains("login-token"));
+        assert!(!text.contains(r"C:\Users"));
+
+        let outside = Path::new(r"D:\secret-login\Everlight.asi");
+        let external = project_loader_file(root, &bin, outside, "foreign", None);
+        assert_eq!(external["file"], json!("<external>"));
+        assert!(!serde_json::to_string(&external).unwrap().contains("secret-login"));
     }
 
     #[test]

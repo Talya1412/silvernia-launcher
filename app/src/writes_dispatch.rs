@@ -92,7 +92,8 @@ fn export_feedback_channel(env: &engine::WriteEnv, ctx: &Ctx, host: &dyn silvern
         // A cancelled native dialog must not inspect logs, migrate modules or create an archive.
         let paths = orch::GfxPaths::for_user_data(&ctx.user_data);
         let status = silvernia_core::status::toolbox_status(ctx, true);
-        let extra = feedback::feedback_status_entries(&game.root, &status)?;
+        let mut extra = Vec::from(feedback::feedback_status_entries(&game.root, &status)?);
+        extra.push(feedback::mod_loader_report_entry(&game.root, &game.bin_dir, &status, env.game_running())?);
         let saved_dir = game.root.join("SilverPalace").join("Saved");
         let local_app = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
         let executable = std::env::current_exe().ok();

@@ -17,6 +17,11 @@ function LoaderHealth$ember({ disabled, running, ask }) {
     marker: t('Kiểm tra dấu cài đặt. Không thể xác nhận chủ sở hữu.', 'Check installation markers. Ownership is unclear.', '无法确认来源，请检查安装标记。'),
     missing: t('Thiếu tệp. Khôi phục từ bản đi kèm.', 'Missing file. Restore from the bundle.', '文件缺失，请从内置资源恢复。'),
     old: t('Bản cũ đã xác minh. Có thể cập nhật.', 'Known older file. Update available.', '已识别旧文件，可更新。'),
+    damaged: t('Tệp do launcher cài nhưng đã hỏng. Có thể khôi phục sau sao lưu.', 'Launcher-owned file is damaged. It can be restored after backup.', '启动器安装的文件已损坏，可在备份后恢复。'),
+    'wrong-folder': t('Sai thư mục game hoặc thư mục mod. Chọn lại đúng thư mục Silver Palace.', 'Wrong game or mod folder. Select the correct Silver Palace folder.', '游戏或模组目录错误，请重新选择正确的 Silver Palace 目录。'),
+    starting: t('Game đang khởi động. Chờ bộ nạp hoàn tất rồi kiểm tra lại.', 'The game is still starting. Wait for the loader to finish, then refresh.', '游戏仍在启动，请等待加载器完成后刷新。'),
+    'missing-engine': t('Thiếu hoặc chưa nạp được engine nạp nóng. Thoát game rồi sửa.', 'The hot-reload engine is missing or did not load. Exit the game before repair.', '热重载引擎缺失或未加载，请先退出游戏再修复。'),
+    'stale-log': t('Nhật ký bộ nạp cũ hoặc không khớp phiên hiện tại. Kiểm tra lại sau khi game khởi động xong.', 'The loader log is stale or does not match this session. Refresh after startup finishes.', '加载器日志已过期或与当前会话不符，请在启动完成后刷新。'),
     foreign: t('Tệp lạ hoặc đã sửa. Kiểm tra bản cài ngoài.', 'Unknown or modified. Review external installations.', '未知或修改过的文件，请检查外部安装。'),
     payload: t('Kiểm tra hoặc cài lại launcher.', 'Verify or reinstall the launcher payload.', '请验证或重装启动器资源。'),
     hot: t('Kiểm tra HotReload trong cài đặt mod.', 'Review HotReload in mod settings.', '请在模组设置中检查热重载。'),
@@ -37,7 +42,7 @@ function LoaderHealth$ember({ disabled, running, ask }) {
     try {
       if (repair && await ask({
         tone: 'warn', title: fix, confirm: fix, cancel: t('Hủy', 'Cancel', '取消'),
-        body: t('Sao lưu rồi chỉ sửa tệp thiếu hoặc bản cũ đã xác minh:', 'Back up, then restore only missing or verified old files:', '先备份，再仅恢复缺失或确认过的旧文件：') + '\n' + data.root,
+        body: t('Sao lưu rồi chỉ sửa tệp thiếu, bản cũ đã xác minh hoặc tệp hỏng do launcher cài:', 'Back up, then restore only missing, verified old, or launcher-owned damaged files:', '先备份，再仅恢复缺失、确认过的旧文件或启动器安装的损坏文件：') + '\n' + data.root,
       }) !== 'confirm') return;
       if (request !== generation.current) return;
       const result = await window.__TAURI__.core.invoke('ipc', {

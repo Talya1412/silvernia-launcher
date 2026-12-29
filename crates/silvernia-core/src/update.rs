@@ -1,5 +1,8 @@
 use serde_json::{json, Value};
 
+#[path = "update_delta.rs"]
+mod update_delta;
+
 pub const SU_REPO: &str = "Talya1412/silvernia-launcher";
 
 /// `_suState` — in-memory update session state (main_full.cjs @1670050).
@@ -301,6 +304,32 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
     } else {
         String::new()
     };
+    let mut delta_url = String::new();
+    let mut delta_name = String::new();
+    let mut delta_size = 0u64;
+    let mut delta_sha = String::new();
+    let mut delta_from = String::new();
+    if available {
+        let wanted = update_delta::asset_name(current_version, latest_version);
+        if let Some(asset) = assets.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&wanted))) {
+            let digest = asset.get("digest").and_then(|x| x.as_str()).unwrap_or("");
+            let dm = regex::Regex::new(r"(?i)^sha256:([0-9a-f]{64})$").unwrap();
+            if let Some(c) = dm.captures(digest) {
+                if let Some(raw_url) = asset.get("browser_download_url").and_then(|x| x.as_str()) {
+                    if let Ok(url) = assert_https_host(raw_url) {
+                        let size = asset.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+                        if size > 0 && size <= 256 * 1024 * 1024 {
+                            delta_url = url;
+                            delta_name = wanted;
+                            delta_size = size;
+                            delta_sha = c[1].to_lowercase();
+                            delta_from = current_version.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
     let release_url = match rel.get("html_url").and_then(|x| x.as_str()) {
         Some(u) => assert_https_host(u).unwrap_or_else(|_| format!("https://github.com/{}/releases", SU_REPO)),
         None => format!("https://github.com/{}/releases", SU_REPO),
@@ -320,6 +349,11 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
         "downloadUrl": download_url,
         "releaseUrl": release_url,
         "expectedSha": expected_sha,
+        "deltaUrl": delta_url,
+        "deltaName": delta_name,
+        "deltaSize": delta_size,
+        "deltaSha256": delta_sha,
+        "deltaFromVersion": delta_from,
         "notes": rel.get("body").and_then(|x| x.as_str()).unwrap_or("").chars().take(8000).collect::<String>(),
         "publishedAt": rel.get("published_at").and_then(|x| x.as_str()).unwrap_or(""),
         "ready": ready,
@@ -422,6 +456,51 @@ pub fn app_update_download_with(
     }
     std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
     let target = stage.join(asset_name);
+    if is_symlink_or_reparse(&target) {
+        return Err("Refusing to write update binary through symlink.".into());
+    }
+    if target.exists() {
+        let mut reusable = false;
+        if !expected_sha.is_empty() {
+            if let Ok(md) = std::fs::metadata(&target) {
+                let strict_size = info.get("assetSize").and_then(|x| x.as_u64()).map_or(true, |n| n == 0 || n == md.len());
+                if md.is_file()
+                    && md.len() >= min_bytes
+                    && strict_size
+                    && crate::status::sha256_file_strict(&target).is_ok_and(|sha| sha == expected_sha)
+                {
+                    reusable = true;
+                }
+            }
+        }
+        if reusable {
+            on_progress(json!({"pct": 100, "bytes": 0, "total": 0, "version": latest_ver}));
+            return Ok(json!({
+                "ready": true,
+                "path": target.to_string_lossy(),
+                "version": latest_ver,
+                "sha256": expected_sha,
+                "verified": true,
+            }));
+        }
+        return Err("Staged update file already exists; refusing to overwrite.".into());
+    }
+    if crate::game::game_running() {
+        return Err("Close the game before updating the launcher.".into());
+    }
+    match update_delta::try_download_and_apply(
+        info,
+        stage,
+        &target,
+        &expected_sha,
+        min_bytes,
+        allow_loopback,
+        &mut on_progress,
+    ) {
+        Ok(Some(v)) => return Ok(v),
+        Ok(None) => {}
+        Err(e) => return Err(e),
+    }
     let part = {
         // Unpredictable pid-nanos part name: the previous fixed `<target>.part`
         // path was pre-plantable as a symlink redirecting the download write.
@@ -510,9 +589,14 @@ pub fn app_update_download_with(
             return Err("Refusing to write update binary through symlink.".into());
         }
         if target.exists() {
-            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::remove_file(&part);
+            return Err("Staged update file already exists; refusing to overwrite.".into());
         }
-        std::fs::rename(&part, &target).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::hard_link(&part, &target) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("Could not stage update without overwriting: {}", e));
+        }
+        let _ = std::fs::remove_file(&part);
         on_progress(json!({"pct": 100, "bytes": got, "total": got, "version": latest_ver}));
         Ok(json!({
             "ready": true,
@@ -632,6 +716,9 @@ pub fn app_update_apply_with(
 
 /// `silver:app-update-apply` — reads the staged path from `_suState`.
 pub fn app_update_apply(host: &dyn crate::host::Host) -> Value {
+    if crate::game::game_running() {
+        return crate::writes::err_vi("Close the game before applying the launcher update.");
+    }
     let staged = su_state().lock().ok().and_then(|g| {
         let info = g.checked_release()?;
         (!g.downloading && info["latestVersion"] == g.downloaded_ver

@@ -23,6 +23,10 @@ pub mod voice;
 pub mod assistant;
 pub mod camera;
 pub mod ownership;
+pub mod modulus;
+pub mod tasks;
+pub mod separation;
+pub mod restore_mod;
 pub mod review;
 pub mod pack_import;
 

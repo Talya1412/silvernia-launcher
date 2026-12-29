@@ -1031,7 +1031,10 @@ pub fn workshop_toggle(env: &WriteEnv, args: &Value) -> Value {
         let op = if kind == "extra" && !extra_id.is_empty() {
             json!({"kind": "extra-toggle", "modId": mod_id, "extraId": extra_id, "modName": mod_name, "enabled": enabled})
         } else {
-            json!({"kind": "toggle", "modId": mod_id, "modName": mod_name, "enabled": enabled})
+            match identity::toggle_op(env, mod_id, &mod_name, enabled) {
+                Ok(op) => op,
+                Err(reason) => return identity::blocked(reason),
+            }
         };
         return match queuex::enqueue(&env.user_data, op, &env.clock) {
             Ok(queue) => json!({
@@ -1912,13 +1915,8 @@ pub fn extra_mods_delete(env: &WriteEnv, args: &Value) -> Value {
 /// active deployed pak root: hot reload swaps SilverPalaceMods <-> AuroraMods
 /// (everlight hot_toggle); fall back to the normal root when state is unreadable.
 pub fn deployed_root(layout: &GameLayout2) -> std::path::PathBuf {
-    let paks = layout.paks_dir();
     let hot = crate::mods::everlight::hot_enabled(&layout.root).unwrap_or(false);
-    if hot {
-        paks.join(crate::mods::everlight::PAKS_AURORA)
-    } else {
-        paks.join(crate::mods::everlight::PAKS_NORMAL)
-    }
+    crate::mods::ti::TiGame::new(&layout.root).deployed_root(hot)
 }
 
 /// Electron probes write access on the mod's deployed dir before any write action
@@ -2006,12 +2004,13 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
         // root where the mod actually is, falling back to the active deployed root.
         let paks = layout.paks_dir();
         let dep = deployed_root(&layout);
+        let separated = crate::writes::separation::separated(&layout.root);
         let other = if dep.ends_with(crate::mods::everlight::PAKS_AURORA) {
             paks.join(crate::mods::everlight::PAKS_NORMAL)
         } else {
             paks.join(crate::mods::everlight::PAKS_AURORA)
         };
-        let actual_root = if other.join(name).is_dir() && !dep.join(name).is_dir() { other } else { dep };
+        let actual_root = if !separated && other.join(name).is_dir() && !dep.join(name).is_dir() { other } else { dep };
         let target = actual_root.join(name);
         let probe_dir = if target.is_dir() { target.clone() } else { actual_root };
         if probe_dir.is_dir() && !probe_writable(&probe_dir) {
@@ -2027,7 +2026,7 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     let hot = ti.hot();
     // lB hot->normal mode migration: runs on the dispatch whenever not in hot
     // mode (Electron: `!E && !M && await lB(Q, h, C)` ahead of most actions).
-    if !hot {
+    if !hot && !crate::writes::separation::separated(&layout.root) {
         let paks = layout.root.join("SilverPalace").join("Content").join("Paks");
         let aurora = paks.join(crate::mods::ti::PAKS_AURORA);
         let deployed = ti.deployed_root();

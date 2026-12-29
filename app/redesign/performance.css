@@ -1,3 +1,7 @@
+.app.silver-mode {
+  overflow-x: clip;
+}
+
 /* Only the moving Home wallpaper needs a persistent transform hint.
    Keep the original image sizing, subpage zoom and filter intact. */
 .sp-scenery .scenery:is(.is-static, .is-subpage) .scenery-media {

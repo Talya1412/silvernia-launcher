@@ -408,6 +408,11 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
                 | "silver:assistant"
                 | "silver:mod-review"
                 | "silver:ownership"
+                | "silver:modulus"
+                | "silver:tasks"
+                | "silver:separation"
+                | "silver:transfer"
+                | "silver:restore-mod"
                 | "silver:pack-import"
                 | "silver:loader-health"
                 | "silver:loader-repair"
@@ -430,6 +435,11 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
                 "silver:assistant" => writes::assistant::assistant(&env, &a0),
                 "silver:mod-review" => writes::review::review(&env, &a0),
                 "silver:ownership" => writes::ownership::ownership(&env),
+                "silver:modulus" => writes::modulus::modulus(&env, &a0),
+                "silver:tasks" => writes::tasks::tasks(&env, &a0),
+                "silver:separation" => writes::separation::separation(&env, &a0),
+                "silver:transfer" => writes::wsinstall::transfer(&a0),
+                "silver:restore-mod" => writes::restore_mod::restore_mod(&env, &a0),
                 "silver:pack-import" => writes::pack_import::pack_import(&env, &a0),
                 "silver:loader-health" => writes::loader::loader_health(&env, false),
                 "silver:loader-repair" => writes::loader::loader_health(&env, true),

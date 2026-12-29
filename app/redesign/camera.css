@@ -15,6 +15,15 @@
   gap: 8px;
 }
 .sn-camera small { line-height: 1.6; opacity: .85; }
+.sn-camera .sn-camera-nav {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(150 150 150 / 18%);
+  font-size: 12px;
+  letter-spacing: .04em;
+  opacity: .8;
+}
 .sn-camera :is(button, select) {
   justify-self: start;
   color: inherit;

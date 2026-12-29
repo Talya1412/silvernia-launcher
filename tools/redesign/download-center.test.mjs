@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { downloadCenter, spDownloadQueue, spDownloadScope } from './download-center.mjs';
+import {
+  downloadCenter, spDownloadQueue, spDownloadScope, spFormatBytes, spTransferPollNext, spTransferSnapshot
+} from './download-center.mjs';
 
 const bundle = new URL('../../target/redesign-fixture/index-BKBZt0e8.js', import.meta.url);
 const source = existsSync(bundle) && readFileSync(bundle, 'utf8');
@@ -22,7 +24,7 @@ function fixture() {
   return { io, memory, calls, q: spDownloadQueue(key, io) };
 }
 
-test('preview.3 hooks are exact-once across LF/CRLF; existing download controls remain', integration, () => {
+test('preview.4 hooks are exact-once across LF/CRLF; existing download controls remain', integration, () => {
   for (const eol of ['\n', '\r\n']) {
     const input = source.replace(/\r?\n/g, eol);
     const out = downloadCenter(input);
@@ -30,9 +32,32 @@ test('preview.3 hooks are exact-once across LF/CRLF; existing download controls 
     assert.ok(out.includes('jsxRuntimeExports.jsx(spDownloads.Add,'));
     assert.ok(out.includes('onClick: () => void installWorkshopMod(mod, autoEnable)'));
     assert.ok(out.includes('function DownloadManager({ game: game2, root, close })'));
+    assert.ok(out.includes("channel: 'silver:transfer', args: [args]"));
+    assert.ok(out.includes('void queue.resumeTransfer();'));
+    assert.ok(out.includes('spTransferPollNext(ticks, seen, missing)'));
     assert.throws(() => downloadCenter(out), /anchor drift/);
   }
   assert.throws(() => downloadCenter(source + '\nasync function installWorkshopMod(mod, autoEnable = useWorkshop.getState().autoEnable) {'), /anchor drift/);
+});
+
+test('transfer snapshot is closed to the numeric IPC contract; byte formatting and polling stay bounded', () => {
+  const raw = {
+    ok: true, active: true, modId: 7, bytes: 512, total: 2048, speedBps: 128,
+    paused: true, limitKib: 512, secret: 'token', url: 'https://invalid.example'
+  };
+  assert.deepEqual(spTransferSnapshot(raw, 7), {
+    active: true, modId: 7, bytes: 512, total: 2048, speedBps: 128, paused: true, limitKib: 512
+  });
+  assert.equal(spTransferSnapshot(raw, 8), null);
+  assert.equal(spTransferSnapshot({ ...raw, bytes: -1, speedBps: Number.NaN }, 7).bytes, null);
+  assert.equal(spFormatBytes(0), '0 B');
+  assert.equal(spFormatBytes(1536), '1.5 KiB');
+  assert.equal(spFormatBytes(512 * 1024), '512 KiB');
+  assert.equal(spFormatBytes(-1), '');
+  assert.equal(spTransferPollNext(1, false, 0), 750);
+  assert.equal(spTransferPollNext(480, true, 0), 750);
+  assert.equal(spTransferPollNext(4, true, 3), 0);
+  assert.equal(spTransferPollNext(90, false, 90), 0);
 });
 
 test('scoped startup is read only; interrupted active item requires explicit retry', async () => {
@@ -138,6 +163,77 @@ test('changed catalog, failed IPC, external, queued and warning results; retry a
   assert.equal(q.read().waiting.length, 50);
   await q.start();
   assert.equal(spDownloadQueue(key, io).read().history.length, 20);
+});
+
+test('byte transfer controls use the direct contract; cancel stops the queue without leaking raw IPC', async () => {
+  const { q, io, calls } = fixture();
+  const sent = [];
+  let finish;
+  io.install = async m => {
+    calls.push(m.id);
+    await new Promise(resolve => { finish = resolve; });
+    throw Error('canceled-secret-path');
+  };
+  io.transfer = async args => {
+    sent.push(args);
+    return {
+      ok: true, active: args.action !== 'cancel', modId: args.modId,
+      bytes: 128, total: 1024, speedBps: 64,
+      paused: args.action === 'pause', limitKib: args.limitKib || 0,
+      error: 'secret-path'
+    };
+  };
+  q.add(item(1)); q.add(item(2));
+  const run = q.start();
+  for (let i = 0; !finish && i < 5; ++i) await tick();
+  assert.equal(typeof finish, 'function');
+  assert.equal(q.read().active.id, 1);
+  const paused = await q.pauseTransfer();
+  assert.deepEqual(sent[0], { action: 'pause', modId: 1 });
+  assert.equal(paused.ok, true);
+  assert.equal(paused.error, undefined);
+  assert.equal(q.read().transferPaused, true);
+  assert.ok(!JSON.stringify(q.read()).includes('secret-path'));
+  const limited = await q.setLimit(512);
+  assert.deepEqual(sent[1], { action: 'limit', modId: 1, limitKib: 512 });
+  assert.equal(limited.limitKib, 512);
+  assert.equal((await q.setLimit(123)).ok, false);
+  assert.equal(sent.length, 2);
+  const cancelPromise = q.cancelActive();
+  assert.equal(q.read().running, false);
+  const canceled = await cancelPromise;
+  assert.deepEqual(sent[2], { action: 'cancel', modId: 1 });
+  assert.equal(canceled.error, undefined);
+  finish();
+  await run;
+  assert.deepEqual(calls, [1]);
+  assert.equal(q.read().history[0].state, 'canceled');
+  assert.deepEqual(q.read().waiting.map(m => m.id), [2]);
+  assert.equal(q.read().running, false);
+});
+
+test('byte resume is explicit, validated and clears only after backend confirmation', async () => {
+  const { q, io } = fixture();
+  const sent = [];
+  io.install = () => new Promise(() => {});
+  io.transfer = async args => {
+    sent.push(args);
+    return {
+      ok: true, active: true, modId: args.modId, bytes: 0, total: 0,
+      speedBps: 0, paused: args.action !== 'resume', limitKib: 0
+    };
+  };
+  q.add(item(1));
+  void q.start();
+  await tick();
+  assert.equal((await q.resumeTransfer()).ok, false);
+  assert.deepEqual(sent, []);
+  await q.pauseTransfer();
+  assert.equal(q.read().transferPaused, true);
+  const resumed = await q.resumeTransfer();
+  assert.deepEqual(sent.map(args => args.action), ['pause', 'resume']);
+  assert.equal(resumed.paused, false);
+  assert.equal(q.read().transferPaused, false);
 });
 
 test('injected action retains busy cleanup and ignores stale game UI updates', integration, async () => {

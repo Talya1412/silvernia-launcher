@@ -148,6 +148,28 @@ fn oo(resources: &Path, rel: &str) -> Option<Vec<u8>> {
 /// `er` — classify a verification target: current / old / foreign.
 pub fn er(rel: &str, target: &Path, resources: &Path, hot: bool) -> &'static str {
     let Some(n) = ai_hash(target) else { return "foreign" };
+    if rel == GE && !hot {
+        if let Some((root, bin)) = crate::mods::everlight::classic_root_bin_for_sig(target) {
+            if crate::writes::separation::separated(&root) {
+                let verified = crate::mods::everlight::separated_verified(&root, &bin);
+                let exact = std::fs::read(kt(resources, rel)).ok()
+                    .zip(std::fs::read(target).ok())
+                    .map(|(classic, candidate)| {
+                        crate::mods::everlight::silvernia_sig_matches(&classic, &candidate)
+                    })
+                    .unwrap_or(false);
+                return if verified && exact { "current" } else { "foreign" };
+            }
+        }
+    }
+    if rel == GE && hot {
+        let expected = RN
+            .iter()
+            .find(|(_, t, _)| *t == GE)
+            .map(|(_, _, s)| *s)
+            .unwrap_or("");
+        return if n == expected { "current" } else { "foreign" };
+    }
     if hot && !rel.ends_with(".cfg") {
         return match oo(resources, rel) {
             Some(s) if n == sha256_bytes(&s) => "current",
@@ -169,7 +191,15 @@ pub fn er(rel: &str, target: &Path, resources: &Path, hot: bool) -> &'static str
 pub fn sa(root: &Path, bin_dir: &Path, resources: &Path) -> bool {
     let hot = ve(bin_dir);
     for (rel, target) in ka(root, bin_dir, hot) {
-        if rel == GE {
+        if rel == GE && hot {
+            let expected = RN
+                .iter()
+                .find(|(_, t, _)| *t == GE)
+                .map(|(_, _, s)| *s)
+                .unwrap_or("");
+            if ai_hash(&target).as_deref() != Some(expected) {
+                return false;
+            }
             continue;
         }
         if !target.is_file() || er(&rel, &target, resources, hot) != "current" {
@@ -350,7 +380,7 @@ pub struct LoaderScan {
 /// repair. Repair io errors propagate like Electron's rethrow.
 pub fn ts_scan(root: &Path, bin_dir: &Path, resources: &Path) -> Result<LoaderScan, String> {
     let hot = ve(bin_dir);
-    if !hot {
+    if !hot || crate::writes::separation::separated(root) {
         return ts_scan_classic(root, bin_dir, resources);
     }
     let ye = crate::deploy::ye_hot_reload(root);
@@ -424,8 +454,28 @@ fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> Result<Load
     if ye {
         foreign.extend(hi_scan(bin_dir));
     }
+    let separated = crate::writes::separation::separated(root);
+    let verified_classic = crate::mods::everlight::separated_verified(root, bin_dir);
     for (rel, target) in ka(root, bin_dir, false) {
-        if ye && rel == GE {
+        if ye && rel == GE && !separated {
+            continue;
+        }
+        if separated {
+            let exact_sig = rel == GE
+                && verified_classic
+                && target.is_file()
+                && std::fs::read(kt(resources, &rel)).ok()
+                    .zip(std::fs::read(&target).ok())
+                    .map(|(classic, candidate)| {
+                        crate::mods::everlight::silvernia_sig_matches(&classic, &candidate)
+                    })
+                    .unwrap_or(false);
+            if exact_sig {
+                continue;
+            }
+            if rel == GE || !target.exists() || er(&rel, &target, resources, false) != "current" {
+                foreign.push(target);
+            }
             continue;
         }
         if !target.exists() {
@@ -439,7 +489,8 @@ fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> Result<Load
         }
     }
     if !foreign.is_empty() {
-        return Ok(LoaderScan { state: "changed".to_string(), files: foreign });
+        let state = if separated { "separated-conflict" } else { "changed" };
+        return Ok(LoaderScan { state: state.to_string(), files: foreign });
     }
 
     // repair execution — copy missing, swap old; any failure rolls back.
@@ -491,7 +542,7 @@ fn ts_scan_classic(root: &Path, bin_dir: &Path, resources: &Path) -> Result<Load
 
     // legacy migration: rewrite the aurora-chain marker as the current one.
     let marker_dir = bin_dir.join("Everlight");
-    if za_marker_kind(&marker_dir) == Some("legacy") {
+    if !separated && za_marker_kind(&marker_dir) == Some("legacy") {
         let un = marker_dir.join(UN_MARKER_FILE);
         if !un.exists() {
             if std::fs::write(&un, ng_marker_text()).is_ok() {

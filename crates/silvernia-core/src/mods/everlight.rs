@@ -335,12 +335,116 @@ pub fn hot_enabled(root: &Path) -> ModsResult<bool> {
     Ok(true)
 }
 
+pub fn silvernia_config_from_classic(classic: &[u8]) -> Option<Vec<u8>> {
+    let normalized = strip_cr(classic);
+    let old = format!("Folder = {}", PAKS_NORMAL).into_bytes();
+    let new = format!("Folder = {}", crate::mods::ti::PAKS_SILVERNIA).into_bytes();
+    let mut replacements = 0usize;
+    let mut out = Vec::with_capacity(normalized.len() + new.len());
+    for (index, line) in normalized.split(|b| *b == b'\n').enumerate() {
+        if index > 0 {
+            out.push(b'\n');
+        }
+        if line == old.as_slice() {
+            replacements += 1;
+            out.extend_from_slice(&new);
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    if replacements == 1 { Some(out) } else { None }
+}
+
+pub fn silvernia_sig_matches(classic: &[u8], candidate: &[u8]) -> bool {
+    silvernia_config_from_classic(classic)
+        .map(|expected| expected == strip_cr(candidate))
+        .unwrap_or(false)
+}
+
+pub fn separated_verified(root: &Path, bin: &Path) -> bool {
+    crate::writes::separation::separated(root)
+        && manifest_state(&bin.join(loader_folder(false))).is_some()
+        && !autoreload_present(bin)
+        && !hot_enabled(root).unwrap_or(true)
+}
+
+pub fn separated_sig_current(root: &Path, bin: &Path, res: &Resources, deployed: &Path) -> bool {
+    if !separated_verified(root, bin) {
+        return false;
+    }
+    let Ok(classic) = fs::read(res.loader_res(SIG_TARGET)) else { return false };
+    let Ok(candidate) = fs::read(deployed) else { return false };
+    silvernia_sig_matches(&classic, &candidate)
+}
+
+pub fn separated_incompatible_error() -> ModsError {
+    coded(
+        "separated-loader",
+        "正在使用独立 Mod 文件夹。请先在 Silvernia 中恢复默认 Mod 文件夹，再更改 Mod 加载器。",
+        "The separate mod folder is active. Restore the default mod folder in Silvernia before changing the mod loader.",
+    )
+}
+
+fn separated_guard(root: &Path) -> ModsResult<()> {
+    if crate::writes::separation::separated(root) {
+        Err(separated_incompatible_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn classic_root_bin_for_sig(deployed: &Path) -> Option<(PathBuf, PathBuf)> {
+    if deployed.file_name()? != "Everlight.sig" {
+        return None;
+    }
+    let configuration = deployed.parent()?;
+    if configuration.file_name()? != "Configuration" {
+        return None;
+    }
+    let everlight = configuration.parent()?;
+    if everlight.file_name()? != "Everlight" {
+        return None;
+    }
+    let win64 = everlight.parent()?;
+    if win64.file_name()? != "Win64" {
+        return None;
+    }
+    let binaries = win64.parent()?;
+    if binaries.file_name()? != "Binaries" {
+        return None;
+    }
+    let project = binaries.parent()?;
+    if project.file_name()? != "SilverPalace" {
+        return None;
+    }
+    let root = project.parent()?;
+    Some((root.to_path_buf(), win64.to_path_buf()))
+}
+
 /// `er` — deployed-file classification: current | old | foreign.
 pub fn classify(rel: &str, deployed: &Path, res: &Resources, hot: bool) -> ModsResult<&'static str> {
     let actual = match hash_possibly_normalized(deployed)? {
         Some(h) => h,
         None => return Ok("foreign"),
     };
+    if rel == SIG_TARGET && !hot {
+        if let Some((root, bin)) = classic_root_bin_for_sig(deployed) {
+            if separated_sig_current(&root, &bin, res, deployed) {
+                return Ok("current");
+            }
+            if crate::writes::separation::separated(&root) {
+                return Ok("foreign");
+            }
+        }
+    }
+    if rel == SIG_TARGET && hot {
+        let expected = RN
+            .iter()
+            .find(|(_, t, _)| *t == SIG_TARGET)
+            .map(|(_, _, s)| *s)
+            .unwrap_or("");
+        return Ok(if actual == expected { "current" } else { "foreign" });
+    }
     if hot && !rel.ends_with(".cfg") {
         // compare against embedded hot-mode binaries (Oo's wrapper/loader)
         let embedded = match rel {
@@ -370,11 +474,27 @@ pub fn classify(rel: &str, deployed: &Path, res: &Resources, hot: bool) -> ModsR
 /// `sa` — all loader files present and current.
 pub fn verify_loader(root: &Path, bin: &Path, res: &Resources) -> bool {
     let hot = autoreload_present(bin);
+    let separated = separated_verified(root, bin);
     for (rel, target) in file_table(root, bin, hot) {
-        if rel == SIG_TARGET {
-            continue; // sa skips Ge
-        }
         if !target.is_file() {
+            return false;
+        }
+        if rel == SIG_TARGET && hot {
+            let expected = RN
+                .iter()
+                .find(|(_, t, _)| *t == SIG_TARGET)
+                .map(|(_, _, s)| *s)
+                .unwrap_or("");
+            let actual = sha256_text_normalized(&target).ok().flatten();
+            if actual.as_deref() == Some(expected) {
+                continue;
+            }
+            return false;
+        }
+        if rel == SIG_TARGET && separated_sig_current(root, bin, res, &target) {
+            continue;
+        }
+        if rel == SIG_TARGET && separated {
             return false;
         }
         if !matches!(classify(&rel, &target, res, hot), Ok(c) if c == "current") {
@@ -384,12 +504,65 @@ pub fn verify_loader(root: &Path, bin: &Path, res: &Resources) -> bool {
     true
 }
 
+#[cfg(test)]
+mod silvernia_sig_tests {
+    use super::*;
+
+    #[test]
+    fn silvernia_transform_is_exact_and_eol_normalized() {
+        let classic = b"Before\r\nFolder = SilverPalaceMods\r\nAfter\r\n";
+        let expected = b"Before\nFolder = SilverniaMods\nAfter\n";
+        assert_eq!(silvernia_config_from_classic(classic).as_deref(), Some(&expected[..]));
+        assert!(silvernia_sig_matches(classic, expected));
+        assert!(silvernia_sig_matches(classic, b"Before\r\nFolder = SilverniaMods\r\nAfter\r\n"));
+        assert!(!silvernia_sig_matches(classic, b"Before\nFolder = SilverniaMods\nAfter changed\n"));
+    }
+
+    #[test]
+    fn silvernia_transform_rejects_missing_spaced_or_duplicate_folder_lines() {
+        assert!(silvernia_config_from_classic(b"Folder = AuroraMods\n").is_none());
+        assert!(silvernia_config_from_classic(b"Folder =  SilverPalaceMods\n").is_none());
+        assert!(silvernia_config_from_classic(
+            b"Folder = SilverPalaceMods\nFolder = SilverPalaceMods\n"
+        ).is_none());
+    }
+
+    #[test]
+    fn classic_sig_path_requires_the_exact_loader_layout() {
+        let root = Path::new("root");
+        let bin = root.join("SilverPalace").join("Binaries").join("Win64");
+        let sig = bin.join("Everlight").join("Configuration").join("Everlight.sig");
+        assert_eq!(classic_root_bin_for_sig(&sig), Some((root.to_path_buf(), bin)));
+        let hot_sig = root
+            .join("SilverPalace")
+            .join("Binaries")
+            .join("Win64")
+            .join("ModLoader")
+            .join("Configuration")
+            .join("Everlight.sig");
+        assert!(classic_root_bin_for_sig(&hot_sig).is_none());
+    }
+
+    #[test]
+    fn separated_error_is_coded_for_localized_display() {
+        match separated_incompatible_error() {
+            ModsError::Coded { code, zh, en } => {
+                assert_eq!(code, "separated-loader");
+                assert!(zh.contains("独立 Mod 文件夹"));
+                assert!(en.contains("separate mod folder"));
+            }
+            other => panic!("unexpected error kind: {}", other),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Deploy / remove — `Ue` through run_tx.
 
 /// Returns true = loader present after the call (Electron's boolean).
 pub fn loader_deploy(run: &TxRun, root: &Path, res: &Resources, enable: bool) -> ModsResult<bool> {
     let bin = bin_dir(root);
+    separated_guard(root)?;
     let hot = autoreload_present(&bin);
     let loader_dir = bin.join(loader_folder(hot));
     let state = manifest_state(&loader_dir);
@@ -598,6 +771,7 @@ pub fn hot_damaged_files(bin: &Path, hot: bool) -> Vec<String> {
 
 pub fn hot_toggle(run: &TxRun, root: &Path, res: &Resources, enable: bool) -> ModsResult<()> {
     let bin = bin_dir(root);
+    separated_guard(root)?;
     let project = project_dir(root);
     let record = root.join(HOT_RECORD);
     if hot_enabled(root)? == enable {
@@ -774,6 +948,7 @@ fn changed_conflict(path: &Path) -> ModsError {
 
 pub fn migrate_mode(run: &TxRun, root: &Path, res: &Resources, to_hot: bool) -> ModsResult<()> {
     let bin = bin_dir(root);
+    separated_guard(root)?;
     let name_in = |h: &str| if to_hot { h.to_string() } else { zt(h) };
     let name_out = |h: &str| if to_hot { zt(h) } else { h.to_string() };
 
@@ -1098,6 +1273,7 @@ pub fn live_keys_write(
 /// disable reverses with exact file-set verification.
 pub fn live_sync(run: &TxRun, root: &Path, res: &Resources, enable: bool) -> ModsResult<()> {
     let bin = bin_dir(root);
+    separated_guard(root)?;
     let state = autoreload_state(&bin, res);
     if state == "damaged" {
         return Err(fi_err());
@@ -1294,6 +1470,7 @@ pub fn autoreload_update(run: &TxRun, bin: &Path, res: &Resources) -> ModsResult
 /// enable live sync — each stage verified, matching Electron's sequencing.
 pub fn install_loader(run: &TxRun, root: &Path, res: &Resources, auto_reload: bool) -> ModsResult<()> {
     let bin = bin_dir(root);
+    separated_guard(root)?;
     if !auto_reload {
         loader_deploy(run, root, res, true)?;
         return Ok(());

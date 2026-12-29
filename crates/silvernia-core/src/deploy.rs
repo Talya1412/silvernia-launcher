@@ -986,9 +986,13 @@ pub fn deploy_scan(root: &Path) -> Value {
         components.push(c);
     }
     let paks_dir = project_dir.join("Content").join("Paks");
-    let active = if hot_reload { "AuroraMods" } else { "SilverPalaceMods" };
+    let separated = crate::writes::separation::separated(root);
+    let active_path = crate::mods::ti::TiGame::new(root).deployed_root(hot_reload);
+    let active = active_path.file_name().and_then(|n| n.to_str()).unwrap_or(crate::mods::ti::PAKS_NORMAL);
     let aurora_linked = if !hot_reload { is_symlink(&paks_dir.join("AuroraMods")) } else { false };
-    let other = if hot_reload {
+    let other = if separated {
+        None
+    } else if hot_reload {
         Some("SilverPalaceMods")
     } else if aurora_linked {
         None

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 pub const PAKS_NORMAL: &str = "SilverPalaceMods";
 pub const PAKS_AURORA: &str = "AuroraMods";
+pub const PAKS_SILVERNIA: &str = "SilverniaMods";
 pub const HOT_RELOAD_MARK: &str = ".sp-hot-reload";
 pub const HOT_RELOAD_RECORD: &str = "Silver Palace Toolbox / Aurora 2.4.0";
 pub const BILI_STARTUP_STEM: &str = "Z_LuaAppOld_21474835_P";
@@ -204,7 +205,14 @@ impl TiGame {
         Ok(true)
     }
     pub fn deployed_root(&self, hot: bool) -> PathBuf {
-        self.paks().join(if hot { PAKS_AURORA } else { PAKS_NORMAL })
+        let folder = if hot {
+            PAKS_AURORA
+        } else if crate::writes::separation::separated(&self.root) {
+            PAKS_SILVERNIA
+        } else {
+            PAKS_NORMAL
+        };
+        self.paks().join(folder)
     }
 
     /// `_I`: AuroraMods is an external symlink (legacy migration state)

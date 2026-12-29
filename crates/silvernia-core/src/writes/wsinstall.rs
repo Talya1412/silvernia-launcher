@@ -4,6 +4,9 @@
 //! archive/folder machinery as a manual import; when the game is running and the mod was
 //! live-enabled, the update is queued instead (`ws-update`), exactly like Electron.
 
+#[path = "transfer.rs"]
+pub(crate) mod transferctl;
+
 use super::engine::{effective_library, identity, live_installed, WriteEnv};
 use super::queue::iso_now;
 use super::{read_json, write_json};
@@ -70,6 +73,9 @@ where
                 return serde_json::from_str(&s).map_err(|e| format!("invalid download result json: {}", e));
             }
             Err(e) => {
+                if e == "cancelled" || e.contains("cancelled") {
+                    return Err(e);
+                }
                 if e.contains("NEXUS_PREMIUM_REQUIRED") || e.contains("NEXUS_KEY_REQUIRED") {
                     return Err(e);
                 }
@@ -176,6 +182,11 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         return identity::blocked("name-in-use");
     }
     // A raw .pak import gathers all sibling files; isolate each download.
+    let transfer_guard = match transferctl::begin(mod_id) {
+        Ok(g) => g,
+        Err(_) => return super::err_vi("Đã có một lượt tải đang chạy cho mod này."),
+    };
+    let dl_control = transfer_guard.control();
     let download = match Scratch::new(&dl_dir()) {
         Ok(d) => d,
         Err(e) => return super::err_vi(&e.to_string()),
@@ -187,10 +198,23 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         let image = mod_rec.get("imageUrl").and_then(|v| v.as_str()).map(String::from);
         let (gb2, t2, out2) = (gb.clone(), title.clone(), out_dir.clone());
         match run_dl(|| {
-            crate::workshopdl::download_workshop_mod(&gb2, &t2, &variant, size, image.as_deref(), &out2)
+            crate::workshopdl::download_workshop_mod_controlled(
+                &gb2,
+                &t2,
+                &variant,
+                size,
+                image.as_deref(),
+                &out2,
+                Some(&dl_control),
+            )
         }) {
             Ok(v) => v,
-            Err(e) => return super::err_vi(&format!("Tải mod GameBanana thất bại: {}", e)),
+            Err(e) => {
+                if dl_control.is_cancelled() || e == "cancelled" {
+                    return super::err_vi("Đã hủy tải mod.");
+                }
+                return super::err_vi(&format!("Tải mod GameBanana thất bại: {}", e));
+            }
         }
     } else {
         let nx_url = mod_rec
@@ -210,10 +234,20 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         let image = mod_rec.get("imageUrl").and_then(|v| v.as_str()).map(String::from);
         let (t2, out2) = (title.clone(), out_dir.clone());
         match run_dl(|| {
-            crate::workshopdl::download_nexus_mod(nx_id as u64, &key, &t2, image.as_deref(), &out2)
+            crate::workshopdl::download_nexus_mod_controlled(
+                nx_id as u64,
+                &key,
+                &t2,
+                image.as_deref(),
+                &out2,
+                Some(&dl_control),
+            )
         }) {
             Ok(v) => v,
             Err(e) => {
+                if dl_control.is_cancelled() || e == "cancelled" {
+                    return super::err_vi("Đã hủy tải mod.");
+                }
                 if e.contains("NEXUS_PREMIUM_REQUIRED") {
                     return json!({
                         "ok": false,
@@ -243,6 +277,10 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
             "Không nhận được tệp mod từ Nexus Mods."
         });
     }
+    if dl_control.is_cancelled() {
+        return super::err_vi("Đã hủy tải mod.");
+    }
+    drop(transfer_guard);
 
     let archive_path = PathBuf::from(dl["filePath"].as_str().unwrap());
     let file = dl["gbFile"].as_str().unwrap_or("");
@@ -384,9 +422,12 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     if auto_enable {
         if game_running {
             // queue the enable for game exit
-            let op = json!({"kind": "toggle", "modId": mod_id, "modName": inst_name, "enabled": true});
-            if super::engine::queuex::enqueue(&env.user_data, op, &env.clock).is_ok() {
-                queued_toggle = true;
+            match identity::toggle_op(env, mod_id, &inst_name, true) {
+                Ok(op) => match super::engine::queuex::enqueue(&env.user_data, op, &env.clock) {
+                    Ok(_) => queued_toggle = true,
+                    Err(e) => auto_enable_err = e.to_string(),
+                },
+                Err(reason) => auto_enable_err = reason.to_string(),
             }
         } else if cur.is_some() && !now_enabled {
             let run2 = env.tx_run(&layout2);
@@ -475,6 +516,11 @@ pub fn workshop_install(env: &WriteEnv, args: &Value) -> Value {
 }
 
 // re-export for the scan payload helper used in flush
+
+/// `silver:transfer` — numeric-only control/status projection for active workshop downloads.
+pub fn transfer(req: &serde_json::Value) -> serde_json::Value {
+    transferctl::handle(req)
+}
 
 /// `silver:workshop-auto-download` — candidate selection + sequential `_wsInstallOne` loop,
 /// translated from Electron 1.7.6.11.

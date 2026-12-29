@@ -342,9 +342,8 @@ pub fn fm_scan_with(
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.as_str().map(std::path::PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(format!("{}.ToolboxMods", root.to_string_lossy())));
-    // deploy target: Content/Paks/<Ye ? "AuroraMods" : "SilverPalaceMods">
     let hot = crate::deploy::ye_hot_reload(root);
-    let target = project_dir.join("Content").join("Paks").join(if hot { "AuroraMods" } else { "SilverPalaceMods" });
+    let target = crate::mods::ti::TiGame::new(root).deployed_root(hot);
 
     let enabled_path = PathBuf::from(format!("{}.enabled", state_file.to_string_lossy()));
     let lib_key = mp::de_hash(&mp::resolve_str(&library).to_lowercase());
@@ -563,7 +562,8 @@ pub fn ds_modcheck_with(
     game_running: &dyn crate::mods::GameRunning,
 ) -> Result<Value, super::gfx::dlss5::P> {
     let ve = bin_dir.join("ue4ss").join("Mods").join("AutoReload").join("installed-by-toolbox.json").is_file();
-    let loader_dir = bin_dir.join(if ve { "ModLoader" } else { "Everlight" });
+    let separated = crate::writes::separation::separated(root);
+    let loader_dir = bin_dir.join(if ve && !separated { "ModLoader" } else { "Everlight" });
     if crate::deploy::za_marker(&loader_dir).is_none() {
         return Ok(json!({}));
     }
@@ -642,6 +642,16 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
                 format!("Mod 加载器有文件缺失或是旧版本，已在启动前补齐或更新：\n{}", joined),
                 format!("Một số tệp trình nạp mod còn thiếu hoặc cũ đã được tự động cập nhật trước khi mở game:\n{}", joined),
             ));
+        } else if scan.state == "separated-conflict" {
+            logs.push((
+                format!("独立 Mod 文件夹的加载器状态不兼容，未修复或覆盖。请先在 Silvernia 中恢复默认 Mod 文件夹：\n{}", joined),
+                format!("The separate mod folder loader state is incompatible. Nothing was repaired or overwritten; restore the default mod folder in Silvernia first:\n{}", joined),
+            ));
+            return Err(P::new(
+                "separated-loader",
+                "正在使用独立 Mod 文件夹。请先恢复默认 Mod 文件夹，再修复或更改 Mod 加载器。",
+                "The separate mod folder is active. Restore the default mod folder before repairing or changing the mod loader.",
+            ));
         } else if scan.state == "changed" {
             logs.push((
                 format!("Mod 组件缺失或已变化，未覆盖。请检查「Mod 启动与设置」和以下文件。\n{}", joined),
@@ -681,6 +691,9 @@ fn check_mod_loader(lcx: &LaunchCtx, logs: &mut Vec<(String, String)>) -> Result
 fn is_reapply_loader(lcx: &LaunchCtx, silver: &Path) -> Result<(), P> {
     let root = Path::new(&lcx.game_root);
     let bin = Path::new(&lcx.bin_dir);
+    if crate::writes::separation::separated(root) {
+        return Ok(());
+    }
     // Ue(t, bin, resources) with install=undefined — the same status-only
     // deployed predicate ts_scan gates on (marker-validated, hot-aware), not a
     // bare directory-exists check.
@@ -714,7 +727,7 @@ fn is_reapply_loader(lcx: &LaunchCtx, silver: &Path) -> Result<(), P> {
         root: root.to_path_buf(),
         bin_dir: bin.to_path_buf(),
     };
-    let dir = if hot { layout.aurora_mods() } else { layout.paks_dir().join(crate::mods::everlight::PAKS_NORMAL) };
+    let dir = crate::mods::ti::TiGame::new(root).deployed_root(hot);
     let _ = std::fs::create_dir_all(&dir);
     let clock = crate::mods::SystemClock;
     let run = crate::mods::library::tx_run_for(&lcx.user_data, &layout, lcx.game_running, &clock);
@@ -917,7 +930,11 @@ pub fn launch_with_hooks(
     if let Some(helper) = helper {
         // await Promise.all([consolidateInGameOverlays(n).catch(()=>{}), checkModLoader(root).catch(()=>{})])
         crate::writes::gfx::mfg6x::consolidate_ingame_overlays(&lcx.bin_dir);
-        let _ = check_mod_loader(lcx, &mut logs);
+        if let Err(e) = check_mod_loader(lcx, &mut logs) {
+            if e.code == "separated-loader" {
+                return Err(LaunchError { err: e, logs: std::mem::take(&mut logs) });
+            }
+        }
         // spawn detached exactly like Electron (stdio ignore + unref). The helper
         // is the same binary on both harness sides and is the safe boundary:
         // SLN_HELPER_RECORD makes it record-and-exit instead of touching the game.

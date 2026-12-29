@@ -1,0 +1,51 @@
+.sp-separation {
+  display: grid;
+  gap: 0.55rem;
+  margin-block: 0.65rem;
+  padding: 0.75rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 0.65rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sp-separation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sp-separation p {
+  margin: 0;
+}
+
+.sp-separation-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin-block: 0.5rem;
+  line-height: 1.35;
+}
+
+.sp-separation-confirm input {
+  flex: none;
+  margin-top: 0.15rem;
+}
+
+.sp-separation [role="status"] {
+  display: grid;
+  gap: 0.45rem;
+}
+
+@media (max-width: 700px) {
+  .sp-separation {
+    padding: 0.6rem;
+  }
+
+  .sp-separation-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
