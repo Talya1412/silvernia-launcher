@@ -11,6 +11,7 @@ import { voicePanel } from './voice.mjs';
 import { releases } from './releases.mjs';
 import { assistantPanel } from './assistant.mjs';
 import { taskControls } from './task-controls.mjs';
+import { childSessionPanel } from './child-session.mjs';
 import { modulusAccess } from './modulus.mjs';
 import { downloadCenter } from './download-center.mjs';
 import { packDrop } from './pack-drop.mjs';
@@ -28,7 +29,7 @@ export function previewFive(source) {
 export const previewFiveStyles = ['native-modulus', 'separation', 'restore-mod', 'tools-layout'];
 
 export function upgrade(source) {
-  return [identityUI, weekly, tagFacets, launchGuard, loaderHealth, reviewMods, cameraPanel, packImport, voicePanel, releases, assistantPanel, taskControls, modulusAccess, downloadCenter, packDrop, ownershipPanel, performancePass].reduce((s, fn) => fn(s), source);
+  return [identityUI, weekly, tagFacets, launchGuard, loaderHealth, reviewMods, cameraPanel, packImport, voicePanel, releases, assistantPanel, taskControls, childSessionPanel, modulusAccess, downloadCenter, packDrop, ownershipPanel, performancePass].reduce((s, fn) => fn(s), source);
 }
 
-export const upgradeStyles = ['weekly', 'tag-facets', 'review', 'camera', 'pack-import', 'voice', 'releases', 'assistant', 'task-controls', 'modulus', 'download-center', 'pack-drop', 'performance'];
+export const upgradeStyles = ['weekly', 'tag-facets', 'review', 'camera', 'pack-import', 'voice', 'releases', 'assistant', 'task-controls', 'child-session', 'modulus', 'download-center', 'pack-drop', 'performance'];

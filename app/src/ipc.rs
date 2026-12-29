@@ -411,6 +411,7 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
                 | "silver:modulus"
                 | "silver:tasks"
                 | "silver:separation"
+                | "silver:childsession"
                 | "silver:transfer"
                 | "silver:restore-mod"
                 | "silver:pack-import"
@@ -438,6 +439,7 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
                 "silver:modulus" => writes::modulus::modulus(&env, &a0),
                 "silver:tasks" => writes::tasks::tasks(&env, &a0),
                 "silver:separation" => writes::separation::separation(&env, &a0),
+                "silver:childsession" => writes::childsession::childsession(&env, &a0),
                 "silver:transfer" => writes::wsinstall::transfer(&a0),
                 "silver:restore-mod" => writes::restore_mod::restore_mod(&env, &a0),
                 "silver:pack-import" => writes::pack_import::pack_import(&env, &a0),

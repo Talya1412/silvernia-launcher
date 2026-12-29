@@ -591,6 +591,64 @@ mod tests {
     }
 
     #[test]
+    fn merged_multi_stem_roundtrip_deploys_all_and_preserves_single_stem() {
+        let base = crate::testutil::unique_dir("lib_merged_roundtrip");
+        let game = game_layout(&base);
+        let lib = game.library();
+        let merged_dir = lib.join("Merged");
+        let solo_dir = lib.join("Solo");
+        std::fs::create_dir_all(&merged_dir).unwrap();
+        std::fs::create_dir_all(&solo_dir).unwrap();
+        for stem in ["alpha", "beta"] {
+            for ext in ["pak", "ucas", "utoc"] {
+                std::fs::write(merged_dir.join(format!("{}.{}", stem, ext)), format!("{}-{}", stem, ext)).unwrap();
+            }
+        }
+        for ext in ["pak", "ucas", "utoc"] {
+            std::fs::write(solo_dir.join(format!("gamma.{}", ext)), format!("gamma-{}", ext)).unwrap();
+        }
+
+        let entries = library_scan(&game);
+        let merged = entries.iter().find(|e| e.name == "Merged").unwrap();
+        let mut stems = merged.pak_stems.clone();
+        stems.sort();
+        assert_eq!(stems, vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(merged.files.len(), 6);
+
+        let ud = base.join("ud");
+        std::fs::create_dir_all(&ud).unwrap();
+        let running = NotRunning;
+        let clock = crate::mods::SystemClock;
+        let run = tx_run_for(&ud, &game, &running, &clock);
+        enable_tx(merged, &game, &run).unwrap();
+        let solo = entries.iter().find(|e| e.name == "Solo").unwrap();
+        enable_tx(solo, &game, &run).unwrap();
+
+        let dep_merged = game.aurora_mods().join("Merged");
+        for stem in ["alpha", "beta"] {
+            for ext in ["pak", "ucas", "utoc"] {
+                assert!(dep_merged.join(format!("{}.{}", stem, ext)).is_file());
+            }
+        }
+        let scanned = library_scan(&game);
+        assert!(scanned.iter().find(|e| e.name == "Merged").unwrap().deployed_matches);
+        assert!(scanned.iter().find(|e| e.name == "Solo").unwrap().deployed_matches);
+
+        let merged_now = scanned.iter().find(|e| e.name == "Merged").unwrap();
+        disable_tx(merged_now, &game, &run, false).unwrap();
+        assert!(!dep_merged.exists());
+        for ext in ["pak", "ucas", "utoc"] {
+            assert!(game.aurora_mods().join("Solo").join(format!("gamma.{}", ext)).is_file());
+            assert!(merged_dir.join(format!("alpha.{}", ext)).is_file());
+        }
+        let after = library_scan(&game);
+        assert!(after.iter().find(|e| e.name == "Solo").unwrap().deployed_matches);
+        assert!(!after.iter().find(|e| e.name == "Merged").unwrap().deployed);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn rename_mod_tx_rejects_traversal_and_reserved_names() {
         let base = crate::testutil::unique_dir("lib_rename");
         let game = game_layout(&base);

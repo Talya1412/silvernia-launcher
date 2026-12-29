@@ -24,3 +24,24 @@
 .sp-pack-import [role="status"] {
   white-space: pre-line;
 }
+.sp-pack-import .sp-pack-mode {
+  border: 1px solid #bda16c66;
+  border-radius: .45rem;
+  display: grid;
+  gap: .5rem;
+  margin: 0;
+  padding: .55rem .7rem .7rem;
+}
+.sp-pack-import .sp-pack-mode legend {
+  font-weight: 700;
+  padding-inline: .25rem;
+}
+.sp-pack-import .sp-pack-mode label {
+  align-items: start;
+  display: grid;
+  gap: .5rem;
+  grid-template-columns: auto 1fr;
+}
+.sp-pack-import .sp-pack-mode input {
+  margin-top: .2rem;
+}

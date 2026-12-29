@@ -32,3 +32,5 @@ tools/contract/cmp.*
 tools/contract/golden/
 app/resources/
 tools/contract/harness.local.json
+shots-probe*/
+tools/contract/.fixture-manifest

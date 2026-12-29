@@ -1,7 +1,13 @@
 //! Opt-in Silver Palace pack importer. No archiver process, extraction tree,
 //! renderer-supplied paths, automatic deployment or replacement of existing mods.
 use super::engine::WriteEnv;
-use crate::{host::PickOptions, mods::ti::TiGame, mods_scan, readers::Ctx};
+use crate::{
+    host::PickOptions,
+    mods::ti::TiGame,
+    mods::tx::{run_tx, FsOp, TxRun},
+    mods_scan,
+    readers::Ctx,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -355,6 +361,7 @@ mod archive_source_tests {
 
 struct Set {
     name: String,
+    stem: String,
     category: String,
     files: BTreeMap<String, Entry>,
 }
@@ -462,6 +469,15 @@ fn review(path: &Path, root: PathBuf, library: PathBuf) -> Result<Plan> {
                 .unwrap()
                 .0
                 .into(),
+            stem: file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .rsplit_once('.')
+                .unwrap()
+                .0
+                .into(),
             category: folders[i].2.clone(),
             files: BTreeMap::new(),
         });
@@ -491,11 +507,117 @@ fn review(path: &Path, root: PathBuf, library: PathBuf) -> Result<Plan> {
         title,
         sets,
     };
-    preflight(&plan)?;
+    preflight(&plan, GroupMode::Split)?;
     Ok(plan)
 }
 
-fn preflight(plan: &Plan) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupMode {
+    Split,
+    Merge,
+}
+
+impl GroupMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Merge => "merge",
+        }
+    }
+}
+
+fn group_mode(req: &Value) -> Result<GroupMode> {
+    match req.get("groupMode") {
+        None | Some(Value::Null) => Ok(GroupMode::Split),
+        Some(Value::String(s)) if s == "split" => Ok(GroupMode::Split),
+        // Physical multi-stem merge is implemented below but deliberately rejected
+        // here: the legacy scan/toggle pipeline is single-stem-oriented, so a merged
+        // library entry could not be displayed or managed. Split + group switch is
+        // the supported multi-set flow until that pipeline grows multi-stem support.
+        Some(Value::String(s)) if s == "merge" => Err(io::ErrorKind::Unsupported.into()),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+struct Target<'a> {
+    name: String,
+    category: String,
+    sets: Vec<&'a Set>,
+}
+
+fn validate_set(set: &Set) -> Result<()> {
+    check(set.files.contains_key("pak"))?;
+    match set.files.len() {
+        1 => {}
+        3 => check(set.files.contains_key("ucas") && set.files.contains_key("utoc"))?,
+        _ => check(false)?,
+    }
+    leaf(&set.stem)?;
+    for e in set.files.values() {
+        let name = e.path.rsplit('/').next().unwrap();
+        let stem = name
+            .rsplit_once('.')
+            .ok_or(io::ErrorKind::InvalidData)?
+            .0;
+        check(stem.eq_ignore_ascii_case(&set.stem))?;
+    }
+    Ok(())
+}
+
+fn merged_target(plan: &Plan) -> Result<(String, String)> {
+    check(plan.sets.len() > 1)?;
+    leaf(&plan.title)?;
+    check(mods_scan::valid_folder_name(&plan.title))?;
+    let first = plan.sets.first().ok_or(io::ErrorKind::InvalidData)?;
+    let common = plan
+        .sets
+        .iter()
+        .all(|s| s.category.eq_ignore_ascii_case(&first.category));
+    Ok((
+        plan.title.clone(),
+        if common { first.category.clone() } else { String::new() },
+    ))
+}
+
+fn plan_targets<'a>(plan: &'a Plan, mode: GroupMode) -> Result<Vec<Target<'a>>> {
+    check(!plan.sets.is_empty())?;
+    for set in &plan.sets {
+        validate_set(set)?;
+    }
+    match mode {
+        GroupMode::Split => Ok(plan
+            .sets
+            .iter()
+            .map(|set| Target {
+                name: set.name.clone(),
+                category: set.category.clone(),
+                sets: vec![set],
+            })
+            .collect()),
+        GroupMode::Merge => {
+            check(plan.sets.len() > 1)?;
+            let mut stems = HashSet::new();
+            for set in &plan.sets {
+                check(stems.insert(set.stem.to_lowercase()))?;
+            }
+            let mut leaves = HashSet::new();
+            for set in &plan.sets {
+                for e in set.files.values() {
+                    check(leaves.insert(e.path.rsplit('/').next().unwrap().to_lowercase()))?;
+                }
+            }
+            let (name, category) = merged_target(plan)?;
+            Ok(vec![Target {
+                name,
+                category,
+                sets: plan.sets.iter().collect(),
+            }])
+        }
+    }
+}
+
+fn preflight(plan: &Plan, mode: GroupMode) -> Result<Vec<Target<'_>>> {
+    let targets = plan_targets(plan, mode)?;
     let game = TiGame::new(&plan.root);
     let mut names = HashSet::new();
     for dir in [
@@ -522,10 +644,10 @@ fn preflight(plan: &Plan) -> Result<()> {
             }
         }
     }
-    for set in &plan.sets {
-        let dir = plan.library.join(&set.category);
+    for target in &targets {
+        let dir = plan.library.join(&target.category);
         safe(&dir)?;
-        if !set.category.is_empty() && dir.try_exists()? {
+        if !target.category.is_empty() && dir.try_exists()? {
             for child in fs::read_dir(&dir)? {
                 let p = child?.path();
                 check(
@@ -542,43 +664,109 @@ fn preflight(plan: &Plan) -> Result<()> {
             }
         }
         check(
-            names.insert(set.name.to_lowercase())
-                && !plan
-                    .sets
+            names.insert(target.name.to_lowercase())
+                && !targets
                     .iter()
-                    .any(|s| s.category.to_lowercase() == set.name.to_lowercase()),
+                    .any(|t| t.category.to_lowercase() == target.name.to_lowercase()),
         )?;
+    }
+    Ok(targets)
+}
+
+fn check_unowned(env: &WriteEnv, targets: &[Target<'_>]) -> Result<()> {
+    let installed = super::engine::identity::registry(env)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    for target in targets {
+        check(super::engine::identity::claims(&installed, &target.name).next().is_none())?;
     }
     Ok(())
 }
 
-fn place(src: &mut Source, library: &Path, set: &Set) -> Result<()> {
-    let parent = library.join(&set.category);
-    safe(&parent)?;
-    fs::create_dir_all(&parent)?;
-    let dir = parent.join(&set.name);
-    safe(&dir)?;
-    fs::create_dir(&dir)?;
-    let mut created = vec![];
-    let result = (|| {
-        // Write .pak last so incomplete companions never count as a valid mod.
-        for e in set.files.values().rev() {
-            let p = dir.join(e.path.rsplit('/').next().unwrap());
-            safe(&p)?;
-            let mut out = File::create_new(&p)?;
-            created.push(p);
-            check(src.stream(e, &mut out)? == e.hash)?;
-            out.sync_all()?;
+struct StageDir(PathBuf);
+
+impl Drop for StageDir {
+    fn drop(&mut self) {
+        if safe(&self.0).is_ok() {
+            let _ = crate::mods::tx::safe_remove_entry(&self.0);
         }
-        Ok(())
-    })();
-    if result.is_err() && safe(&dir).is_ok() {
-        for p in created {
-            let _ = fs::remove_file(p);
-        }
-        let _ = fs::remove_dir(dir);
     }
-    result
+}
+
+fn staging_root(library: &Path) -> Result<PathBuf> {
+    safe(library)?;
+    fs::create_dir_all(library)?;
+    safe(library)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = library.join(format!(
+        ".sln-pack-import-stage-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir(&root)?;
+    safe(&root)?;
+    Ok(root)
+}
+
+fn final_dir(library: &Path, target: &Target<'_>) -> PathBuf {
+    if target.category.is_empty() {
+        library.join(&target.name)
+    } else {
+        library.join(&target.category).join(&target.name)
+    }
+}
+
+fn place_all(
+    src: &mut Source,
+    library: &Path,
+    targets: &[Target<'_>],
+    run: &TxRun<'_>,
+    mode: GroupMode,
+) -> Result<()> {
+    let stage_root = staging_root(library)?;
+    let _guard = StageDir(stage_root.clone());
+    let mut ops = vec![];
+    let mut finals = vec![];
+    for (index, target) in targets.iter().enumerate() {
+        let stage = stage_root.join(format!("item-{index}"));
+        fs::create_dir(&stage)?;
+        safe(&stage)?;
+        let dest = final_dir(library, target);
+        safe(&dest)?;
+        check(!dest.try_exists()?)?;
+        for set in &target.sets {
+            // Write .pak last so incomplete companions never count as a valid mod.
+            for e in set.files.values().rev() {
+                let name = e.path.rsplit('/').next().unwrap();
+                leaf(name)?;
+                let out_path = stage.join(name);
+                safe(&out_path)?;
+                let mut out = File::create_new(&out_path)?;
+                check(src.stream(e, &mut out)? == e.hash)?;
+                out.sync_all()?;
+            }
+        }
+        ops.push(FsOp::Move {
+            from: stage,
+            to: dest.clone(),
+        });
+        finals.push(dest);
+    }
+    // The tx engine's Move is replace-capable for recovery reasons. Re-check every
+    // destination immediately before commit setup; imports themselves never replace.
+    for dest in &finals {
+        safe(dest)?;
+        check(!dest.try_exists()?)?;
+    }
+    run_tx(
+        run,
+        &ops,
+        json!({"pack-import": mode.as_str()}),
+        json!({"kind": "pack-import", "groupMode": mode.as_str()}),
+    )
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(())
 }
 
 static PENDING: Mutex<Option<(String, Plan)>> = Mutex::new(None);
@@ -596,7 +784,8 @@ fn dispatch(env: &WriteEnv, req: &Value) -> Result<Value> {
         .root
         .clone();
     let library = mods_scan::current_library(&ctx).ok_or(io::ErrorKind::NotFound)?;
-    let fields = req.as_object().ok_or(io::ErrorKind::InvalidInput)?.len();
+    let obj = req.as_object().ok_or(io::ErrorKind::InvalidInput)?;
+    let fields = obj.len();
     match req["action"].as_str() {
         Some("folder" | "zip") if fields == 1 => {
             *pending = None;
@@ -619,14 +808,27 @@ fn dispatch(env: &WriteEnv, req: &Value) -> Result<Value> {
             };
             let plan = review(&path, root, library)?;
             let token = format!("{:?}", std::time::SystemTime::now());
-            let sets: Vec<_> = plan.sets.iter().map(|s| json!({"name":s.name,"category":s.category,
+            let sets: Vec<_> = plan.sets.iter().map(|s| json!({"name":s.name,"stem":s.stem,"category":s.category,
                 "files":s.files.values().map(|e|json!({"path":e.path,"size":e.size})).collect::<Vec<_>>()})).collect();
-            let result =
-                json!({"token":token,"name":plan.title,"sets":sets,"library":plan.library});
+            let merge = merged_target(&plan).ok();
+            let result = json!({
+                "token":token,
+                "name":plan.title,
+                "sets":sets,
+                "library":plan.library,
+                "defaultGroupMode":"split",
+                "canMerge":merge.is_some(),
+                "mergeName":merge.as_ref().map(|(name, _)| name),
+                "mergeCategory":merge.as_ref().map(|(_, category)| category),
+            });
             *pending = Some((token, plan));
             Ok(result)
         }
-        Some("install") if fields == 3 && req["approved"] == true => {
+        Some("install")
+            if req["approved"] == true
+                && (fields == 3 || (fields == 4 && obj.contains_key("groupMode"))) =>
+        {
+            let mode = group_mode(req)?;
             let (token, plan) = pending.take().ok_or(io::ErrorKind::InvalidInput)?;
             check(
                 req["token"] == token
@@ -634,16 +836,30 @@ fn dispatch(env: &WriteEnv, req: &Value) -> Result<Value> {
                     && plan.library == library
                     && !env.game_running(),
             )?;
-            preflight(&plan)?;
+            let targets = preflight(&plan, mode)?;
+            check_unowned(env, &targets)?;
+            let game = env.game.as_ref().ok_or(io::ErrorKind::NotFound)?;
+            let layout = crate::mods::plan::GameLayout2 {
+                root: root.clone(),
+                bin_dir: game.bin_dir.clone(),
+            };
+            let run = env.tx_run(&layout);
             let mut source = Source::open(&plan.source)?;
-            let mut installed = vec![];
-            for set in &plan.sets {
-                if env.game_running() || place(&mut source, &library, set).is_err() {
-                    return Ok(json!({"installed":installed,"failed":set.name}));
-                }
-                installed.push(&set.name);
-            }
-            Ok(json!({"installed":installed}))
+            place_all(&mut source, &library, &targets, &run, mode)?;
+            let installed: Vec<_> = targets.iter().map(|t| t.name.clone()).collect();
+            let entries: Vec<_> = targets
+                .iter()
+                .map(|t| json!({
+                    "name":t.name,
+                    "category":t.category,
+                    "sets":t.sets.iter().map(|s| json!({
+                        "name":s.name,
+                        "stem":s.stem,
+                        "category":s.category,
+                    })).collect::<Vec<_>>(),
+                }))
+                .collect();
+            Ok(json!({"installed":installed,"groupMode":mode.as_str(),"entries":entries}))
         }
         _ => Err(io::ErrorKind::InvalidInput.into()),
     }
@@ -659,6 +875,11 @@ pub fn pack_import(env: &WriteEnv, req: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_lock() -> &'static std::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -736,7 +957,8 @@ mod tests {
     }
 
     #[test]
-    fn native_review_only_then_one_shot_partial_install() -> Result<()> {
+    fn native_review_only_then_install_is_all_or_nothing() -> Result<()> {
+        let _serial = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         use crate::{host::RecordingHost, mods::GameRunning};
         struct Stopped;
         impl GameRunning for Stopped {
@@ -769,6 +991,8 @@ mod tests {
         assert_eq!(call(json!({"action":"folder","path":folder}))["ok"], false);
         let plan = call(json!({"action":"folder"}));
         assert_eq!(plan["ok"], true, "{plan}");
+        assert_eq!(plan["value"]["defaultGroupMode"], "split");
+        assert_eq!(plan["value"]["canMerge"], true);
         let lib = mods_scan::current_library(&ctx).unwrap();
         let mut request =
             json!({"action":"install","token":plan["value"]["token"],"approved":false});
@@ -776,13 +1000,95 @@ mod tests {
         assert!(!lib.exists());
         fs::write(folder.join("b.pak"), "new")?;
         request["approved"] = json!(true);
-        let r = call(request.clone());
-        assert_eq!(r["value"]["installed"], json!(["pack - a"]));
-        assert_eq!(r["value"]["failed"], "pack - b");
-        assert_eq!(call(request)["ok"], false);
-        assert_eq!(call(json!({"action":"folder"}))["ok"], false);
-        assert_eq!(fs::read(lib.join("pack - a/a.pak"))?, b"one");
+        assert_eq!(call(request.clone())["ok"], false);
+        assert!(!lib.join("pack - a").exists());
         assert!(!lib.join("pack - b").exists());
+        assert_eq!(call(request)["ok"], false);
+        assert_eq!(call(json!({"action":"folder"}))["ok"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn split_installs_and_merge_is_rejected_without_writes() -> Result<()> {
+        let _serial = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        use crate::{host::RecordingHost, mods::GameRunning};
+        struct Stopped;
+        impl GameRunning for Stopped {
+            fn running(&self) -> bool {
+                false
+            }
+        }
+        for mode in ["split", "merge"] {
+            let f = Fixture::new();
+            let folder = f.0.join(format!("{mode}pack"));
+            fs::create_dir(&folder)?;
+            for stem in ["a", "b"] {
+                for ext in ["pak", "ucas", "utoc"] {
+                    fs::write(folder.join(format!("{stem}.{ext}")), format!("{stem}-{ext}"))?;
+                }
+            }
+            let host = RecordingHost::new();
+            host.script
+                .lock()
+                .unwrap()
+                .insert("pick".into(), json!([folder]));
+            let game = crate::game::GameLayout {
+                root: f.0.join("Game"),
+                bin_dir: f.0.join("bin"),
+                exe: f.0.join("none"),
+                launcher: None,
+            };
+            let ctx = Ctx {
+                user_data: f.0.join("data"),
+                game: Some(game),
+            };
+            let env = WriteEnv::with_running(&ctx, &host, &Stopped);
+            let plan = pack_import(&env, &json!({"action":"folder"}));
+            assert_eq!(plan["ok"], true, "{plan}");
+            assert_eq!(plan["value"]["canMerge"], true);
+            let lib = mods_scan::current_library(&ctx).unwrap();
+            let request = json!({"action":"install","token":plan["value"]["token"],"approved":true,"groupMode":mode});
+            let result = pack_import(&env, &request);
+            if mode == "split" {
+                assert_eq!(result["ok"], true, "{result}");
+                assert_eq!(result["value"]["groupMode"], mode);
+                assert_eq!(result["value"]["installed"], json!(["splitpack - a", "splitpack - b"]));
+                assert!(lib.join("splitpack - a/a.pak").is_file());
+                assert!(lib.join("splitpack - b/b.utoc").is_file());
+            } else {
+                // merge stays rejected at the entry point until the legacy
+                // scan/toggle pipeline grows multi-stem support; nothing is written.
+                assert_eq!(result["ok"], false, "{result}");
+                assert!(!lib.join("mergepack").exists());
+                assert!(!lib.join("mergepack - a").exists());
+                assert!(!lib.join("mergepack - b").exists());
+            }
+        }
+
+        let f = Fixture::new();
+        let partial = f.0.join("partial");
+        fs::create_dir(&partial)?;
+        for ext in ["pak", "ucas", "utoc"] {
+            fs::write(partial.join(format!("a.{ext}")), "ok")?;
+        }
+        fs::write(partial.join("b.pak"), "ok")?;
+        fs::write(partial.join("b.ucas"), "orphaned companion")?;
+        assert!(f.review(&partial).is_err());
+
+        let duplicate = f.0.join("duplicate");
+        fs::create_dir_all(duplicate.join("one"))?;
+        fs::create_dir_all(duplicate.join("two"))?;
+        for dir in ["one", "two"] {
+            for ext in ["pak", "ucas", "utoc"] {
+                fs::write(duplicate.join(dir).join(format!("same.{ext}")), "ok")?;
+            }
+        }
+        let doc = json!({"version":1,"gameId":"silver-palace","name":"duplicate","mods":[{"path":"one","kind":"pak"},{"path":"two","kind":"pak"}]});
+        fs::write(duplicate.join(MANIFEST), doc.to_string())?;
+        let plan = f.review(&duplicate)?;
+        assert_eq!(plan.sets.len(), 2);
+        assert!(plan_targets(&plan, GroupMode::Merge).is_err());
+        assert!(plan_targets(&plan, GroupMode::Split).is_ok());
         Ok(())
     }
 

@@ -29,6 +29,7 @@ pub mod separation;
 pub mod restore_mod;
 pub mod review;
 pub mod pack_import;
+pub mod childsession;
 
 use serde_json::{json, Value};
 use std::path::Path;

@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const indexPath = path.join(root, 'app', 'ui', 'assets', 'index-BKBZt0e8.js');
 const cssPath = path.join(root, 'app', 'ui', 'redesign.css');
-const channels = ['silver:restore-mod', 'silver:modulus', 'silver:tasks', 'silver:transfer', 'silver:separation'];
-const styles = ['native-modulus', 'task-controls', 'separation', 'restore-mod', 'tools-layout'];
+const channels = ['silver:restore-mod', 'silver:modulus', 'silver:tasks', 'silver:transfer', 'silver:separation', 'silver:childsession'];
+const styles = ['native-modulus', 'task-controls', 'child-session', 'separation', 'restore-mod', 'tools-layout'];
 const count = (text, needle) => text ? text.split(needle).length - 1 : 0;
 const read = (file, label, failures) => {
   try { return readFileSync(file, 'utf8'); }
