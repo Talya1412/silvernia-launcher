@@ -1396,6 +1396,28 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "silver:spf-install" => silvernia_core::writes::spf::spf_install(&env, &a0),
         "silver:spf-toggle" => silvernia_core::writes::spf::spf_toggle(&env, &a0),
         "silver:spf-remove" => silvernia_core::writes::spf::spf_remove(&env),
+        "silver:spf-pick" => {
+            let title = args
+                .first()
+                .and_then(|a| a.get("title"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("SPF.asi / ZIP")
+                .to_string();
+            let picked = host.pick(&silvernia_core::host::PickOptions {
+                title,
+                filters: vec![("SPF".into(), vec!["asi".into(), "zip".into()])],
+                default_path: None,
+                multi: false,
+                directory: false,
+            });
+            match picked {
+                Ok(Some(paths)) => match paths.first() {
+                    Some(p) => json!({"path": p.to_string_lossy()}),
+                    None => Value::Null,
+                },
+                _ => Value::Null,
+            }
+        }
         "silver:backup-restore" => {
             let items: Vec<(String, bool)> = silvernia_core::mods_scan::scan_library(&ctx)
                 .iter()

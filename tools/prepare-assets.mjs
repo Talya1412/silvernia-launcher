@@ -23,7 +23,9 @@ import { upgradeAccountDateLocale } from './account-date-locale.mjs';
 import { upgradeLangSwitcher } from './lang-switcher-upgrade.mjs';
 import { upgradeWorkshopRenderer } from './workshop-markup-upgrade.mjs';
 import { upgradeStatusChipsI18n } from './status-chips-i18n.mjs';
+import { redesign } from './redesign/index.mjs';
 
+const legacyUi = process.argv.includes('--legacy-ui') || process.env.SLN_LEGACY_UI === '1';
 const appDir = process.argv[2];
 if (!appDir) { console.error('usage: prepare-assets.mjs <appDir>'); process.exit(2); }
 const asarPath = path.join(appDir, 'resources', 'app.asar');
@@ -116,6 +118,7 @@ for (const k of renderer) {
   if (buf.includes('className: "about-sub", children: [')) {
     files.set(k, Buffer.from(upgradeAboutVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
     files.set(k, Buffer.from(upgradeFooterVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
+    if (!legacyUi) files.set(k, Buffer.from(redesign(files.get(k).toString('utf8'))));
     aboutPanels++;
   }
 }
@@ -134,6 +137,10 @@ let html = fs.readFileSync(indexPath, 'utf8');
 if (html.includes('bridge.js')) { console.error('already prepared?'); process.exit(1); }
 html = html.replace(/(<script type="module")/, '<script src="bridge.js"></script>\n    $1');
 html = html.replace(/connect-src 'self'/, "connect-src 'self' ipc: http://ipc.localhost");
+if (!legacyUi) {
+  fs.copyFileSync(path.join(repoRoot, 'app', 'redesign', 'redesign.css'), path.join(outDir, 'redesign.css'));
+  html = html.replace('</head>', '<link rel="stylesheet" href="redesign.css">\n</head>');
+}
 fs.writeFileSync(indexPath, html);
 
 const template = fs.readFileSync(path.join(repoRoot, 'app', 'bridge.js'), 'utf8');

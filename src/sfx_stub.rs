@@ -278,11 +278,16 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
         let res = (|| -> Result<(), String> {
             let parent = cache_owned.parent().unwrap_or(Path::new("."));
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let tmp_dir = cache_owned.with_extension("tmp");
-            if tmp_dir.exists() {
-                let _ = fs::remove_dir_all(&tmp_dir);
-            }
-            fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+            // never extract through a planted reparse point.
+            reject_reparse_chain(&cache_owned)?;
+            // unique staging per launch — a stale or foreign staging dir is
+            // never deleted, only fresh dirs this process created.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            let tmp_dir = parent.join(format!("sfx-stage-{}-{}", std::process::id(), nanos));
+            fs::create_dir(&tmp_dir).map_err(|e| e.to_string())?;
 
             let mut f = File::open(&exe_owned).map_err(|e| e.to_string())?;
             f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
@@ -298,39 +303,21 @@ fn extract_with_ui(exe_path: &Path, trailer: &Trailer, cache_dir: &Path) -> Resu
             unpack_tar_safe(decoder, &tmp_dir, SFX_MAX_ENTRIES, SFX_MAX_UNPACKED)
                 .map_err(|e| format!("Extraction failed: {}", e))?;
 
+            // an existing cache is never deleted: a rename collision means
+            // something else owns that path — fail with a recovery hint
+            // instead of destroying it.
             if cache_owned.exists() {
-                let _ = fs::remove_dir_all(&cache_owned);
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(format!(
+                    "Cache path already exists: {} — close other launcher copies, or delete that folder yourself and try again.",
+                    cache_owned.display()
+                ));
             }
-            fs::rename(&tmp_dir, &cache_owned)
-                .map_err(|e| format!("Failed finalizing cache: {}", e))?;
+            if let Err(e) = fs::rename(&tmp_dir, &cache_owned) {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(format!("Failed finalizing cache: {}", e));
+            }
             fs::write(cache_owned.join(".ready"), b"1.7.6-silvernia").map_err(|e| e.to_string())?;
-
-            // Clean up old sfx-* cache versions
-            if let Ok(entries) = fs::read_dir(parent) {
-                let keep_name = cache_owned.file_name().map(|n| n.to_os_string());
-                for e in entries.flatten() {
-                    let p = e.path();
-                    if p.file_name().map(|n| n.to_os_string()) == keep_name {
-                        continue;
-                    }
-                    let md = match fs::symlink_metadata(&p) {
-                        Ok(m) => m,
-                        Err(_) => continue,
-                    };
-                    // Never delete through symlinks/junctions: a planted sfx-* reparse
-                    // point would redirect remove_dir_all outside the cache root.
-                    if md.file_type().is_symlink() || is_reparse_point(&p) {
-                        continue;
-                    }
-                    if md.is_dir() {
-                        if let Some(s) = p.file_name().and_then(|n| n.to_str()) {
-                            if s.starts_with("sfx-") {
-                                let _ = fs::remove_dir_all(&p);
-                            }
-                        }
-                    }
-                }
-            }
             p_worker.store(1000, Ordering::Relaxed);
             Ok(())
         })();

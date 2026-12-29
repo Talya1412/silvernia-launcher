@@ -28,8 +28,7 @@ fn find_spf_entry(list: &[Value]) -> Option<Value> {
                     fs.iter().any(|f| {
                         f.get("rel")
                             .and_then(|r| r.as_str())
-                            .map(|r| r.to_lowercase().ends_with("spf.asi"))
-                            .unwrap_or(false)
+                            .is_some_and(|r| r.rsplit(['/', '\\']).next().is_some_and(|s| s.eq_ignore_ascii_case("SPF.asi")))
                     })
                 })
                 .unwrap_or(false)
@@ -70,6 +69,9 @@ fn require_game(env: &WriteEnv) -> ModsResult<()> {
     if env.game.is_none() {
         return Err(ModsError::Invalid("Hãy chọn thư mục game Silver Palace trước.".into()));
     }
+    if env.game_running() {
+        return Err(ModsError::Invalid("Game đang chạy — hãy thoát game trước khi thay đổi SPF.".into()));
+    }
     Ok(())
 }
 
@@ -97,20 +99,27 @@ pub fn spf_install(env: &WriteEnv, args: &Value) -> Value {
         Some(l) => l,
         None => return mods_err(&ModsError::Invalid("no game".into())),
     };
-    let res = (|| -> ModsResult<()> {
+    // staging cleanup is always executed after the operation, whatever the
+    // outcome — the variable lives outside the closure for that reason.
+    let mut cleanup: Option<std::path::PathBuf> = None;
+    let mut op = || -> ModsResult<()> {
         let ext = src.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        // raw inputs must be exactly SPF.asi (case-insensitive basename) —
+        // arbitrary .asi files are never accepted through this channel.
+        if ext != "zip" && !src.file_name().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("SPF.asi")) {
+            return Err(ModsError::Invalid("SPF.asi / ZIP".into()));
+        }
+        // never overwrite a manually installed (unmanaged) SPF — the user owns it.
+        let cur = spfc::detect_with_root(&game.bin_dir, Some(&game.root));
+        if cur.installed && find_spf_entry(&crate::writes::engine::read_extra_list(&env.user_data)).is_none() {
+            return Err(ModsError::Invalid("SPF đã được cài thủ công ngoài launcher — hãy gỡ thủ công hoặc giữ nguyên.".into()));
+        }
         // 1) when a zip ships `_SPF` content, merge it into the AuroraMods data
         //    dir first — user files are never overwritten.
         let mut asi_src: std::path::PathBuf = src.to_path_buf();
-        let mut cleanup: Option<std::path::PathBuf> = None;
         if ext == "zip" {
-            let tmp = std::env::temp_dir().join(format!(
-                "sln-spfin-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
-            ));
-            std::fs::create_dir_all(&tmp).map_err(|e| ModsError::Io(e.to_string()))?;
-            cleanup = Some(tmp.clone());
+            // validate the listing before ANY write: exactly one SPF.asi entry
+            // (exact basename, case-insensitive — NotSPF.asi does not count).
             let listing = crate::mods::archive::list_archive(src)?;
             let mut asi_rel: Option<String> = None;
             let mut spf_entries: Vec<String> = vec![];
@@ -120,13 +129,33 @@ pub fn spf_install(env: &WriteEnv, args: &Value) -> Value {
                 }
                 let low = ent.rel.replace('/', "\\").to_lowercase();
                 let base = low.rsplit('\\').next().unwrap_or("");
-                if base == "spf.asi" && asi_rel.is_none() {
+                if base == "spf.asi" {
+                    if asi_rel.is_some() {
+                        return Err(ModsError::Invalid("Tệp nén chứa nhiều hơn một SPF.asi.".into()));
+                    }
                     asi_rel = Some(ent.rel.clone());
                 }
                 if low.contains("\\_spf\\") || low.starts_with("_spf\\") {
                     spf_entries.push(ent.rel.clone());
                 }
             }
+            if asi_rel.is_none() {
+                return Err(ModsError::Invalid("Tệp nén không chứa SPF.asi.".into()));
+            }
+            let tmp = std::env::temp_dir().join(format!(
+                "sln-spfin-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+            ));
+            // the staging parent must be a real directory — never stage
+            // through a symlink/junction.
+            if let Some(par) = tmp.parent() {
+                if crate::mods::has_reparse_ancestor_or_target(par) {
+                    return Err(ModsError::Invalid("Thư mục tạm nằm trên liên kết tượng trưng.".into()));
+                }
+            }
+            std::fs::create_dir(&tmp).map_err(|e| ModsError::Io(e.to_string()))?;
+            cleanup = Some(tmp.clone());
             // extract the asi for the registry import
             if let Some(rel) = &asi_rel {
                 let dest = tmp.join("SPF.asi");
@@ -139,9 +168,10 @@ pub fn spf_install(env: &WriteEnv, args: &Value) -> Value {
                 let mut ops = vec![FsOp::MkDir { path: data_root.clone() }];
                 let mut staged_any = false;
                 for rel in &spf_entries {
-                    // path inside the _SPF root
+                    // path inside the _SPF root — ascii-lowercase only, so the
+                    // byte indices stay valid for non-ASCII (UTF-8) entry names.
                     let low_rel = rel.replace('/', "\\");
-                    let idx = low_rel.to_lowercase().find("_spf\\").map(|i| i + 5).unwrap_or(0);
+                    let idx = low_rel.to_ascii_lowercase().find("_spf\\").map(|i| i + 5).unwrap_or(0);
                     let inner = &low_rel[idx..];
                     if inner.is_empty() {
                         continue;
@@ -170,19 +200,18 @@ pub fn spf_install(env: &WriteEnv, args: &Value) -> Value {
             }
         }
         if !asi_src.is_file() {
-            if let Some(c) = &cleanup {
-                let _ = crate::mods::tx::safe_remove_entry(c);
-            }
             return Err(ModsError::Invalid("Tệp nén không chứa SPF.asi.".into()));
         }
         // 2) register the asi through the extra pipeline (auto-enable)
         crate::writes::extra_install::install_extra_from_path(env, &asi_src, "SPF", true, None)?;
-        if let Some(c) = &cleanup {
-            let _ = crate::mods::tx::safe_remove_entry(c);
-        }
         let _ = extra_mods_dir; // silence unused in some cfgs
         Ok(())
-    })();
+    };
+    let res = op();
+    // staging cleanup always runs, whatever the operation outcome.
+    if let Some(c) = &cleanup {
+        let _ = crate::mods::tx::safe_remove_entry(c);
+    }
     match res {
         Ok(()) => status_payload(env),
         Err(e) => mods_err(&e),
@@ -221,10 +250,11 @@ pub fn spf_remove(env: &WriteEnv) -> Value {
     let res = (|| -> ModsResult<()> {
         // 1) undeploy + delete the registry entry (store goes to the recycle bin)
         let list = crate::writes::engine::read_extra_list(&env.user_data);
-        if let Some(entry) = find_spf_entry(&list) {
-            let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            crate::writes::engine::extra_delete(env, &layout, &id)?;
-        }
+        let Some(entry) = find_spf_entry(&list) else {
+            return Err(ModsError::Invalid("SPF chưa được cài qua launcher — không thể gỡ.".into()));
+        };
+        let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        crate::writes::engine::extra_delete(env, &layout, &id)?;
         // 2) remove non-user files of the AuroraMods `_SPF` data dir — user
         //    files (spf.ini, state.ini, game_profile.user.ini) always survive.
         let run = env.tx_run(&layout);
@@ -326,6 +356,132 @@ mod tests {
         assert!(!userdir.join("payload.txt").exists(), "payload removed");
         let st = spf_status(&env);
         assert_eq!(st.get("registered").and_then(|v| v.as_bool()), Some(false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zip_without_spf_asi_writes_nothing() {
+        let base = tmpbase("spfnoasi");
+        let (env, _host) = mk_env(&base);
+        let zip_path = base.join("nospf.zip");
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        use std::io::Write;
+        w.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(b"no asi here").unwrap();
+        // a NotSPF.asi suffix lookalike must not count as SPF.asi
+        w.start_file("nested/NotSPF.asi", zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(b"impostor").unwrap();
+        w.finish().unwrap();
+        let game = env.game.as_ref().unwrap();
+        let everlight = game.bin_dir.join("Everlight");
+        let r = spf_install(&env, &json!({"path": zip_path.to_string_lossy()}));
+        assert!(r.get("error").is_some(), "must fail: {}", r);
+        assert!(!everlight.exists(), "no writes happened");
+    }
+
+    #[test]
+    fn mutations_refuse_while_game_running() {
+        let base = tmpbase("spfrun");
+        let (env, _host) = mk_env(&base);
+        // rebuild env with a running probe
+        static RUNNING: FakeRunning = FakeRunning(true);
+        let ctx = crate::readers::Ctx { user_data: env.user_data.clone(), game: env.game.clone() };
+        let host = Box::leak(Box::new(crate::host::RecordingHost::new()));
+        let env2 = WriteEnv::with_running(&ctx, host, &RUNNING);
+        for v in [
+            spf_install(&env2, &json!({"path": "x.zip"})),
+            spf_toggle(&env2, &json!({"enabled": false})),
+            spf_remove(&env2),
+        ] {
+            let e = v.get("error").cloned().unwrap_or(json!({}));
+            assert!(e != json!({}), "must error while running: {}", v);
+        }
+        // status stays readable
+        assert!(spf_status(&env2).get("error").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_rejected_when_not_registered() {
+        let base = tmpbase("spfunreg");
+        let (env, _host) = mk_env(&base);
+        let r = spf_remove(&env);
+        assert!(r.get("error").is_some(), "unregistered removal must fail: {}", r);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn raw_impostor_asi_rejected() {
+        let base = tmpbase("spfimpostor");
+        let (env, _host) = mk_env(&base);
+        // a raw file whose basename is not exactly SPF.asi is never accepted
+        for name in ["NotSPF.asi", "spf.asi.bak", "xSPF.asi", "random.asi"] {
+            let imp = base.join(name);
+            std::fs::write(&imp, b"impostor").unwrap();
+            let r = spf_install(&env, &json!({"path": imp.to_string_lossy()}));
+            assert!(r.get("error").is_some(), "{} must fail: {}", name, r);
+        }
+        // exact basename, any case, is accepted past the input gate
+        let good = base.join("spf.ASI");
+        std::fs::write(&good, b"asi-bytes").unwrap();
+        let r = spf_install(&env, &json!({"path": good.to_string_lossy()}));
+        assert!(r.get("error").is_none(), "exact basename case-insensitive ok: {}", r);
+        let game = env.game.as_ref().unwrap();
+        assert!(!game.bin_dir.join("Everlight").join("Plugins").join("NotSPF.asi").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zip_with_duplicate_spf_asi_rejected() {
+        let base = tmpbase("spfdup");
+        let (env, _host) = mk_env(&base);
+        let zip_path = base.join("dup.zip");
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        use std::io::Write;
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("a/SPF.asi", opts).unwrap();
+        w.write_all(b"one").unwrap();
+        w.start_file("b/spf.asi", opts).unwrap();
+        w.write_all(b"two").unwrap();
+        w.finish().unwrap();
+        let game = env.game.as_ref().unwrap();
+        let everlight = game.bin_dir.join("Everlight");
+        let r = spf_install(&env, &json!({"path": zip_path.to_string_lossy()}));
+        assert!(r.get("error").is_some(), "duplicate SPF must fail: {}", r);
+        assert!(!everlight.exists(), "no writes happened");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn malformed_zip_rejected_without_writes() {
+        let base = tmpbase("spfbadzip");
+        let (env, _host) = mk_env(&base);
+        let zip_path = base.join("broken.zip");
+        std::fs::write(&zip_path, b"this is not a zip archive at all").unwrap();
+        let game = env.game.as_ref().unwrap();
+        let everlight = game.bin_dir.join("Everlight");
+        let r = spf_install(&env, &json!({"path": zip_path.to_string_lossy()}));
+        assert!(r.get("error").is_some(), "malformed zip must fail: {}", r);
+        assert!(!everlight.exists(), "no writes happened");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_refuses_over_unmanaged_manual_install() {
+        let base = tmpbase("spfunman");
+        let (env, _host) = mk_env(&base);
+        // drop a manual SPF.asi into the deploy target without any registry entry
+        let game = env.game.as_ref().unwrap();
+        let plugins = game.bin_dir.join("Everlight").join("Plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("SPF.asi"), b"manual-install").unwrap();
+        let zip_path = base.join("spf.zip");
+        spf_zip(&zip_path);
+        let r = spf_install(&env, &json!({"path": zip_path.to_string_lossy()}));
+        assert!(r.get("error").is_some(), "unmanaged install must refuse overwrite: {}", r);
+        // the manual file is untouched
+        assert_eq!(std::fs::read(plugins.join("SPF.asi")).unwrap(), b"manual-install");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

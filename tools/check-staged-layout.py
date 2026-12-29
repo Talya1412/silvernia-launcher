@@ -11,6 +11,8 @@ import sys
 HERE = Path(__file__).resolve().parent
 REQUIRED = ("SilverniaLauncher.exe", "silvernia-cli.exe", "silvernia-mods.exe",
             "WebView2Loader.dll", "resources/silver/bin/sp-helper.exe")
+OPTISCALER = {'resources/licenses/optiscaler/README.txt',
+              *(f'resources/licenses/optiscaler/azur{v}-source.patch' for v in (11, 12, 13, 14, 15, 18))}
 NOTICES = ("LICENSE", "resources/silver/HotReload/Aurora-LICENSE.txt",
            "resources/silver/freecam-dither/ue4ss/LICENSE",
            "resources/licenses/7-zip/License.txt", "resources/licenses/7-zip/README.txt",
@@ -83,7 +85,7 @@ def main():
         except OSError as exc:
             errors.append(f'cannot read {name}: {exc}')
 
-    allowed = set(REQUIRED) | set(NOTICES) | {'resources/silver/' + name for name in manifest}
+    allowed = set(REQUIRED) | set(NOTICES) | OPTISCALER | {'resources/silver/' + name for name in manifest}
     for name in sorted(actual - allowed):
         errors.append(f'unexpected staged file: {name}')
 

@@ -1,0 +1,419 @@
+/* ============================================================================
+   Silvernia "Ember, tidied" redesign — sections 0-5 of REDESIGN_SPEC.md.
+   Loaded AFTER the packed bundle stylesheet; overrides are scoped under
+   .silver-mode .silver-view so the Azur theme is never touched. The bundle
+   itself relies on `!important` and nested rules, so overrides use it too.
+   ========================================================================== */
+
+/* ---- 1. Tokens ------------------------------------------------------------ */
+.silver-mode .silver-view {
+  --latin: 'Segoe UI Variable Text', 'Segoe UI', var(--sans) !important;
+
+  /* gold is the sole accent: the pink "on" hues are re-pointed at gold */
+  --on: var(--gold) !important;
+  --on-soft: rgba(233, 191, 130, 0.18) !important;
+
+  /* secondary text contrast floor */
+  --text-3: #ab998c !important;
+
+  /* radii */
+  --r-panel: 12px;
+  --r-control: 8px;
+  --r-chip: 6px;
+
+  /* subpage surface a touch more opaque than the legacy 0.74 */
+  --surface: rgba(24, 17, 14, 0.82) !important;
+}
+
+/* ---- 2. Type scale -------------------------------------------------------- */
+.silver-mode .silver-view {
+  font-family: var(--latin);
+  font-size: 13.5px;
+}
+.silver-mode .silver-view .phead-title {
+  font-size: 22px !important;
+  font-weight: 600 !important;
+  line-height: 1.2;
+}
+.silver-mode .silver-view .gtitle,
+.silver-mode .silver-view .panel-head .gtitle {
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+}
+.silver-mode .silver-view small,
+.silver-mode .silver-view .dim,
+.silver-mode .silver-view .hint {
+  font-size: 12.5px;
+}
+
+/* ---- 3. Buttons ------------------------------------------------------------
+   Pointed hex ornament survives ONLY on .pbtn.gold and the Home launch
+   button; every other control is a rounded 8px rect. */
+.silver-mode .silver-view .pbtn {
+  border-radius: var(--r-control) !important;
+  height: 32px;
+}
+.silver-mode .silver-view .pbtn.sm { height: 28px; }
+.silver-mode .silver-view .pbtn.lg { height: 40px; }
+.silver-mode .silver-view .pbtn:not(.gold) {
+  clip-path: none !important;
+}
+.silver-mode .silver-view .pbtn:not(.gold)::before,
+.silver-mode .silver-view .pbtn:not(.gold)::after {
+  /* drop the hexagonal point decoration on non-primary buttons */
+  content: none !important;
+  display: none !important;
+}
+.silver-mode .silver-view .ghost {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.silver-mode .silver-view .crimson {
+  border: 1px solid rgba(215, 84, 84, 0.65) !important;
+  background: transparent !important;
+  color: #e89a8f !important;
+}
+.silver-mode .silver-view .crimson:hover {
+  background: rgba(215, 84, 84, 0.12) !important;
+}
+
+/* chips */
+.silver-mode .silver-view .mod-el-pill,
+.silver-mode .silver-view .mod-role-pill,
+.silver-mode .silver-view .tag,
+.silver-mode .silver-view .chip {
+  border-radius: var(--r-chip) !important;
+}
+
+/* ---- 4. Page head ----------------------------------------------------------
+   kicker hidden; title left, tabs after the title, actions right; the row
+   may wrap below 1100px. */
+.silver-mode .silver-view .phead-kicker {
+  display: none !important;
+}
+.silver-mode .silver-view .phead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 18px;
+  row-gap: 8px;
+}
+.silver-mode .silver-view .phead-text {
+  order: 0;
+}
+.silver-mode .silver-view .phead-tabs {
+  order: 1;
+}
+.silver-mode .silver-view .phead-right,
+.silver-mode .silver-view .phead-aside {
+  order: 2;
+  margin-left: auto;
+}
+@media (max-width: 1100px) {
+  .silver-mode .silver-view .phead-right,
+  .silver-mode .silver-view .phead-aside {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}
+
+/* ---- 5. Panels, cards, rows, focus ---------------------------------------- */
+.silver-mode .silver-view .gtitle .en {
+  display: none !important;
+}
+.silver-mode .silver-view .gpanel,
+.silver-mode .silver-view .panel {
+  border-radius: var(--r-panel) !important;
+}
+/* one border only: nested decorative outline on panels is removed */
+.silver-mode .silver-view .gpanel::before,
+.silver-mode .silver-view .panel::before {
+  display: none !important;
+}
+.silver-mode .silver-view .mod-card {
+  border-radius: var(--r-panel) !important;
+}
+.silver-mode .silver-view .mod-card.is-active,
+.silver-mode .silver-view .mod-card[aria-selected="true"],
+.silver-mode .silver-view .mod-card.selected {
+  border-color: var(--gold) !important;
+  background: linear-gradient(rgba(233, 191, 130, 0.10), rgba(233, 191, 130, 0.10)), var(--surface) !important;
+}
+.silver-mode .silver-view :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--gold) !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+}
+
+/* reduced motion: no animated transitions anywhere in the silver view */
+@media (prefers-reduced-motion: reduce) {
+  .silver-mode .silver-view *,
+  .silver-mode .silver-view *::before,
+  .silver-mode .silver-view *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---- 6. Shell -------------------------------------------------------------- */
+.silver-mode .silver-view .sidebar {
+  width: 208px !important;
+  flex: 0 0 208px !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  align-self: stretch;
+}
+.silver-mode .silver-view .sidebar.is-collapsed {
+  width: 60px !important;
+  flex-basis: 60px !important;
+}
+.silver-mode .silver-view .nav-scroll {
+  overflow-x: hidden !important;
+}
+/* active item: 3px gold bar at the left edge + soft gold fill inside */
+.silver-mode .silver-view .nav-item {
+  border-radius: 8px;
+  position: relative;
+}
+.silver-mode .silver-view .nav-item.on {
+  background: rgba(233, 191, 130, 0.13) !important;
+  animation: none !important;
+}
+.silver-mode .silver-view .nav-item.on::before {
+  content: '' !important;
+  position: absolute !important;
+  left: 0 !important;
+  top: 6px !important;
+  bottom: 6px !important;
+  width: 3px !important;
+  height: auto !important;
+  transform: none !important;
+  border-radius: 2px;
+  background: var(--gold) !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+}
+.silver-mode .silver-view .nav-item.on::after {
+  display: none !important;
+}
+/* flat titlebar, glow-free statusbar */
+
+.silver-mode .silver-view .status-bar,
+.silver-mode .silver-view .status {
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+/* ember/animated wallpaper is Home-only; subpages stay static */
+.silver-mode .silver-view:not(:has(.home-screen)) .scenery,
+.silver-mode .silver-view:not(:has(.home-screen)) .ember-field {
+  animation: none !important;
+}
+
+/* bottom-pinned about group hugs the end of the nav column */
+.silver-mode .silver-view .nav-group.nav-bottom {
+  margin-top: auto;
+}
+
+/* ---- 7. Home --------------------------------------------------------------- */
+/* stronger scrim so text reads over the wallpaper */
+.silver-mode .silver-view .home-screen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(10, 6, 4, 0.42) 0%, rgba(10, 6, 4, 0.16) 38%, rgba(10, 6, 4, 0.55) 100%);
+}
+.silver-mode .silver-view .home-screen > * {
+  position: relative;
+}
+.silver-mode .silver-view .h-title {
+  font-size: 34px !important;
+  font-weight: 700 !important;
+  line-height: 1.15;
+  margin: 2px 0 4px !important;
+}
+/* status tags on one row under the title */
+.silver-mode .silver-view .h-tags {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow: hidden;
+}
+/* bottom-left column capped at 460px, shelf before the compact game card */
+.silver-mode .silver-view .home-left {
+  max-width: 460px;
+}
+/* bottom-right: compact 280px tuning stack */
+.silver-mode .silver-view .home-right {
+  width: 280px !important;
+  flex: 0 0 280px !important;
+}
+.silver-mode .silver-view .h-quick .quick-row {
+  min-height: 0;
+}
+/* launch plate: 52px gold, the one other pointed-hex primary */
+.silver-mode .silver-view .home-launch .sp-launch,
+.silver-mode .silver-view .sp-launch {
+  height: 52px !important;
+  min-height: 52px !important;
+}
+/* toast / notice deck must never cover tuning + launch (bottom-right) */
+.silver-mode .silver-view .home-notice-deck {
+  right: auto !important;
+  left: 24px !important;
+  bottom: 24px !important;
+  max-width: 380px;
+}
+
+/* ---- 8. Mods --------------------------------------------------------------- */
+/* the card grid must surface early: tighten the filter panel stack */
+.silver-mode .silver-view .sp-filter-row {
+  flex-wrap: nowrap;
+}
+@media (max-width: 1100px) {
+  .silver-mode .silver-view .sp-filter-row {
+    flex-wrap: wrap;
+  }
+}
+.silver-mode .silver-view .mod-grid {
+  margin-top: 4px;
+}
+
+/* ---- 9. Diagnostics -------------------------------------------------------- */
+.silver-mode .silver-view .diag-meta {
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+/* ---- 10. About ------------------------------------------------------------- */
+.silver-mode .silver-view .about-title {
+  font-size: 22px !important;
+  font-weight: 600 !important;
+}
+.silver-mode .silver-view .about-sub {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+/* ---- 11. Section-5 review fixes -------------------------------------------- */
+/* flat warm dark titlebar (it lives outside .silver-view) */
+.silver-mode .titlebar {
+  background: rgba(20, 13, 9, 0.92) !important;
+  box-shadow: none !important;
+  border-bottom: 1px solid rgba(244, 199, 140, 0.14) !important;
+  backdrop-filter: none !important;
+}
+
+/* non-primary buttons: solid rounded controls — no hex tips, no ghost fill */
+.silver-mode .silver-view .pbtn:not(.gold) :is(.tip, .in) {
+  display: none !important;
+}
+.silver-mode .silver-view .pbtn:not(.gold) {
+  background: rgba(255, 232, 210, 0.07) !important;
+  border: 1px solid rgba(244, 199, 140, 0.28) !important;
+  clip-path: none !important;
+  color: var(--text) !important;
+}
+.silver-mode .silver-view .pbtn:not(.gold):hover:not(:disabled) {
+  background: rgba(255, 232, 210, 0.13) !important;
+  border-color: rgba(244, 199, 140, 0.45) !important;
+}
+
+/* home launch plate: real gold gradient, dark label, warm strokes */
+.silver-mode .silver-view .sp-launch-glass {
+  background: linear-gradient(180deg, #ffdf9f, #c79042) !important;
+  color: #2a1806 !important;
+}
+.silver-mode .silver-view .sp-launch-glass .sp-launch-label,
+.silver-mode .silver-view .sp-launch-glass span {
+  color: #2a1806 !important;
+  text-shadow: none !important;
+}
+.silver-mode .silver-view .sp-launch-glass svg,
+.silver-mode .silver-view .sp-launch-glass svg * {
+  stroke: #5c3a10 !important;
+}
+
+/* quick-tuning switches: track + sliding circle instead of the diamond gem */
+.silver-mode .silver-view .h-sw .gem {
+  width: 28px !important;
+  height: 16px !important;
+  border-radius: 9px !important;
+  background: rgba(255, 232, 210, 0.14) !important;
+  border: 1px solid rgba(244, 199, 140, 0.35) !important;
+  transform: none !important;
+  box-shadow: none !important;
+  position: relative;
+  flex: none;
+}
+.silver-mode .silver-view .h-sw .gem::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: left 0.16s ease, background 0.16s ease;
+}
+.silver-mode .silver-view .h-sw .gem.on {
+  background: rgba(233, 191, 130, 0.35) !important;
+  border-color: var(--gold) !important;
+}
+.silver-mode .silver-view .h-sw .gem.on::after {
+  left: 14px;
+  background: var(--gold);
+}
+
+/* never allow horizontal overflow in the shell or pages */
+.silver-mode .silver-view,
+.silver-mode .silver-view .content,
+.silver-mode .silver-view .page {
+  overflow-x: hidden;
+}
+.silver-mode .silver-view .sp-gallery {
+  min-width: 0;
+}
+
+/* collapsed ok-group in diagnostics */
+.silver-mode .silver-view details.ember-ok {
+  margin-top: 6px;
+}
+.silver-mode .silver-view details.ember-ok > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text-3);
+  padding: 4px 2px;
+  user-select: none;
+}
+.silver-mode .silver-view details.ember-ok[open] > summary {
+  margin-bottom: 4px;
+}
+
+/* spf / bisect tools tab */
+.silver-mode .silver-view .ember-spf-status {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.silver-mode .silver-view .ember-err {
+  color: #e89a8f;
+  font-size: 12.5px;
+}
+.silver-mode .silver-view .ember-bisect-banner {
+  border: 1px solid rgba(233, 191, 130, 0.5);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.silver-mode .silver-view .ember-bisect-active p {
+  margin: 4px 0;
+}
+
+/* launch text must stay dark on the gold gradient */
+.silver-mode .silver-view .home-screen .sp-launch .sp-launch-text{color:#2a190b!important;text-shadow:none!important}

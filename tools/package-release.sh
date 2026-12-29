@@ -14,7 +14,7 @@ B=${B:-$ROOT/../silvernia-build}
 APP_DIR=${APP_DIR:-$B/extract611b}
 DIST=${OUTDIR:-$B/dist}
 RELDIR=$DIST/release-folder
-VER=${VER:-2.0.0-preview.1}
+VER=${VER:-2.0.0-preview.2}
 TRIPLE=x86_64-pc-windows-gnu
 
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -49,7 +49,9 @@ echo "[pkg] gate: windows manifest"
 python tools/check-windows-manifest.py "$RT/silvernia.exe"
 
 echo "[pkg] assembling release folder"
-rm -rf "$RELDIR"
+# never reuse or overwrite a previous release folder — always stage fresh.
+mkdir -p "$DIST"
+RELDIR=$(mktemp -d "$DIST/release-folder.XXXXXXXX")
 mkdir -p "$RELDIR/resources"
 cp "$RT/silvernia.exe" "$RELDIR/SilverniaLauncher.exe"
 cp "$RT/silvernia-cli.exe" "$RELDIR/silvernia-cli.exe"
@@ -79,9 +81,12 @@ find "$RELDIR/resources" -iname "azur-*" -delete 2>/dev/null || true
 # licenses: electron ships resources/licenses (7-zip, optiscaler, reshade)
 # alongside resources/silver/licenses — mirror both.
 cp -r app/resources/licenses "$RELDIR/resources/licenses"
+cp LICENSE "$RELDIR/LICENSE"
+
+echo "[pkg] gate: staged layout"
+python tools/check-staged-layout.py "$RELDIR" --mode release
 
 echo "[pkg] packing SFX"
-mkdir -p "$DIST"
 OUTEXE="$DIST/SilverniaLauncher-$VER.exe"
 "$RT/sp-helper.exe" pack-sfx --stub "$RT/sp-sfx-stub.exe" --dir "$RELDIR" --out "$OUTEXE" --level 11
 sha256sum "$OUTEXE" | tee "$DIST/SilverniaLauncher-$VER.exe.sha256"
