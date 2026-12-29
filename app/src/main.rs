@@ -5,6 +5,7 @@ mod overlay;
 mod ipc;
 mod writes_dispatch;
 mod webtabs;
+mod pack_drop;
 
 use tauri::Manager;
 
@@ -25,6 +26,7 @@ fn main() {
         std::process::exit(2);
     }
     tauri::Builder::default()
+        .on_window_event(pack_drop::forward)
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();

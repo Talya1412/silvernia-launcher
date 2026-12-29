@@ -1,0 +1,15 @@
+.sp-reviews { overflow-wrap: anywhere; }
+.sp-reviews .sp-review-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: .85rem 0;
+  border-top: 1px solid rgb(170 159 142 / 18%);
+}
+.sp-reviews .sp-review-item > :first-child { flex: 1 1 15rem; min-width: 0; }
+.sp-reviews .sp-review-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.sp-reviews .sp-review-item p { margin: .25rem 0; }
+.sp-reviews small { opacity: .78; }
+.sp-reviews summary { cursor: pointer; padding: .65rem 0; }
+.sp-reviews [role="alert"] { color: #e98576; }

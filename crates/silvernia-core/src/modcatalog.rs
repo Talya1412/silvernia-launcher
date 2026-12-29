@@ -267,8 +267,19 @@ pub fn sr(t: &Value, game: &str) -> Option<Value> {
     if !game_id.eq_ignore_ascii_case(game) {
         return None;
     }
-    let (desc, hk) = pb(obj.get("description"), obj.get("hotkeys"), "【快捷键】");
-    let (desc_en, hk_en) = pb(obj.get("descriptionEn"), obj.get("hotkeysEn"), "[Hotkeys]");
+    // Some feeds include several versions. Never borrow shortcuts from a
+    // different release; flatten only the current release into the cache.
+    let version = da(obj.get("version"));
+    let release = version.as_ref().and_then(|v| {
+        obj.get("versions")?.as_array()?.iter().find(|row| {
+            row.get("version").and_then(Value::as_str).map(str::trim) == Some(v.as_str())
+        })
+    });
+    let shortcuts = |key: &str| release.and_then(|row| row.get(key))
+        .filter(|value| value.as_str().is_some_and(|s| !s.trim().is_empty()))
+        .or_else(|| obj.get(key));
+    let (desc, hk) = pb(obj.get("description"), shortcuts("hotkeys"), "【快捷键】");
+    let (desc_en, hk_en) = pb(obj.get("descriptionEn"), shortcuts("hotkeysEn"), "[Hotkeys]");
     let (ys_title, ys_desc) = ys(&name, desc.as_deref());
     let images: Vec<Value> = obj
         .get("images")
@@ -383,7 +394,7 @@ pub fn sr(t: &Value, game: &str) -> Option<Value> {
     }
     out.insert(
         "version".into(),
-        json!(da(obj.get("version")).unwrap_or_else(|| "1.0".to_string())),
+        json!(version.unwrap_or_else(|| "1.0".to_string())),
     );
     if let Some(gv) = da(obj.get("game_version")) {
         out.insert("gameVersion".into(), json!(gv));
@@ -397,6 +408,19 @@ pub fn sr(t: &Value, game: &str) -> Option<Value> {
         "downloadCount".into(),
         jnum(it(obj.get("downloadCount")).unwrap_or(0.0)),
     );
+    // Missing weekly data must stay absent (zero is a real observation).
+    if let Some(count) = it(obj.get("weeklyDownloadCount")).filter(|n| *n >= 0.0) {
+        out.insert("weeklyDownloadCount".into(), jnum(count));
+    }
+    if let Some(eligible) = obj.get("downloadHotEligible").and_then(Value::as_bool) {
+        out.insert("downloadHotEligible".into(), json!(eligible));
+    }
+    if obj.get("marketHot").and_then(Value::as_bool) == Some(true) {
+        out.insert("marketHot".into(), json!(true));
+    }
+    if let Some(order) = it(obj.get("hotOrder")).filter(|n| *n > 0.0) {
+        out.insert("hotOrder".into(), jnum(order));
+    }
     if let Some(u) = da(obj.get("updatedAt"))
         .or_else(|| da(obj.get("publishedAt")))
         .or_else(|| da(obj.get("createdAt")))
@@ -1080,6 +1104,34 @@ pub(crate) mod tests {
             "version": ver,
             "updatedAt": upd,
         })
+    }
+
+    #[test]
+    fn weekly_metadata_and_selected_hotkeys_survive_cache() {
+        let mut raw = item(1, "Mod", "2", "2026-07-05");
+        raw["weeklyDownloadCount"] = json!(0);
+        raw["downloadHotEligible"] = json!(false);
+        raw["marketHot"] = json!(true);
+        raw["hotOrder"] = json!(3);
+        raw["hotkeys"] = json!("F1");
+        raw["versions"] = json!([
+            {"version": "1", "hotkeysEn": "old"},
+            {"version": "2", "hotkeysEn": "F2"}
+        ]);
+        let normalized = sr(&raw, "silver-palace").unwrap();
+        let cached = zg(&normalized, "silver-palace").unwrap();
+        for key in ["weeklyDownloadCount", "downloadHotEligible", "marketHot", "hotOrder", "hotkeys"] {
+            assert_eq!(cached[key], raw[key]);
+        }
+        assert_eq!(cached["hotkeysEn"], "F2");
+        raw["version"] = json!("3");
+        raw["weeklyDownloadCount"] = json!("0");
+        raw["downloadHotEligible"] = json!("false");
+        raw["hotOrder"] = json!(0);
+        let invalid = sr(&raw, "silver-palace").unwrap();
+        for key in ["weeklyDownloadCount", "downloadHotEligible", "hotOrder", "hotkeysEn"] {
+            assert!(invalid.get(key).is_none());
+        }
     }
 
     fn mods_response(items: &[Value], ts: &str, incremental: bool, deleted: &[u64]) -> String {

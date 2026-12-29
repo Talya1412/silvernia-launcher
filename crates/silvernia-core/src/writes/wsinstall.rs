@@ -4,7 +4,7 @@
 //! archive/folder machinery as a manual import; when the game is running and the mod was
 //! live-enabled, the update is queued instead (`ws-update`), exactly like Electron.
 
-use super::engine::{effective_library, live_installed, WriteEnv};
+use super::engine::{effective_library, identity, live_installed, WriteEnv};
 use super::queue::iso_now;
 use super::{read_json, write_json};
 use crate::mods::tiops::TiEnv;
@@ -106,19 +106,33 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     }
 
     // prevLive: installed record + live library scan
-    let inst_map = read_json(&inst_file(&env.user_data), json!({}));
+    let inst_map = match identity::registry(env) {
+        Ok(v) => v,
+        Err(e) => return identity::blocked(e),
+    };
+    let Some(source) = identity::source(mod_rec).filter(|_| mod_id > 0) else {
+        return identity::blocked("invalid-source");
+    };
     let prev_rec = inst_map.get(mod_id.to_string()).cloned().unwrap_or(json!(null));
-    let prev_name = prev_rec.get("modName").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let prev_kind = prev_rec.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     let items = super::engine::scan_items(env);
-    let prev_live = if !prev_name.is_empty() && prev_kind != "extra" {
-        items.iter().find(|x| x.name.eq_ignore_ascii_case(&prev_name))
+    let prev_live = if inst_map.get(mod_id.to_string()).is_some() && prev_kind != "extra" {
+        if let Err(e) = identity::check_source(&prev_rec, mod_rec) { return identity::blocked(e); }
+        match identity::verify(env, &inst_map, &mod_id.to_string(), &items) {
+            Ok(it) => Some(it),
+            Err(e) => return identity::blocked(e),
+        }
     } else {
         None
     };
+    let identity = match prev_live.map(|it| identity::queue_stamp(&prev_rec, &it.dir)).transpose() {
+        Ok(v) => v,
+        Err(e) => return identity::blocked(e),
+    };
     let game_running = env.game_running();
     if prev_live.map(|p| p.enabled).unwrap_or(false) && game_running {
-        let op = json!({"kind": "ws-update", "modId": mod_id, "modName": prev_live.unwrap().name, "autoEnable": auto_enable});
+        let op = json!({"kind": "ws-update", "modId": mod_id, "modName": prev_live.unwrap().name,
+            "autoEnable": auto_enable, "identity":identity, "targetSource":source, "targetVersion":mod_rec["version"]});
         return match super::engine::queuex::enqueue(&env.user_data, op, &env.clock) {
             Ok(q) => json!({
                 "ok": true,
@@ -155,8 +169,18 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
             .unwrap_or_else(|| format!("Mod_{}", mod_id))
     };
 
-    // download
-    let out_dir = dl_dir();
+    let inst_name = prev_live.map(|p| p.name.clone()).unwrap_or_else(|| crate::workshopdl::sanitize_filename(&title));
+    if prev_live.is_none() && prev_kind != "extra"
+        && (identity::claims(&inst_map, &inst_name).next().is_some()
+            || items.iter().any(|it| it.name.to_lowercase() == inst_name.to_lowercase())) {
+        return identity::blocked("name-in-use");
+    }
+    // A raw .pak import gathers all sibling files; isolate each download.
+    let download = match Scratch::new(&dl_dir()) {
+        Ok(d) => d,
+        Err(e) => return super::err_vi(&e.to_string()),
+    };
+    let out_dir = download.0.clone();
     let dl: Value = if let Some(gb) = &gb_url {
         let variant = mod_rec.get("variantName").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let size = mod_rec.get("fileSize").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -220,32 +244,13 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         });
     }
 
-    let mut archive_path = PathBuf::from(dl["filePath"].as_str().unwrap());
-    let cleanup = |archive: &Path, dl: &Value| {
-        if !crate::mods::has_reparse_ancestor_or_target(archive) {
-            let _ = std::fs::remove_file(archive);
-        }
-        if let Some(fp) = dl.get("filePath").and_then(|v| v.as_str()) {
-            let fpp = Path::new(fp);
-            if fpp != archive && !crate::mods::has_reparse_ancestor_or_target(fpp) {
-                let _ = std::fs::remove_file(fpp);
-            }
-        }
-        if let Some(cp) = dl.get("coverPath").and_then(|v| v.as_str()) {
-            let cpp = Path::new(cp);
-            if !crate::mods::has_reparse_ancestor_or_target(cpp) {
-                let _ = std::fs::remove_file(cpp);
-            }
-        }
-    };
-
-    // rename download to the previous live name so the replace keeps the name
-    if let Some(pl) = prev_live {
-        if let Some(wanted) = safe_rename_download_for_replace(&archive_path, &pl.name) {
-            archive_path = wanted;
-        }
+    let archive_path = PathBuf::from(dl["filePath"].as_str().unwrap());
+    let file = dl["gbFile"].as_str().unwrap_or("");
+    if file.is_empty() || dl["gbModId"] != source["id"]
+        || (prev_live.is_some() && !identity::file_matches(&prev_rec, file))
+        || identity::check_source(&dl, mod_rec).is_err() {
+        return identity::blocked("file-mismatch");
     }
-
     let direct_extra = matches!(
         archive_path.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
         Some("asi") | Some("lua") | Some("ini") | Some("dll")
@@ -256,63 +261,32 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     let ti = match TiEnv::new(&layout2.root, lib.clone(), run) {
         Ok(t) => t,
         Err(e) => {
-            cleanup(&archive_path, &dl);
             return mods_err_value(&e);
         }
     };
 
-    let mut after_added: Vec<String> = vec![];
-    let mut pak_err: Option<crate::mods::ModsError> = None;
-    let mut live_extracted = false;
-    if !direct_extra {
-        if game_running {
-            // `_wsExtractPakToLib`: extract straight into the library; no deployed copies.
-            let stem = if let Some(pl) = prev_live {
-                pl.name.clone()
-            } else {
-                archive_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()
-            };
-            match ti.import(&[archive_path.clone()], &stem, "", Some("replace"), true) {
-                Ok(added) => {
-                    live_extracted = true;
-                    after_added = added;
-                }
-                Err(e) => pak_err = Some(e),
-            }
-        } else {
-            // tI archive action with onExists:replace, accept:true; raw .pak wraps in a folder
-            let is_raw_pak = archive_path
-                .extension()
-                .map(|x| x.to_string_lossy().eq_ignore_ascii_case("pak"))
-                .unwrap_or(false);
-            let (src, raw_dir) = if is_raw_pak {
-                static RAWPAK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let seq = RAWPAK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let rd = std::env::temp_dir().join(format!("sp-rawpak-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), seq));
-                let sub = rd.join(archive_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
-                let dst = sub.join(archive_path.file_name().unwrap());
-                if !crate::mods::has_reparse_ancestor_or_target(&archive_path) && !crate::mods::has_reparse_ancestor_or_target(&dst) {
-                    let _ = std::fs::create_dir_all(&sub);
-                    let _ = std::fs::copy(&archive_path, &dst);
-                }
-                (sub, Some(rd))
-            } else {
-                (archive_path.clone(), None)
-            };
-            let stem = src.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            let stem = if is_raw_pak { stem } else { src.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default() };
-            let res = ti.import(std::slice::from_ref(&src), &stem, "", Some("replace"), true);
-            if let Some(rd) = raw_dir {
-                let _ = std::fs::remove_dir_all(&rd);
-            }
-            match res {
-                Ok(added) => after_added = added,
-                Err(e) => pak_err = Some(e),
+    let stage = match Scratch::new(&lib) {
+        Ok(d) => d,
+        Err(e) => return super::err_vi(&e.to_string()),
+    };
+    // Import to a private library, never to an existing folder. Validate one
+    // complete PAK set before switching the library and registry together.
+    let staged = match TiEnv::new(&layout2.root, stage.0.clone(), env.tx_run(&layout2)) {
+        Ok(t) => t,
+        Err(e) => return mods_err_value(&e),
+    };
+    let pak_err = if direct_extra || prev_kind == "extra" {
+        None
+    } else {
+        staged.import(std::slice::from_ref(&archive_path), "payload", "", None, false).err()
+    };
+    if direct_extra || prev_kind == "extra" || pak_err.is_some() {
+        if prev_live.is_some() { return identity::blocked("invalid-replacement"); }
+        if let Some(e) = &pak_err {
+            if !matches!(e, crate::mods::ModsError::Invalid(s) if s.starts_with("Không tìm thấy tệp mod (")) {
+                return mods_err_value(e);
             }
         }
-    }
-
-    if after_added.is_empty() && !live_extracted {
         // fallback: extra-mods install (asi/lua/dll/ini or non-pak archives)
         let res = match crate::writes::extra_install::install_extra_from_path(env, &archive_path, &title, auto_enable, Some(mod_id)) {
             Ok(v) => v,
@@ -322,12 +296,10 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
                     let pj = pe.to_json();
                     let msg = pj["message"].as_str().unwrap_or("").to_string();
                     let generic = msg.contains("Không tìm thấy tệp mod") || msg.contains("没有找到 Mod 文件");
-                    cleanup(&archive_path, &dl);
                     if !generic {
                         return mods_err_value(pe);
                     }
                 }
-                cleanup(&archive_path, &dl);
                 return mods_err_value(&e);
             }
         };
@@ -345,7 +317,6 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
             "installedAt": iso_now(),
         });
         let _ = write_json(&inst_file(&env.user_data), &inst);
-        cleanup(&archive_path, &dl);
         return json!({
             "ok": true,
             "updated": res.get("updated").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -363,8 +334,21 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         });
     }
 
-    // pak install succeeded
-    let inst_name = after_added.first().cloned().unwrap_or_else(|| title.clone());
+    let payload = stage.0.join("payload");
+    let mut receipt = json!({
+        "version": mod_rec["version"].as_str().unwrap_or("1.0"),
+        "updatedAt": mod_rec["updatedAt"].as_str().unwrap_or(""),
+        "modName": inst_name, "gbFile":file, "installedAt": iso_now(),
+        "verifiedSource":source, "verifiedFile":file,
+    });
+    receipt["contentFingerprint"] = match identity::fingerprint(&payload) {
+        Ok(fp) => fp,
+        Err(e) => return identity::blocked(e),
+    };
+    if let Err(e) = identity::commit(env, &ti, mod_id, &payload, receipt, identity.as_ref()) {
+        return e;
+    }
+    let live_extracted = game_running;
     // cover: write preview into the library mod folder
     if let Some(cp) = dl.get("coverPath").and_then(|v| v.as_str()) {
         let cpp = Path::new(cp);
@@ -384,7 +368,7 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
                         } else {
                             lib.join(&it.folder).join(&it.name)
                         };
-                        let _ = std::fs::write(dir.join(format!("preview_SP{}", ext)), &data);
+                        let _ = super::engine::atomic_write(&dir.join(format!("preview_SP{}", ext)), &data);
                     }
                 }
             }
@@ -396,6 +380,7 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
     let mut queued_toggle = false;
     let cur = super::engine::scan_items(env).into_iter().find(|x| x.name == inst_name);
     let mut now_enabled = cur.as_ref().map(|c| c.enabled).unwrap_or(false);
+    let game_running = env.game_running();
     if auto_enable {
         if game_running {
             // queue the enable for game exit
@@ -416,22 +401,9 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
         }
     }
 
-    // registry write
-    let mut inst = read_json(&inst_file(&env.user_data), json!({}));
-    inst[mod_id.to_string()] = json!({
-        "version": mod_rec.get("version").and_then(|v| v.as_str()).unwrap_or("1.0"),
-        "updatedAt": mod_rec.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(""),
-        "modName": inst_name,
-        "gbFile": dl.get("gbFile").and_then(|v| v.as_str()).unwrap_or(""),
-        "installedAt": iso_now(),
-    });
-    // order-preserving remove+insert like the shift_remove fix elsewhere: serde_json
-    // assignment on existing key keeps order in IndexMap for inserts at the same key.
-    let _ = write_json(&inst_file(&env.user_data), &inst);
     if !live_extracted {
-        super::engine::remember_after(env, &layout2, "install", "", false, &[], &after_added);
+        super::engine::remember_after(env, &layout2, "install", "", false, &[], std::slice::from_ref(&inst_name));
     }
-    cleanup(&archive_path, &dl);
 
     json!({
         "ok": true,
@@ -469,6 +441,25 @@ fn ws_snap_chain(user_data: &std::path::Path) -> Option<serde_json::Value> {
 }
 
 pub fn workshop_install(env: &WriteEnv, args: &Value) -> Value {
+    if let Some(raw) = args.get("expectedRoot") {
+        let normalize = |value: &str| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+                return None;
+            }
+            let normalized = trimmed.replace('\\', "/");
+            let normalized = normalized.trim_end_matches('/');
+            if normalized.is_empty() { None } else { Some(normalized.to_lowercase()) }
+        };
+        let expected = raw.as_str().and_then(|value| normalize(value));
+        let current = env
+            .game
+            .as_ref()
+            .and_then(|game| normalize(game.root.to_string_lossy().as_ref()));
+        if expected.is_none() || current.is_none() || expected != current {
+            return super::err_vi("expectedRoot does not match the selected game directory");
+        }
+    }
     let mod_id = args.get("modId").and_then(|v| v.as_i64()).filter(|x| *x > 0);
     let Some(mod_id) = mod_id else {
         return super::err_vi("modId: Invalid input: expected number, received undefined");
@@ -518,17 +509,7 @@ pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
         });
     }
     let has_nx = nexus_key(&env.user_data).is_some();
-    let is_outdated = |m: &Value, rec: Option<&Value>| -> bool {
-        let Some(rec) = rec else { return false };
-        let rv = rec.get("version").and_then(|v| v.as_str()).unwrap_or("1.0");
-        let mv = m.get("version").and_then(|v| v.as_str()).unwrap_or("1.0");
-        if rv != mv {
-            return true;
-        }
-        let mu = m.get("updatedAt").and_then(|v| v.as_str()).unwrap_or("");
-        let ru = rec.get("updatedAt").and_then(|v| v.as_str()).unwrap_or("");
-        !mu.is_empty() && ru != mu
-    };
+    use super::engine::identity::is_outdated;
     let can_dl = |m: &Value| -> bool {
         gb_url_of(m).is_some() || (has_nx && m.get("nexusModId").and_then(|v| v.as_i64()).unwrap_or(0) != 0)
     };
@@ -636,33 +617,26 @@ pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
     base(downloaded, skipped, failed, json!(errors), total, last_inst, false)
 }
 
-fn safe_rename_download_for_replace(archive_path: &Path, prev_name: &str) -> Option<PathBuf> {
-    if prev_name.is_empty()
-        || prev_name.contains('/')
-        || prev_name.contains('\\')
-        || prev_name.contains('\0')
-        || prev_name.contains("..")
-        || crate::mods::sanitize_rel(prev_name).is_err()
-    {
-        return None;
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(root: &Path) -> std::io::Result<Self> {
+        if crate::mods::has_reparse_ancestor_or_target(root) {
+            return Err(std::io::Error::other("unsafe workshop directory"));
+        }
+        std::fs::create_dir_all(root)?;
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let p = root.join(format!(".sp-ws-{}-{n}", std::process::id()));
+        std::fs::create_dir(&p)?;
+        Ok(Self(p))
     }
-    let ext = archive_path
-        .extension()
-        .map(|x| format!(".{}", x.to_string_lossy()))
-        .unwrap_or_default();
-    let wanted = archive_path.with_file_name(format!("{}{}", prev_name, ext));
-    if wanted.to_string_lossy().to_lowercase() == archive_path.to_string_lossy().to_lowercase() {
-        return None;
-    }
-    if crate::mods::has_reparse_ancestor_or_target(archive_path)
-        || crate::mods::has_reparse_ancestor_or_target(&wanted)
-    {
-        return None;
-    }
-    if std::fs::rename(archive_path, &wanted).is_ok() {
-        Some(wanted)
-    } else {
-        None
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !crate::mods::has_reparse_ancestor_or_target(&self.0) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 

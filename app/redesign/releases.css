@@ -1,0 +1,15 @@
+.sp-release-channel {
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #caa56880;
+  border-radius: 7px;
+  color: inherit;
+  background: #191919;
+  font: inherit;
+  color-scheme: dark;
+}
+.sp-release-channel:focus-visible { outline: 2px solid #eac88a; outline-offset: 2px; }
+.sp-release-channel:disabled { opacity: .65; }
+.gpu-pack-card .sp-component-state { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.gpu-pack-card .sp-component-state[data-state="current"] { color: #92dfb6; }
+.gpu-pack-card .sp-component-state[data-state="update"] { color: #f1cc87; }

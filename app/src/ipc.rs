@@ -400,6 +400,43 @@ pub fn dispatch_with_window<R: Runtime>(app: &AppHandle<R>, channel: &str, args:
     }
     {
         let state = app.state::<IpcState>();
+        if window_label == "main"
+            && matches!(
+            channel,
+            "silver:camera"
+                | "silver:voice"
+                | "silver:assistant"
+                | "silver:mod-review"
+                | "silver:ownership"
+                | "silver:pack-import"
+                | "silver:loader-health"
+                | "silver:loader-repair"
+                | "silver:workshop-identity"
+        ) {
+            let a0 = args.first().cloned().unwrap_or_else(|| json!({}));
+            let ctx = silvernia_core::readers::Ctx {
+                user_data: state.user_data.clone(),
+                game: silvernia_core::game::resolve(&state.user_data),
+            };
+            let host = silvernia_core::host::select_host();
+            let env = silvernia_core::writes::engine::WriteEnv::new(&ctx, host.as_ref());
+            use silvernia_core::writes;
+            return match channel {
+                "silver:camera" => writes::camera::camera(&env, &a0),
+                "silver:voice" => writes::voice::voice(
+                    &env,
+                    a0.get("action").and_then(Value::as_str).unwrap_or(""),
+                ),
+                "silver:assistant" => writes::assistant::assistant(&env, &a0),
+                "silver:mod-review" => writes::review::review(&env, &a0),
+                "silver:ownership" => writes::ownership::ownership(&env),
+                "silver:pack-import" => writes::pack_import::pack_import(&env, &a0),
+                "silver:loader-health" => writes::loader::loader_health(&env, false),
+                "silver:loader-repair" => writes::loader::loader_health(&env, true),
+                "silver:workshop-identity" => writes::engine::workshop_identity_report(&env),
+                _ => unreachable!(),
+            };
+        }
         if let Some(v) = crate::writes_dispatch::try_write(&state, channel, &args) {
             return wrap_write_response(channel, v);
         }

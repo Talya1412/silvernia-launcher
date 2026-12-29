@@ -24,6 +24,9 @@ import { upgradeLangSwitcher } from './lang-switcher-upgrade.mjs';
 import { upgradeWorkshopRenderer } from './workshop-markup-upgrade.mjs';
 import { upgradeStatusChipsI18n } from './status-chips-i18n.mjs';
 import { redesign } from './redesign/index.mjs';
+import { upgrade, upgradeStyles } from './redesign/upgrade.mjs';
+import { launchPreload } from './redesign/launch-guard.mjs';
+import { installFreecam } from './redesign/freecam-assets.mjs';
 
 const legacyUi = process.argv.includes('--legacy-ui') || process.env.SLN_LEGACY_UI === '1';
 const appDir = process.argv[2];
@@ -118,7 +121,13 @@ for (const k of renderer) {
   if (buf.includes('className: "about-sub", children: [')) {
     files.set(k, Buffer.from(upgradeAboutVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
     files.set(k, Buffer.from(upgradeFooterVersion(files.get(k).toString('utf8'), aboutBuildVersion)));
-    if (!legacyUi) files.set(k, Buffer.from(redesign(files.get(k).toString('utf8'))));
+    if (!legacyUi) {
+      const redesigned = redesign(files.get(k).toString('utf8'));
+      const fixture = path.join(repoRoot, 'target', 'redesign-fixture', 'index-BKBZt0e8.js');
+      fs.mkdirSync(path.dirname(fixture), { recursive: true });
+      fs.writeFileSync(fixture, redesigned);
+      files.set(k, Buffer.from(upgrade(redesigned)));
+    }
     aboutPanels++;
   }
 }
@@ -139,6 +148,7 @@ html = html.replace(/(<script type="module")/, '<script src="bridge.js"></script
 html = html.replace(/connect-src 'self'/, "connect-src 'self' ipc: http://ipc.localhost");
 if (!legacyUi) {
   fs.copyFileSync(path.join(repoRoot, 'app', 'redesign', 'redesign.css'), path.join(outDir, 'redesign.css'));
+  for (const name of upgradeStyles) fs.appendFileSync(path.join(outDir, 'redesign.css'), '\n' + fs.readFileSync(path.join(repoRoot, 'app', 'redesign', name + '.css'), 'utf8'));
   html = html.replace('</head>', '<link rel="stylesheet" href="redesign.css">\n</head>');
 }
 fs.writeFileSync(indexPath, html);
@@ -147,7 +157,8 @@ const template = fs.readFileSync(path.join(repoRoot, 'app', 'bridge.js'), 'utf8'
 const preloadSource = files.get(preloadKey).toString('utf8');
 if (preloadSource.includes('__rec')) { console.error('instrumented test build, use a clean packed app dir'); process.exit(1); }
 if (!template.includes('/*__PRELOAD_SOURCE__*/')) { console.error('bridge.js template missing marker'); process.exit(1); }
-const bridge = template.replace('/*__PRELOAD_SOURCE__*/', () => preloadSource);
+const guardedPreload = legacyUi ? preloadSource : launchPreload(preloadSource);
+const bridge = template.replace('/*__PRELOAD_SOURCE__*/', () => guardedPreload);
 fs.writeFileSync(path.join(outDir, 'bridge.js'), bridge);
 console.log('ui prepared:', renderer.length + 1, 'files,', Math.round((fs.statSync(indexPath).size + bridge.length) / 1024) + 'k html+bridge');
 
@@ -240,6 +251,11 @@ const luaVal = eval('`' + raw + '`');
   fs.writeFileSync(dest, bytes);
   written.set('embedded/main.lua', sha256(bytes));
 }
+
+// Validate the original and replacement scripts, then check the shipped bytes.
+installFreecam(outDir);
+const freecamScript = 'freecam-dither/ue4ss/Mods/FreeCamDither/Scripts/main.lua';
+written.set(freecamScript, sha256(fs.readFileSync(path.join(silverOut, freecamScript))));
 
 // ---------- verify against the manifest ----------
 let bad = 0;

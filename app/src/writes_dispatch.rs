@@ -486,7 +486,7 @@ fn zed_regex(pattern: &str) -> Value {
     json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":[],"message":format!("Invalid string: must match pattern {}", pattern)})
 }
 
-/// `ed = z.object({token: z.string().regex(/^[a-f0-9]{64}$/), action: z.enum(["repair","skip"])}).strict()`
+/// `ed = z.object({token: z.string().regex(/^[a-f0-9]{64}$/), action: z.enum(["repair","skip","launcherOnly","continueGame"]), gameToken: z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict()`
 /// — the optional launch-args validation at the IPC boundary. Returns the zod
 /// error envelope when the payload is present but malformed; None when valid/absent.
 fn validate_launch_ed(a0: &Value) -> Option<Value> {
@@ -499,27 +499,37 @@ fn validate_launch_ed(a0: &Value) -> Option<Value> {
         issues.push(json!({"expected":"object","code":"invalid_type","path":[],"message":format!("Invalid input: expected object, received {}", received)}));
         return Some(zod_issues_error(issues));
     };
+    let hex64 = |v: &Value| v.as_str().map(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())).unwrap_or(false);
     match obj.get("token") {
         None => issues.push(json!({"expected":"string","code":"invalid_type","path":["token"],"message":"Invalid input: expected string, received undefined"})),
         Some(t) => {
-            let ok = t.as_str().map(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())).unwrap_or(false);
-            if !ok {
+            if !hex64(t) {
                 let mut issue = zed_regex("/^[a-f0-9]{64}$/");
                 issue.as_object_mut().unwrap().insert("path".into(), json!(["token"]));
                 issues.push(issue);
             }
         }
     }
+    let action = obj.get("action").and_then(|a| a.as_str());
     match obj.get("action") {
         None => issues.push(json!({"expected":"string","code":"invalid_type","path":["action"],"message":"Invalid input: expected string, received undefined"})),
         Some(a) => {
-            let ok = a.as_str().map(|s| s == "repair" || s == "skip").unwrap_or(false);
+            let ok = a.as_str().map(|s| matches!(s, "repair" | "skip" | "launcherOnly" | "continueGame")).unwrap_or(false);
             if !ok {
-                issues.push(json!({"code":"invalid_value","values":["repair","skip"],"path":["action"],"message":"Invalid option: expected one of \"repair\"|\"skip\""}));
+                issues.push(json!({"code":"invalid_value","values":["repair","skip","launcherOnly","continueGame"],"path":["action"],"message":"Invalid option: expected one of \"repair\"|\"skip\"|\"launcherOnly\"|\"continueGame\""}));
             }
         }
     }
-    let extras: Vec<&String> = obj.keys().filter(|k| k.as_str() != "token" && k.as_str() != "action").collect();
+    if let Some(game_token) = obj.get("gameToken") {
+        if matches!(action, Some("launcherOnly" | "continueGame")) {
+            issues.push(json!({"code":"unrecognized_keys","keys":["gameToken"],"path":[],"message":"Unrecognized key: \"gameToken\""}));
+        } else if !hex64(game_token) {
+            let mut issue = zed_regex("/^[a-f0-9]{64}$/");
+            issue.as_object_mut().unwrap().insert("path".into(), json!(["gameToken"]));
+            issues.push(issue);
+        }
+    }
+    let extras: Vec<&String> = obj.keys().filter(|k| !matches!(k.as_str(), "token" | "action" | "gameToken")).collect();
     if !extras.is_empty() {
         let keys: Vec<Value> = extras.iter().map(|k| json!(k)).collect();
         let list = extras.iter().map(|k| format!("\"{}\"", k)).collect::<Vec<_>>().join(", ");
@@ -941,7 +951,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                     frame_source: cfg.memo_frame_source(&root_str),
                     resources_dir: silvernia_core::status::resources_dir(),
                     host,
-                    lang,
+                    lang: lang.clone(),
                     profile,
                     signature_restored,
                     mw: None,
@@ -955,8 +965,12 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                         for (zh, vi) in &lout.logs {
                             ev2.log(zh, vi);
                         }
-                        relaunched = true;
-                        fast_launch = lout.result.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);
+                        if lout.result.get("gameWarning").is_some() || lout.result.get("modWarning").is_some() {
+                            launch_err = lout.logs.last().map(|(_, vi)| vi.clone()).unwrap_or_default();
+                        } else {
+                            relaunched = true;
+                            fast_launch = lout.result.get("fastLaunch").and_then(|v| v.as_bool()).unwrap_or(false);
+                        }
                     }
                     Err(e) => {
                         // eager-log parity: lines collected before the failure were
@@ -1070,20 +1084,6 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
         "sp:toolbox:launch" | "sp:toolbox:fast-launch" => {
             use silvernia_core::writes::launch as lp;
             let fast = channel.ends_with("fast-launch");
-            // Electron IA.launch / IA.fastLaunch handler prelude (main_full):
-            // `_wsFlushQueue("pre-launch")` on both channels; normal launch also
-            // `_wsLaunchEnabledTools()` and `_consolidateInGameOverlays(binDir)`,
-            // all catch-swallowed, before the core launch runs.
-            let pre_summary = engine::flush_queue(&env, "pre-launch");
-            emit_queue_flush_log(&pre_summary);
-            if !fast {
-                for (zh, vi) in engine::ws_launch_enabled_tools(&env, host) {
-                    filter_events().log(&zh, &vi);
-                }
-                if let Some(game) = env.game.as_ref() {
-                    silvernia_core::writes::gfx::mfg6x::consolidate_ingame_overlays(&game.bin_dir);
-                }
-            }
             // `ed.optional().parse(r)` at the IPC boundary — zod parse failures
             // surface as the issues-dump io envelope before any launch work.
             if let Some(err) = validate_launch_ed(&a0) {
@@ -1114,6 +1114,24 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                     silvernia_core::writes::gfx::install::apply_reshade_signature(ic, &ev, false, &tier_for_closure);
                 }
             };
+            // Electron IA.launch / IA.fastLaunch handler prelude (main_full):
+            // `_wsFlushQueue("pre-launch")` on both channels; normal launch also
+            // `_wsLaunchEnabledTools()` and `_consolidateInGameOverlays(binDir)`,
+            // all catch-swallowed. The launch hook runs it only after the file guard.
+            let bin_dir_for_prelude = game.bin_dir.clone();
+            let prelude = || {
+                let pre_summary = engine::flush_queue(&env, "pre-launch");
+                emit_queue_flush_log(&pre_summary);
+                if !fast {
+                    for (zh, vi) in engine::ws_launch_enabled_tools(&env, host) {
+                        filter_events().log(&zh, &vi);
+                    }
+                    silvernia_core::writes::gfx::mfg6x::consolidate_ingame_overlays(&bin_dir_for_prelude);
+                }
+            };
+            let stage = |launch_stage: &str| {
+                crate::events::emit("sp:toolbox:on-progress", json!({"launchStage": launch_stage}));
+            };
             let lcx = lp::LaunchCtx {
                 game_root: root_str.clone(),
                 platform: String::new(),
@@ -1130,7 +1148,7 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
                 game_running: env.running,
                 signfix_apply: Some(&signfix),
             };
-            match lp::launch(&lcx, fast) {
+            match lp::launch_with_hooks(&lcx, fast, prelude, &stage) {
                 Ok(out) => {
                     let ev = filter_events();
                     for (zh, vi) in &out.logs {

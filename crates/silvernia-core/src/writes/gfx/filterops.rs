@@ -690,16 +690,21 @@ fn fallback_full_entry() -> crate::catalog::CatalogEntry {
     }
 }
 
+fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn patch_offer_entry(full: &crate::catalog::CatalogEntry, patch: &Value) -> Option<crate::catalog::CatalogEntry> {
     let path = patch.get("path").and_then(|v| v.as_str())?;
     if path.is_empty() {
         return None;
     }
+    let sha256 = patch.get("sha256").and_then(|v| v.as_str()).filter(|v| valid_sha256_hex(v))?;
     Some(crate::catalog::CatalogEntry {
         id: ZI.to_string(),
         version: full.version.clone(),
         size: patch.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
-        sha256: patch.get("sha256").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        sha256: sha256.to_string(),
         path: path.to_string(),
         min_app: full.min_app.clone(),
         quark: None,
@@ -815,5 +820,42 @@ pub fn download(ctx: &FilterOpsCtx, ev: &Events, edition: Option<&str>, app_vers
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn patch_with_hash(hash: Option<&str>) -> Value {
+        match hash {
+            Some(hash) => json!({"path": "patch.sppatch", "size": 1, "sha256": hash}),
+            None => json!({"path": "patch.sppatch", "size": 1}),
+        }
+    }
+
+    #[test]
+    fn patch_missing_hash_is_rejected() {
+        assert!(patch_offer_entry(&fallback_full_entry(), &patch_with_hash(None)).is_none());
+    }
+
+    #[test]
+    fn patch_short_hash_is_rejected() {
+        let hash = "a".repeat(63);
+        assert!(patch_offer_entry(&fallback_full_entry(), &patch_with_hash(Some(&hash))).is_none());
+    }
+
+    #[test]
+    fn patch_invalid_hex_hash_is_rejected() {
+        let hash = format!("{}g", "a".repeat(63));
+        assert!(patch_offer_entry(&fallback_full_entry(), &patch_with_hash(Some(&hash))).is_none());
+    }
+
+    #[test]
+    fn patch_valid_hash_is_accepted() {
+        let hash = "a".repeat(64);
+        let offer = patch_offer_entry(&fallback_full_entry(), &patch_with_hash(Some(&hash))).expect("valid patch");
+        assert_eq!(offer.sha256, hash);
     }
 }

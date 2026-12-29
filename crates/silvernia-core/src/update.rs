@@ -6,10 +6,23 @@ pub const SU_REPO: &str = "Talya1412/silvernia-launcher";
 #[derive(Default, Clone)]
 struct SuState {
     latest: Option<Value>,
+    channel: Option<(std::path::PathBuf, bool)>,
     downloaded_path: String,
     downloaded_ver: String,
     downloaded_sha: String,
     downloading: bool,
+}
+
+impl SuState {
+    // Download/apply IPC takes no arguments. Re-check the opt-in even when
+    // the renderer still has an old release card.
+    fn checked_release(&self) -> Option<&Value> {
+        let (root, preview) = self.channel.as_ref()?;
+        if *preview != (crate::update_prefs::get(root)["channel"] == "preview") {
+            return None;
+        }
+        self.latest.as_ref().filter(|info| info["available"] == true)
+    }
 }
 
 fn su_state() -> &'static std::sync::Mutex<SuState> {
@@ -72,8 +85,8 @@ fn resolve_update_redirect(current: &str, location: &str) -> Result<String, Stri
     {
         return Err("Blocked invalid redirect location.".into());
     }
-    if loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://")
-        || loc.len() >= 7 && loc[..7].eq_ignore_ascii_case("http://")
+    if loc.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || loc.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
     {
         return Ok(loc.to_string());
     }
@@ -174,37 +187,81 @@ fn fetch_text(url: &str, timeout_ms: u64) -> String {
     String::from_utf8(buf).unwrap_or_default()
 }
 
-fn cmp_ver(a: &str, b: &str) -> i64 {
-    let pa: Vec<i64> = a.trim_start_matches(['v', 'V']).split('.').map(|x| x.parse().unwrap_or(0)).collect();
-    let pb: Vec<i64> = b.trim_start_matches(['v', 'V']).split('.').map(|x| x.parse().unwrap_or(0)).collect();
-    let n = pa.len().max(pb.len()).max(4);
-    for i in 0..n {
-        let d = pa.get(i).copied().unwrap_or(0) - pb.get(i).copied().unwrap_or(0);
-        if d != 0 {
-            return d;
+// Silvernia publishes numeric stable versions (including legacy four-part
+// builds) and -preview.N. Unknown suffixes must never be treated as stable.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Track {
+    Preview(u64),
+    Stable,
+}
+
+fn version_key(version: &str) -> Option<([u64; 4], Track)> {
+    fn number(s: &str) -> Option<u64> {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
+        s.parse().ok()
     }
-    0
+    let (core, track) = match version.split_once("-preview.") {
+        Some((core, n)) => (core, Track::Preview(number(n)?)),
+        None => (version, Track::Stable),
+    };
+    let mut parts = core.split('.');
+    let major = number(parts.next()?)?;
+    let minor = number(parts.next()?)?;
+    let patch = number(parts.next().unwrap_or("0"))?;
+    let build = number(parts.next().unwrap_or("0"))?;
+    parts.next().is_none().then_some(([major, minor, patch, build], track))
+}
+
+fn cmp_ver(a: &str, b: &str) -> i64 {
+    let key = |v: &str| version_key(v.strip_prefix(['v', 'V']).unwrap_or(v));
+    match (key(a), key(b)) {
+        (Some(a), Some(b)) => a.cmp(&b) as i64,
+        _ => 0, // fail closed on an unknown local version
+    }
+}
+
+fn select_release(feed: &Value, preview: bool) -> Option<(&Value, &str)> {
+    let releases = feed.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(feed));
+    releases.iter().filter_map(|rel| {
+        if rel["draft"] != false {
+            return None;
+        }
+        let tag = rel["tag_name"].as_str()?;
+        let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+        let key = version_key(version)?;
+        if version.split('-').next()?.split('.').count() < 3
+            || (key.1 == Track::Stable && rel["prerelease"] != false)
+            || (!preview && key.1 != Track::Stable)
+        {
+            return None;
+        }
+        Some((key, rel, version))
+    }).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, rel, version)| (rel, version))
+}
+
+fn launcher_asset(name: &str, version: &str) -> bool {
+    version_key(version).is_some() && name.eq_ignore_ascii_case(&format!("SilverniaLauncher-{version}.exe"))
+}
+
+fn preview_enabled(ctx: &crate::readers::Ctx) -> bool {
+    crate::update_prefs::get(&ctx.user_data)["channel"] == "preview"
 }
 
 pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
     let current_version = crate::status::APP_VERSION;
-    let api_url = format!("https://api.github.com/repos/{}/releases/latest", SU_REPO);
-    let rel = fetch_json(&api_url, 12000)?;
-    let tag = rel.get("tag_name").or_else(|| rel.get("name")).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-    let re = regex::Regex::new(r"(?i)^v?(\d+\.\d+\.\d+(?:\.\d+)?)(?:-[A-Za-z0-9._-]+)?$").unwrap();
-    let latest_version = re.captures(&tag).map(|c| c[1].to_string()).unwrap_or_default();
-    if latest_version.is_empty() {
-        return Err("Invalid release version tag.".into());
-    }
+    let preview = preview_enabled(ctx);
+    let suffix = if preview { "?per_page=30" } else { "/latest" };
+    let api_url = format!("https://api.github.com/repos/{SU_REPO}/releases{suffix}");
+    let feed = fetch_json(&api_url, 12000)?;
+    let (rel, latest_version) = select_release(&feed, preview)
+        .ok_or("No published release on this channel.")?;
     let empty: Vec<Value> = vec![];
     let assets = rel.get("assets").and_then(|x| x.as_array()).unwrap_or(&empty);
-    let exe_re = regex::Regex::new(r"(?i)^SilverniaLauncher-[\d.]+\.exe$").unwrap();
-    let any_exe = regex::Regex::new(r"(?i)\.exe$").unwrap();
     let exe_asset = assets
         .iter()
-        .find(|x| exe_re.is_match(x.get("name").and_then(|n| n.as_str()).unwrap_or("")))
-        .or_else(|| assets.iter().find(|x| any_exe.is_match(x.get("name").and_then(|n| n.as_str()).unwrap_or(""))));
+        .find(|x| launcher_asset(x["name"].as_str().unwrap_or(""), latest_version));
     let mut expected_sha = String::new();
     if let Some(asset) = exe_asset {
         let digest = asset.get("digest").and_then(|x| x.as_str()).unwrap_or("");
@@ -213,8 +270,11 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
             expected_sha = c[1].to_lowercase();
         }
     }
-    if expected_sha.is_empty() {
-        let sum_asset = assets.iter().find(|x| x.get("name").and_then(|n| n.as_str()).map(|n| n.to_lowercase().contains("sha256")).unwrap_or(false));
+    let available = cmp_ver(latest_version, current_version) > 0;
+    if available && expected_sha.is_empty() {
+        let sidecar = format!("SilverniaLauncher-{latest_version}.exe.sha256");
+        let sum_asset = assets.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&sidecar)))
+            .or_else(|| assets.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("SHA256SUMS.txt"))));
         if let (Some(sum), Some(exe)) = (sum_asset, exe_asset) {
             if let Some(dl) = sum.get("browser_download_url").and_then(|x| x.as_str()) {
                 let txt = fetch_text(dl, 10000);
@@ -222,7 +282,8 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
                 let exe_name = exe.get("name").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
                 for ln in txt.lines() {
                     if let Some(c) = lm.captures(ln.trim()) {
-                        if c[2].trim().to_lowercase() == exe_name {
+                        // package-release.sh runs sha256sum with an absolute path.
+                        if c[2].trim().rsplit(['/', '\\']).next().is_some_and(|n| n.eq_ignore_ascii_case(&exe_name)) {
                             expected_sha = c[1].to_lowercase();
                             break;
                         }
@@ -231,16 +292,15 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
             }
         }
     }
-    if expected_sha.is_empty() {
-        let body = rel.get("body").and_then(|x| x.as_str()).unwrap_or("");
-        let bm = regex::Regex::new(r"(?i)sha256[:=\s`]+([0-9a-f]{64})").unwrap();
-        if let Some(c) = bm.captures(body) {
-            expected_sha = c[1].to_lowercase();
-        }
-    }
     let dl_url = exe_asset.and_then(|x| x.get("browser_download_url")).and_then(|x| x.as_str()).unwrap_or("");
-    let available = cmp_ver(&latest_version, current_version) > 0 && !dl_url.is_empty();
-    let download_url = if !dl_url.is_empty() { assert_https_host(dl_url).unwrap_or_default() } else { String::new() };
+    let download_url = if available {
+        if expected_sha.is_empty() {
+            return Err("No matching launcher with a SHA-256 digest.".into());
+        }
+        assert_https_host(dl_url)?
+    } else {
+        String::new()
+    };
     let release_url = match rel.get("html_url").and_then(|x| x.as_str()) {
         Some(u) => assert_https_host(u).unwrap_or_else(|_| format!("https://github.com/{}/releases", SU_REPO)),
         None => format!("https://github.com/{}/releases", SU_REPO),
@@ -248,8 +308,9 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
     let state = read_update_state(ctx);
     let dl_path = state.get("downloadedPath").and_then(|x| x.as_str()).unwrap_or("");
     let dl_ver = state.get("downloadedVer").and_then(|x| x.as_str()).unwrap_or("");
-    let ready = dl_ver == latest_version && !dl_path.is_empty() && std::path::Path::new(dl_path).is_file();
-    let downloaded_sha = if dl_ver == latest_version { state.get("downloadedSha").and_then(|x| x.as_str()).unwrap_or("").to_string() } else { String::new() };
+    let ready = available && dl_ver == latest_version && state["downloadedSha"] == expected_sha
+        && std::path::Path::new(dl_path).is_file();
+    let downloaded_sha = if ready { expected_sha.as_str() } else { "" };
     let info = json!({
         "currentVersion": current_version,
         "latestVersion": latest_version,
@@ -265,8 +326,12 @@ pub fn app_update_check(ctx: &crate::readers::Ctx) -> Result<Value, String> {
         "downloadedSha": downloaded_sha,
     });
     // Electron `_suState.latest = info` before returning.
+    if preview != preview_enabled(ctx) {
+        return Err("Release channel changed. Check again.".into());
+    }
     if let Ok(mut g) = su_state().lock() {
         g.latest = Some(info.clone());
+        g.channel = Some((ctx.user_data.clone(), preview));
     }
     Ok(info)
 }
@@ -280,27 +345,10 @@ fn read_update_state(_ctx: &crate::readers::Ctx) -> Value {
     })
 }
 
-/// silver:app-update-prefs-set — port of `_suWritePrefs` merge semantics
-/// (main_full.cjs @1670257): only boolean keys present in the patch merge onto
-/// the current prefs; the file is written JSON.stringify(next, null, 2) and the
-/// merged object is returned.
+/// Use the same atomic partial merge as the app's preference IPC.
 pub fn app_update_prefs_set(ctx: &crate::readers::Ctx, patch: &Value) -> Value {
-    let cur = crate::readers::app_update_prefs_get(ctx);
-    let mut auto_check = cur.get("autoCheck").and_then(|v| v.as_bool()).unwrap_or(true);
-    let mut auto_download = cur.get("autoDownload").and_then(|v| v.as_bool()).unwrap_or(false);
-    if let Some(b) = patch.get("autoCheck").and_then(|v| v.as_bool()) {
-        auto_check = b;
-    }
-    if let Some(b) = patch.get("autoDownload").and_then(|v| v.as_bool()) {
-        auto_download = b;
-    }
-    let next = json!({"autoCheck": auto_check, "autoDownload": auto_download});
-    let fp = ctx.user_data.join("silvernia-update.json");
-    if let Some(dir) = fp.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&fp, serde_json::to_string_pretty(&next).unwrap_or_default());
-    next
+    crate::update_prefs::set(&ctx.user_data, Some(patch))
+        .unwrap_or_else(|e| crate::writes::err_vi(&e.to_string()))
 }
 
 // ---------- app-update download/apply write channels ----------
@@ -357,12 +405,17 @@ pub fn app_update_download_with(
     }
     let url = assert_https_host_with(dl_url, allow_loopback)?;
     let asset_name = info.get("assetName").and_then(|x| x.as_str()).unwrap_or("");
-    let name_re = regex::Regex::new(r"(?i)^SilverniaLauncher-[\d.]+\.exe$").unwrap();
-    if !name_re.is_match(asset_name) {
+    let latest_ver = info.get("latestVersion").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if !launcher_asset(asset_name, &latest_ver) {
         return Err("Blocked unexpected update asset filename.".into());
     }
-    let latest_ver = info.get("latestVersion").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if cmp_ver(&latest_ver, crate::status::APP_VERSION) <= 0 {
+        return Err("No newer release ready to download.".into());
+    }
     let expected_sha = info.get("expectedSha").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+    if !allow_loopback && (expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err("Missing or invalid SHA-256 digest.".into());
+    }
 
     if crate::mods::has_reparse_ancestor_or_target(stage) {
         return Err("Refusing to use symlink or junction update stage directory.".into());
@@ -443,7 +496,7 @@ pub fn app_update_download_with(
             return Err("Downloaded file is not a valid Windows executable (MZ).".into());
         }
         let actual_sha = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect::<String>();
-        if !expected_sha.is_empty() && actual_sha != expected_sha {
+        if actual_sha != expected_sha {
             let _ = std::fs::remove_file(&part);
             let exp12: String = expected_sha.chars().take(12).collect();
             let act12: String = actual_sha.chars().take(12).collect();
@@ -466,7 +519,7 @@ pub fn app_update_download_with(
             "path": target.to_string_lossy(),
             "version": latest_ver,
             "sha256": actual_sha,
-            "verified": !expected_sha.is_empty(),
+            "verified": true,
         }))
     })();
     if result.is_err() {
@@ -486,7 +539,7 @@ pub fn app_update_download(on_progress: impl FnMut(Value)) -> Value {
             return crate::writes::err_vi("Update download already in progress.");
         }
         g.downloading = true;
-        g.latest.clone()
+        g.checked_release().cloned()
     };
     let finish = |v: Value| -> Value {
         if let Ok(mut g) = su_state().lock() {
@@ -579,7 +632,21 @@ pub fn app_update_apply_with(
 
 /// `silver:app-update-apply` — reads the staged path from `_suState`.
 pub fn app_update_apply(host: &dyn crate::host::Host) -> Value {
-    let fp = su_state().lock().map(|g| g.downloaded_path.clone()).unwrap_or_default();
+    let staged = su_state().lock().ok().and_then(|g| {
+        let info = g.checked_release()?;
+        (!g.downloading && info["latestVersion"] == g.downloaded_ver
+            && info["expectedSha"] == g.downloaded_sha && !g.downloaded_sha.is_empty())
+            .then(|| (g.downloaded_path.clone(), g.downloaded_sha.clone()))
+    });
+    let Some((fp, expected)) = staged else {
+        return crate::writes::err_vi("No verified update for this channel. Check again.");
+    };
+    let path = std::path::Path::new(&fp);
+    if crate::mods::has_reparse_ancestor_or_target(path)
+        || crate::status::sha256_file_strict(path) != Ok(expected)
+    {
+        return crate::writes::err_vi("Staged update failed SHA-256 verification.");
+    }
     match app_update_apply_with(&fp, &stage_dir(), host, Some(350)) {
         Ok(v) => v,
         Err(e) => crate::writes::err_vi(&e),
@@ -618,6 +685,49 @@ mod tests {
         assert!(cmp_ver("1.7.6.11", "1.7.6.2") > 0);
         assert!(cmp_ver("1.0.0", "1.0.0.1") < 0);
         assert!(cmp_ver("V2.1", "2.0.9.9") > 0);
+        assert!(cmp_ver("v2.0.0-preview.10", "2.0.0-preview.3") > 0);
+        assert!(cmp_ver("2.0.0-preview.3", "2.0.0-preview.10") < 0);
+        assert!(cmp_ver("2.0.0", "2.0.0-preview.10") > 0);
+        assert!(cmp_ver("2.0.0-preview.10", "2.0.0") < 0);
+        assert!(cmp_ver("1.7.6.11", "2.0.0-preview.3") < 0);
+    }
+
+    #[test]
+    fn release_selection_is_numeric_and_channel_scoped() {
+        let feed = json!([
+            {"tag_name":"v3.0.0","draft":true,"prerelease":false},
+            {"tag_name":"v2.0.0-preview.3","draft":false,"prerelease":true},
+            {"tag_name":"v2.0.0-preview.10","draft":false,"prerelease":true},
+            {"tag_name":"v2.0.0-preview.9","draft":false,"prerelease":false},
+            {"tag_name":"v3.0.0-unknown","draft":false,"prerelease":false},
+            {"tag_name":"1.7.6.11","draft":false,"prerelease":false}
+        ]);
+        assert_eq!(select_release(&feed, false).unwrap().1, "1.7.6.11");
+        assert_eq!(select_release(&feed, true).unwrap().1, "2.0.0-preview.10");
+        assert!(select_release(&feed[1], false).is_none());
+        let version = "2.0.0-preview.10";
+        assert!(launcher_asset("SilverniaLauncher-2.0.0-preview.10.exe", version));
+        assert!(!launcher_asset("SilverniaLauncher-2.0.0.exe", version));
+        assert!(!launcher_asset("SilverniaLauncher-2.0.0-preview.3.exe", version));
+        assert!(!launcher_asset("setup.exe", version));
+        assert!(!launcher_asset("SilverniaLauncher-../evil.exe", "../evil"));
+    }
+
+    #[test]
+    fn update_download_rejects_missing_hash_and_downgrades_before_staging() {
+        let stage = crate::testutil::unique_dir("upd-no-hash").join("stage");
+        for (version, reason) in [("99.0.0-preview.10", "SHA-256"), ("1.0.0", "No newer")] {
+            let info = json!({
+                "available": true,
+                "latestVersion": version,
+                "assetName": format!("SilverniaLauncher-{version}.exe"),
+                "downloadUrl": "https://github.com/"
+            });
+            let err = app_update_download_with(&info, &stage, 1, false, |_| {}).unwrap_err();
+            assert!(err.contains(reason), "{err}");
+            assert!(!stage.exists());
+        }
+        let _ = std::fs::remove_dir_all(stage.parent().unwrap());
     }
 
     #[test]

@@ -19,6 +19,12 @@ pub mod wsinstall;
 pub mod spf;
 pub mod modfolders;
 pub mod gfx;
+pub mod voice;
+pub mod assistant;
+pub mod camera;
+pub mod ownership;
+pub mod review;
+pub mod pack_import;
 
 use serde_json::{json, Value};
 use std::path::Path;

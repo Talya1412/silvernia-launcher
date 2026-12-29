@@ -37,6 +37,9 @@ fn unique_dir(tag: &str) -> PathBuf {
 fn game_layout(game_root: &Path, launcher: Option<PathBuf>) -> silvernia_core::game::GameLayout {
     let bin = game_root.join("SilverPalace").join("Binaries").join("Win64");
     std::fs::create_dir_all(&bin).unwrap();
+    let paks = game_root.join("SilverPalace").join("Content").join("Paks");
+    std::fs::create_dir_all(&paks).unwrap();
+    std::fs::write(paks.join("pakchunk1-Project-WindowsClient.pak"), b"x").unwrap();
     silvernia_core::game::GameLayout {
         root: game_root.to_path_buf(),
         exe: game_root.join("SilverPalaceClient.exe"),
@@ -121,6 +124,54 @@ fn launch_guards_running_and_missing_launcher() {
 
     let err = launch::launch(&lcx_run, true).unwrap_err().err;
     assert_eq!(err.code, "game-running");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn launch_missing_game_files_warns_without_process_prelude() {
+    let base = unique_dir("gamewarning");
+    let ud = base.join("userdata");
+    std::fs::create_dir_all(&ud).unwrap();
+    let host = RecordingHost::with_script("spawn", json!(0));
+    let game_root = base.join("game");
+    let launcher_exe = game_root.join("Launcher.exe");
+    std::fs::create_dir_all(&game_root).unwrap();
+    std::fs::write(&launcher_exe, b"fake").unwrap();
+    let layout = game_layout(&game_root, Some(launcher_exe));
+    std::fs::write(
+        game_root
+            .join("SilverPalace")
+            .join("Content")
+            .join("Paks")
+            .join("pakchunk1-Project-WindowsClient.pak"),
+        b"",
+    )
+    .unwrap();
+    let r_false = FakeRunning(false);
+    let lcx = make_lcx(&ud, &layout, &host, &r_false, None);
+    let prelude_calls = AtomicU64::new(0);
+
+    let out = launch::launch_with_hooks(
+        &lcx,
+        false,
+        || {
+            prelude_calls.fetch_add(1, Ordering::Relaxed);
+        },
+        &|_| {},
+    )
+    .unwrap();
+
+    assert_eq!(out.result["panelKey"], "");
+    let warning = &out.result["gameWarning"];
+    assert_eq!(warning["level"], "warn");
+    assert_eq!(warning["official"], false);
+    assert!(!warning["token"].as_str().unwrap_or_default().is_empty());
+    assert!(warning["detail"]["en"].as_str().unwrap_or_default().contains("Content/Paks"));
+    assert_eq!(out.logs.len(), 1);
+    assert_eq!(prelude_calls.load(Ordering::Relaxed), 0);
+    let rec = host.recorded();
+    assert!(rec.iter().all(|c| c.op != "spawn" && c.op != "spawn_capture" && c.op != "open_url"));
 
     let _ = std::fs::remove_dir_all(&base);
 }

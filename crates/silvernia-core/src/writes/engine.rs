@@ -1,6 +1,8 @@
 //! P1 write channels, translated from Electron 1.7.6.11 main-process handlers.
 //! Every mod-mutating operation goes through the tx engine (mods::tx::run_tx);
 //! shell side-effects go through the Host seam. JSON side files use atomic writes.
+#[path = "identity.rs"]
+pub(crate) mod identity;
 use crate::mods::tx::{run_tx, FsOp, TxRun};
 use crate::mods::{library, Clock, GameRunning, ModsError, ModsResult};
 use crate::mods::plan::GameLayout2;
@@ -358,6 +360,22 @@ pub(crate) fn scan_list_payload(env: &WriteEnv) -> Value {
 }
 
 /// `_wsLiveInstalled`: installed records overlayed with live enabled state.
+pub fn workshop_identity_report(env: &WriteEnv) -> Value {
+    let inst = match identity::registry(env) {
+        Ok(v) => v,
+        Err(reason) => return json!({"ok":true,"issues":[{"id":"","name":"","reason":reason}]}),
+    };
+    let entries = scan_items(env);
+    let mut issues = vec![];
+    for (id, rec) in inst.as_object().into_iter().flatten() {
+        if rec["kind"] == "extra" { continue; }
+        if let Err(reason) = identity::verify(env, &inst, id, &entries) {
+            issues.push(json!({"id":id, "name":rec["modName"].as_str().unwrap_or(""), "reason":reason}));
+        }
+    }
+    json!({"ok":true,"issues":issues})
+}
+
 pub fn live_installed(env: &WriteEnv) -> Value {
     let inst = read_json_or(&inst_file(&env.user_data), json!({}));
     if env.game.is_none() {
@@ -389,6 +407,10 @@ pub fn live_installed(env: &WriteEnv) -> Value {
                     nv["folder"] = json!(e.folder.clone());
                     nv["stem"] = json!(e.stem.clone());
                     nv["priority"] = json!(parse_prio(&e.stem));
+                    if let Err(reason) = identity::verify(env, &inst, k, &entries) {
+                        nv["identityConflict"] = json!(true);
+                        nv["identityReason"] = json!(reason);
+                    }
                     out.insert(k.clone(), nv);
                 }
             }
@@ -585,9 +607,12 @@ pub fn mod_bulk_action(env: &WriteEnv, args: &Value) -> Value {
     let mut errors: Vec<String> = Vec::new();
     for nm in &names {
         let res: Result<(), String> = (|| {
+            let delete_op = if action == "delete" {
+                Some(identity::delete_op(env, nm)?)
+            } else { None };
             if running {
-                let op = if action == "delete" {
-                    json!({"kind": "delete", "modName": nm})
+                let op = if let Some(op) = delete_op {
+                    op
                 } else {
                     json!({"kind": "toggle", "modName": nm, "enabled": action == "enable"})
                 };
@@ -604,7 +629,7 @@ pub fn mod_bulk_action(env: &WriteEnv, args: &Value) -> Value {
                 if let Some(obj) = im.as_object_mut() {
                     let keys: Vec<String> = obj
                         .iter()
-                        .filter(|(_, v)| v.get("modName").and_then(|x| x.as_str()).map(|s| s.to_lowercase()) == Some(low.clone()))
+                        .filter(|(_, v)| v["kind"] != "extra" && v.get("modName").and_then(|x| x.as_str()).map(|s| s.to_lowercase()) == Some(low.clone()))
                         .map(|(k, _)| k.clone())
                         .collect();
                     for k in keys {
@@ -784,6 +809,9 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
         let kind = op.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         let mod_name = op.get("modName").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let res: ModsResult<()> = (|| {
+            if matches!(kind, "delete" | "ws-update") || (kind == "toggle" && op.get("modId").is_some()) {
+                identity::check_queue(env, op)?;
+            }
             match kind {
                 "toggle" => {
                     let enabled = op.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -843,6 +871,10 @@ pub fn flush_queue(env: &WriteEnv, reason: &str) -> Value {
                     let m = merged.iter().find(|x| x.get("id").and_then(|v| v.as_i64()).unwrap_or(0) == mid).cloned();
                     match m {
                         Some(rec) => {
+                            if op["targetSource"] != identity::source(&rec).unwrap_or(Value::Null)
+                                || op["targetVersion"] != rec["version"] {
+                                return Err(ModsError::Invalid("Workshop update target changed".into()));
+                            }
                             let out = crate::writes::wsinstall::ws_install_one(env, &rec, auto_enable);
                             if out.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
                                 Ok(())
@@ -988,6 +1020,9 @@ pub fn workshop_toggle(env: &WriteEnv, args: &Value) -> Value {
     let Some(rec) = live_inst.get(&key) else {
         return super::err_vi("Mod chưa được cài trong thư viện.");
     };
+    if rec["identityConflict"] == true {
+        return identity::blocked(rec["identityReason"].as_str().unwrap_or("ambiguous-owner"));
+    }
     let rec = rec.clone();
     let kind = rec.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     let extra_id = rec.get("extraId").and_then(|v| v.as_str()).unwrap_or("");
@@ -1076,6 +1111,9 @@ pub fn workshop_uninstall(env: &WriteEnv, args: &Value) -> Value {
     let Some(rec) = live_inst.get(&key) else {
         return err_envelope("io", "Mod không còn trong thư viện.", "Mod không còn trong thư viện.");
     };
+    if rec["identityConflict"] == true {
+        return identity::blocked(rec["identityReason"].as_str().unwrap_or("ambiguous-owner"));
+    }
     let rec = rec.clone();
     let kind = rec.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     let extra_id = rec.get("extraId").and_then(|v| v.as_str()).unwrap_or("");
@@ -1084,7 +1122,10 @@ pub fn workshop_uninstall(env: &WriteEnv, args: &Value) -> Value {
         let op = if kind == "extra" && !extra_id.is_empty() {
             json!({"kind": "extra-delete", "modId": mod_id, "extraId": extra_id, "modName": mod_name})
         } else {
-            json!({"kind": "delete", "modId": mod_id, "modName": mod_name})
+            match identity::delete_op(env, &mod_name) {
+                Ok(op) if op["modId"] == mod_id => op,
+                _ => return identity::blocked("stale-queue"),
+            }
         };
         return match queuex::enqueue(&env.user_data, op, &env.clock) {
             Ok(queue) => json!({"ok": true, "queued": true, "modName": mod_name, "queue": queue, "installed": live_inst}),
@@ -1112,17 +1153,7 @@ pub fn workshop_uninstall(env: &WriteEnv, args: &Value) -> Value {
     let mut im = read_json_or(&instf, json!({}));
     let del_name = mod_name.to_lowercase();
     if let Some(obj) = im.as_object_mut() {
-        let keys: Vec<String> = obj
-            .iter()
-            .filter(|(k, v)| {
-                *k == &key
-                    || (!del_name.is_empty() && v.get("modName").and_then(|x| x.as_str()).map(|s| s.to_lowercase()) == Some(del_name.clone()))
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in keys {
-            crate::writes::shift_remove_key(obj, &k);
-        }
+        crate::writes::shift_remove_key(obj, &key);
     }
     let _ = write_json_atomic(&instf, &im);
     let q_cur = queuex::read_queue(&env.user_data);
@@ -2008,11 +2039,17 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
             return mods_err(&e);
         }
     }
+    let delete_op = if action == "delete" {
+        match identity::delete_op(env, name) {
+            Ok(op) => op,
+            Err(reason) => return identity::blocked(reason),
+        }
+    } else { Value::Null };
     if running && !hot && (action == "toggle" || action == "delete") {
         let op = if action == "toggle" {
             json!({"kind": "toggle", "modName": name, "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)})
         } else {
-            json!({"kind": "delete", "modName": name})
+            delete_op
         };
         return match queuex::enqueue(&env.user_data, op, &env.clock) {
             Ok(q) => {
@@ -2148,6 +2185,13 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
             let stem = sources[0].file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
             stem
         };
+        if on_exists == Some("replace") {
+            match identity::registry(env) {
+                Ok(inst) if identity::claims(&inst, &base).next().is_none() => (),
+                Ok(_) => return identity::blocked("workshop-owned"),
+                Err(reason) => return identity::blocked(reason),
+            }
+        }
         let res = ti.import(&sources, &base, folder, on_exists, accept);
         return match res {
             Ok(added) => {

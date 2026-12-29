@@ -1,0 +1,15 @@
+.sp-pack-hint {
+  margin: 8px 0 12px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid currentColor;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.gpu-pack-card .sp-pack-download {
+  margin-top: auto;
+  padding-top: 4px;
+}
+.sp-pack-confirm {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

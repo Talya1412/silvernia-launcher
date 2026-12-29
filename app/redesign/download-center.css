@@ -1,0 +1,44 @@
+.sp-dc {
+  flex: none;
+  min-width: 0;
+  max-height: min(44vh, 420px);
+  overflow: auto;
+  color: var(--text);
+  background: rgb(21 17 16 / 80%);
+  border: 1px solid rgb(216 179 106 / 30%);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sp-dc summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  color: var(--gold);
+  font-weight: 600;
+}
+.sp-dc h4, .sp-dc p { margin: 8px 14px; }
+.sp-dc h4 { color: var(--gold); }
+.sp-dc-tools, .sp-dc-row {
+  display: flex;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  border-top: 1px solid rgb(255 255 255 / 9%);
+}
+.sp-dc-tools { background: rgb(216 179 106 / 7%); }
+.sp-dc small { display: block; font-size: 12px; color: var(--text-2); }
+.sp-dc button {
+  cursor: pointer;
+  color: var(--gold);
+  background: rgb(216 179 106 / 10%);
+  border: 1px solid rgb(216 179 106 / 35%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  font: inherit;
+}
+.sp-dc button:hover:not(:disabled) { background: rgb(216 179 106 / 22%); }
+.sp-dc button:disabled, .sp-dc-add:disabled { opacity: .6; cursor: default; }
+.sp-dc :focus-visible, .sp-dc-add:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }

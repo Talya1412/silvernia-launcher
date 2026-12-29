@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use super::gfx::dlss5::P;
 
+#[path = "launch_guard.rs"]
+mod guard;
+
 pub type PR<T> = Result<T, P>;
 
 pub const GAME_RUNNING: (&str, &str) = ("游戏已经在运行。", "Game đang chạy rồi.");
@@ -783,6 +786,17 @@ fn mt_format_panel_key(bin_dir: &std::path::Path) -> String {
 /// `MS.launch` / `MS.fastLaunch` orchestration. `fast` selects the variant;
 /// the two share the prelude verbatim and diverge in the final spawn block.
 pub fn launch(lcx: &LaunchCtx, fast: bool) -> Result<LaunchOutcome, LaunchError> {
+    launch_with_hooks(lcx, fast, || {}, &|_| {})
+}
+
+/// Keep the dispatch prelude (queue, tools, overlays) behind the same guard as
+/// the game itself. The repair-only route must not run any of those tasks.
+pub fn launch_with_hooks(
+    lcx: &LaunchCtx,
+    fast: bool,
+    prelude: impl FnOnce(),
+    stage: &dyn Fn(&str),
+) -> Result<LaunchOutcome, LaunchError> {
     let mut logs: Vec<(String, String)> = Vec::new();
 
     // if (await Ie(this.deps.processes)) throw game-running
@@ -791,21 +805,26 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> Result<LaunchOutcome, LaunchError>
     }
     let tap = wt(&lcx.game_root, &lcx.platform);
     let launcher = lcx.launcher_exe.clone();
-    if fast {
-        // fastLaunch: taptap games fall back to plain launch; then !s throws.
-        if tap.is_some() {
-            return launch(lcx, false);
-        }
-        if launcher.is_none() {
-            return Err(LaunchError { err: perr("invalid-path", NO_LAUNCHER), logs: std::mem::take(&mut logs) });
-        }
-    } else if tap.is_none() && launcher.is_none() {
+    if tap.is_none() && launcher.is_none() {
         return Err(LaunchError { err: perr("invalid-path", NO_LAUNCHER), logs: std::mem::take(&mut logs) });
     }
+    stage("files");
+    if let Some(out) = guard::check(lcx, fast, stage)? {
+        return Ok(out);
+    }
+    // Fall back before applying settings or consuming a mod repair decision.
+    let helper = lcx.resources_dir.as_ref()
+        .filter(|_| fast && tap.is_none())
+        .map(|r| r.join("silver").join("bin").join("sp-helper.exe"))
+        .filter(|h| h.is_file());
+    let fast = helper.is_some();
+    stage("mods");
+    prelude();
 
     // dS mod check — modWarning early return / repaired log
     let project_dir = Path::new(&lcx.game_root).join("SilverPalace");
-    let ds = ds_modcheck_with(Path::new(&lcx.game_root), &lcx.bin_dir, &project_dir, &lcx.user_data, lcx.mw, lcx.game_running)?;
+    let decision = lcx.mw.filter(|v| matches!(v["action"].as_str(), Some("repair" | "skip")));
+    let ds = ds_modcheck_with(Path::new(&lcx.game_root), &lcx.bin_dir, &project_dir, &lcx.user_data, decision, lcx.game_running)?;
     if let Some(mw) = ds.get("modWarning") {
         let missing = mw.get("missing").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let conflicts = mw.get("conflicts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -837,6 +856,7 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> Result<LaunchOutcome, LaunchError>
     }
 
     // `_n(frameSource) && dlss5 status === "installed"` — gate evaluation verbatim.
+    stage("settings");
     let frame_dlss5 = lcx.frame_source == "dlss5";
     let installed = crate::status::dlss5_status(&lcx.bin_dir) == "installed";
     let gate = frame_dlss5 && installed;
@@ -893,17 +913,11 @@ pub fn launch(lcx: &LaunchCtx, fast: bool) -> Result<LaunchOutcome, LaunchError>
         }
     }
 
-    if fast {
+    stage(if fast { "fast" } else { "launcher" });
+    if let Some(helper) = helper {
         // await Promise.all([consolidateInGameOverlays(n).catch(()=>{}), checkModLoader(root).catch(()=>{})])
         crate::writes::gfx::mfg6x::consolidate_ingame_overlays(&lcx.bin_dir);
         let _ = check_mod_loader(lcx, &mut logs);
-        // helper resolution — missing helper falls back to plain launch()
-        let helper = lcx.resources_dir.as_ref().map(|r| r.join("silver").join("bin").join("sp-helper.exe"));
-        let helper_ok = helper.as_ref().map(|h| h.is_file()).unwrap_or(false);
-        if !helper_ok {
-            return launch(lcx, false);
-        }
-        let helper = helper.unwrap();
         // spawn detached exactly like Electron (stdio ignore + unref). The helper
         // is the same binary on both harness sides and is the safe boundary:
         // SLN_HELPER_RECORD makes it record-and-exit instead of touching the game.
@@ -1312,8 +1326,67 @@ mod tests {
     }
 
     #[test]
+    fn guard_routes_recheck_before_prelude_or_spawn() {
+        let fx = mk_scan_fixture("launch_guard_routes");
+        let host = crate::host::RecordingHost::new();
+        let launcher = fx.root.join("Launcher.exe");
+        std::fs::write(&launcher, b"MZ").unwrap();
+        let stopped = FakeRunning(false);
+        let mut lcx = LaunchCtx {
+            game_root: fx.root.to_string_lossy().to_string(),
+            platform: String::new(),
+            bin_dir: fx.bin_dir.clone(),
+            launcher_exe: Some(launcher.to_string_lossy().to_string()),
+            frame_source: String::new(),
+            resources_dir: None,
+            host: &host,
+            lang: "en".into(),
+            profile: super::super::gfx::settings::pt(None),
+            signature_restored: false,
+            mw: None,
+            user_data: fx.user_data.clone(),
+            game_running: &stopped,
+            signfix_apply: None,
+        };
+        let blocked = |ctx: &LaunchCtx, fast| launch_with_hooks(ctx, fast, || panic!("unexpected prelude"), &|_| {});
+        let warning = blocked(&lcx, false).unwrap().result["gameWarning"].clone();
+        assert_eq!(warning["official"], false);
+        let only = json!({"action":"launcherOnly","token":warning["token"]});
+        lcx.mw = Some(&only);
+        assert!(blocked(&lcx, false).is_err());
+        lcx.mw = None;
+        std::fs::write(fx.root.join("SilverPalaceLauncher.exe"), b"MZ").unwrap();
+        let warning = blocked(&lcx, true).unwrap().result["gameWarning"].clone();
+        assert_eq!(warning["official"], true);
+        let only = json!({"action":"launcherOnly","token":warning["token"]});
+        let go = json!({"action":"continueGame","token":warning["token"]});
+        lcx.mw = Some(&go);
+        assert!(blocked(&lcx, false).is_err());
+        lcx.game_root = fx.base.to_string_lossy().into_owned();
+        assert!(blocked(&lcx, true).is_err());
+        lcx.game_root = fx.root.to_string_lossy().into_owned();
+        assert!(host.calls.lock().unwrap().is_empty());
+        lcx.mw = Some(&only);
+        let result = blocked(&lcx, true).unwrap().result;
+        assert_eq!(result, json!({"panelKey":"","launcherOnly":true}));
+        assert_eq!(host.calls.lock().unwrap().len(), 1);
+        lcx.mw = Some(&go);
+        let result = launch(&lcx, true).unwrap().result;
+        assert_eq!(result, json!({"panelKey":""}));
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        std::fs::write(fx.mods_dir.parent().unwrap().join("other.pak"), b"x").unwrap();
+        for stale in [&only, &go] {
+            lcx.mw = Some(stale);
+            assert!(blocked(&lcx, true).is_err());
+        }
+        assert_eq!(host.calls.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(&fx.base).unwrap();
+    }
+
+    #[test]
     fn launch_uses_injected_game_running_and_completes_mod_repair_flow() {
         let fx = mk_scan_fixture("launch_full_flow");
+        std::fs::write(fx.mods_dir.parent().unwrap().join("variant.pak"), b"variant").unwrap();
         let launcher_exe = fx.root.join("Launcher.exe");
         std::fs::write(&launcher_exe, b"MZ").unwrap();
         let everlight = fx.bin_dir.join("Everlight");

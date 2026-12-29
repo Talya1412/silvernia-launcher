@@ -1,0 +1,19 @@
+.silver-view button.modulus-access,
+.wd-footer section button.modulus-access {
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #d8b36a70;
+  background: #d8b36a14;
+  color: #f3d9a5;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.silver-view button.modulus-access:hover,
+.wd-footer section button.modulus-access:hover { background: #d8b36a33; }
+button.modulus-access:focus-visible { outline: 2px solid #f3d9a5; outline-offset: 2px; }
+.sp-web-bar.modulus-bar { gap: 14px; }
+.modulus-bar > span { flex: 1; font-size: 12px; line-height: 1.45; color: #e4dbcd; }
+.modulus-bar > button { max-width: 26%; }

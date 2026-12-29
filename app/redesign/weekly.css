@@ -1,0 +1,34 @@
+.ws-weekly-note {
+  flex-basis: 100%;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.ws-thumb-retry {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  padding: 5px 9px;
+  border: 1px solid #dab779;
+  border-radius: 6px;
+  background: #211c18;
+  color: #ffe5b6;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ws-thumb-retry:hover,
+.ws-thumb-retry:focus-visible {
+  background: #473825;
+  outline: 2px solid #ffe5b6;
+  outline-offset: 1px;
+}
+
+.sp-shelf-tile .ws-thumb-retry {
+  padding: 3px 6px;
+  font-size: 11px;
+}

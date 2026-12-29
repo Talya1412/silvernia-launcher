@@ -116,6 +116,13 @@ pub fn enqueue(ctx: &Ctx, op: Value) -> Result<Vec<Value>, String> {
             filtered.push(x);
             continue;
         }
+        // A label reused by a different workshop item must not silently
+        // supersede that item's queued operation.
+        if let (Some(old), Some(new)) = (x.get("modId"), op.get("modId")) {
+            if old != new {
+                return Err("Workshop identity conflict: queued owner differs".into());
+            }
+        }
         if kind == "delete" || kind == "extra-delete" {
             continue; // a fresh delete replaces anything queued for the same target
         }

@@ -1,0 +1,30 @@
+.sn-camera {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+  border-block: 1px solid rgb(150 150 150 / 25%);
+  font-size: 13px;
+}
+.sn-camera label, .sn-camera small { grid-column: 1 / -1; }
+.sn-camera label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sn-camera small { line-height: 1.6; opacity: .85; }
+.sn-camera :is(button, select) {
+  justify-self: start;
+  color: inherit;
+  background: rgb(150 150 150 / 12%);
+  border: 1px solid rgb(150 150 150 / 35%);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font: inherit;
+  cursor: pointer;
+}
+.sn-camera select { width: min(48%, 10rem); }
+.sn-camera option { color: CanvasText; background: Canvas; }
+.sn-camera :disabled { opacity: .55; cursor: default; }

@@ -1,0 +1,23 @@
+.silver-mode .silver-view .voice-ember {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.silver-mode .silver-view .voice-ember :is(.vi-prefs-head, .vi-prefs-actions) {
+  flex-wrap: wrap;
+}
+.silver-mode .silver-view .voice-ember code {
+  display: block;
+  user-select: text;
+  margin: 3px 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.silver-mode .silver-view .voice-ember progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 6px;
+  accent-color: #c79042;
+}

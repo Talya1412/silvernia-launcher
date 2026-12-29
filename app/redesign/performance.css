@@ -1,0 +1,9 @@
+/* Only the moving Home wallpaper needs a persistent transform hint.
+   Keep the original image sizing, subpage zoom and filter intact. */
+.sp-scenery .scenery:is(.is-static, .is-subpage) .scenery-media {
+  will-change: auto;
+}
+
+.sp-scenery .scenery.is-home.is-static .scenery-media {
+  transform: scale(1.012);
+}

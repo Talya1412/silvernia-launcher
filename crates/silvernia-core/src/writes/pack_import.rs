@@ -1,0 +1,707 @@
+//! Opt-in Silver Palace pack importer. No archiver process, extraction tree,
+//! renderer-supplied paths, automatic deployment or replacement of existing mods.
+use super::engine::WriteEnv;
+use crate::{host::PickOptions, mods::ti::TiGame, mods_scan, readers::Ctx};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+const MANIFEST: &str = "modulus-pack.json";
+const MAX_BYTES: u64 = 32 << 30;
+type Result<T> = io::Result<T>;
+
+fn check(ok: bool) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Manifest {
+    version: u8,
+    game_id: String,
+    name: String,
+    mods: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    path: String,
+    kind: String,
+    #[serde(default, deserialize_with = "category")]
+    category: String,
+}
+
+fn category<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    let name = String::deserialize(d)?;
+    if name.trim().is_empty() {
+        return Err(serde::de::Error::custom("empty category"));
+    }
+    Ok(name)
+}
+
+fn leaf(s: &str) -> Result<()> {
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    check(
+        !s.is_empty()
+            && !s.ends_with([' ', '.'])
+            && s.encode_utf16().count() <= 255
+            && !s.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])
+            && !s.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+            && !matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            && !stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|v| v.chars().count() == 1 && "0123456789¹²³".contains(v)),
+    )
+}
+
+fn relative(s: &str) -> Result<String> {
+    check(s.len() <= 2048 && s.split(['/', '\\']).count() <= 32)?;
+    for part in s.split(['/', '\\']) {
+        leaf(part)?;
+    }
+    Ok(s.replace('\\', "/"))
+}
+
+// Check every component, including junctions above the selection and library.
+fn safe(p: &Path) -> Result<()> {
+    check(
+        p.is_absolute()
+            && !p
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+    )?;
+    #[cfg(windows)]
+    check(
+        matches!(p.components().next(), Some(std::path::Component::Prefix(c))
+        if matches!(c.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))),
+    )?;
+    for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let m = match fs::symlink_metadata(a) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            r => r?,
+        };
+        #[cfg(windows)]
+        check(std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 == 0)?;
+        check(!m.is_symlink() && (m.is_dir() || (a == p && m.is_file())))?;
+    }
+    Ok(())
+}
+
+struct Entry {
+    path: String,
+    index: usize,
+    size: u64,
+    hash: Vec<u8>,
+}
+
+struct Source {
+    path: PathBuf,
+    zip: Option<zip::ZipArchive<File>>,
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self> {
+        safe(path)?;
+        let zip = if path.is_dir() {
+            None
+        } else {
+            check(
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip")),
+            )?;
+            Some(zip::ZipArchive::new(File::open(path)?)?)
+        };
+        Ok(Self {
+            path: path.into(),
+            zip,
+        })
+    }
+
+    fn files(&mut self) -> Result<Vec<Entry>> {
+        let mut entries = vec![];
+        let mut seen = HashSet::new();
+        let mut total = 0;
+        let mut add = |path: String, index: usize, size: u64, dir: bool| -> Result<()> {
+            let path = relative(&path)?;
+            check(
+                seen.len() < 20000 && seen.insert(path.to_lowercase()) && size <= MAX_BYTES - total,
+            )?;
+            total += size;
+            if !dir {
+                entries.push(Entry {
+                    path,
+                    index,
+                    size,
+                    hash: vec![],
+                });
+            }
+            Ok(())
+        };
+        if let Some(zip) = &mut self.zip {
+            check(zip.len() <= 20000)?;
+            for i in 0..zip.len() {
+                let f = zip.by_index(i)?;
+                let kind = f.unix_mode().unwrap_or(0) & 0o170000;
+                check(
+                    !f.encrypted() && !f.is_symlink() && matches!(kind, 0 | 0o040000 | 0o100000),
+                )?;
+                let name = f.name();
+                check(!name.contains('\0'))?;
+                add(
+                    name.strip_suffix(['/', '\\']).unwrap_or(name).into(),
+                    i,
+                    f.size(),
+                    f.is_dir(),
+                )?;
+            }
+        } else {
+            let mut dirs = vec![self.path.clone()];
+            while let Some(dir) = dirs.pop() {
+                safe(&dir)?;
+                for f in fs::read_dir(dir)? {
+                    let p = f?.path();
+                    safe(&p)?;
+                    let m = fs::symlink_metadata(&p)?;
+                    let rel = p
+                        .strip_prefix(&self.path)
+                        .unwrap()
+                        .to_str()
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    add(
+                        rel.into(),
+                        0,
+                        if m.is_file() { m.len() } else { 0 },
+                        m.is_dir(),
+                    )?;
+                    if m.is_dir() {
+                        dirs.push(p);
+                    }
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    fn read(&mut self, e: &Entry) -> Result<Box<dyn Read + '_>> {
+        if let Some(zip) = &mut self.zip {
+            let f = zip.by_index(e.index)?;
+            check(relative(f.name())? == e.path && f.size() == e.size && f.is_file())?;
+            Ok(Box::new(f))
+        } else {
+            let p = self.path.join(&e.path);
+            safe(&p)?;
+            let f = File::open(p)?;
+            check(f.metadata()?.is_file() && f.metadata()?.len() == e.size)?;
+            Ok(Box::new(f))
+        }
+    }
+
+    fn stream(&mut self, e: &Entry, mut out: impl Write) -> Result<Vec<u8>> {
+        let mut reader = self.read(e)?.take(e.size + 1);
+        let mut hash = Sha256::new();
+        let mut buf = vec![0; 128 * 1024];
+        let mut n = 0;
+        let mut prefix = Vec::new();
+        loop {
+            let k = reader.read(&mut buf)?;
+            if k == 0 {
+                break;
+            }
+            n += k as u64;
+            check(n <= e.size)?;
+            if prefix.len() < 4 {
+                prefix.extend_from_slice(&buf[..k.min(4 - prefix.len())]);
+                check(
+                    !prefix.starts_with(b"MZ")
+                        && !prefix.starts_with(b"\x7fELF")
+                        && !prefix.starts_with(b"#!"),
+                )?;
+            }
+            hash.update(&buf[..k]);
+            out.write_all(&buf[..k])?;
+        }
+        check(n == e.size && n > 0)?;
+        Ok(hash.finalize().to_vec())
+    }
+}
+
+struct Set {
+    name: String,
+    category: String,
+    files: BTreeMap<String, Entry>,
+}
+struct Plan {
+    source: PathBuf,
+    library: PathBuf,
+    root: PathBuf,
+    title: String,
+    sets: Vec<Set>,
+}
+
+fn review(path: &Path, root: PathBuf, library: PathBuf) -> Result<Plan> {
+    let mut source = Source::open(path)?;
+    let files = source.files()?;
+    let manifests: Vec<_> = files
+        .iter()
+        .filter(|e| {
+            e.path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .eq_ignore_ascii_case(MANIFEST)
+        })
+        .collect();
+    let (title, items, prefix) = match manifests.as_slice() {
+        [m] => {
+            check(m.size <= 256 * 1024 && m.path.matches('/').count() <= 1)?;
+            let mut raw = String::new();
+            source.read(m)?.take(m.size + 1).read_to_string(&mut raw)?;
+            check(raw.len() as u64 == m.size)?;
+            let pack: Manifest = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+            let title = pack.name.trim();
+            check(
+                pack.version == 1
+                    && pack.game_id == "silver-palace"
+                    && !title.is_empty()
+                    && !title.chars().any(char::is_control)
+                    && title.encode_utf16().count() <= 100
+                    && (1..=256).contains(&pack.mods.len()),
+            )?;
+            (
+                title.to_string(),
+                pack.mods,
+                m.path[..m.path.len() - MANIFEST.len()].to_string(),
+            )
+        }
+        [] => {
+            let base = if source.zip.is_some() {
+                path.file_stem()
+            } else {
+                path.file_name()
+            };
+            (
+                base.and_then(|n| n.to_str())
+                    .ok_or(io::ErrorKind::InvalidData)?
+                    .into(),
+                vec![],
+                String::new(),
+            )
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
+    let mut folders: Vec<(String, String, String)> = vec![];
+    for item in items {
+        check(item.kind == "pak" && item.path.encode_utf16().count() <= 220)?;
+        let rel = relative(&item.path)?;
+        let key = format!("{prefix}{rel}/").to_lowercase();
+        check(
+            !folders
+                .iter()
+                .any(|(p, _, _)| key.starts_with(p) || p.starts_with(&key)),
+        )?;
+        let category = item.category.trim();
+        if !item.category.is_empty() {
+            leaf(category)?;
+            check(category.encode_utf16().count() <= 64 && mods_scan::valid_folder_name(category))?;
+        }
+        folders.push((key, rel.rsplit('/').next().unwrap().into(), category.into()));
+    }
+    if folders.is_empty() {
+        folders.push((String::new(), title.clone(), String::new()));
+    }
+    let mut groups: Vec<BTreeMap<String, Set>> =
+        (0..folders.len()).map(|_| BTreeMap::new()).collect();
+    for mut file in files {
+        let lower = file.path.to_lowercase();
+        let (stem, ext) = lower.rsplit_once('.').ok_or(io::ErrorKind::InvalidData)?;
+        if lower == format!("{prefix}{MANIFEST}").to_lowercase()
+            || matches!(ext, "txt" | "md" | "png" | "jpg" | "jpeg" | "webp")
+        {
+            continue;
+        }
+        check(matches!(ext, "pak" | "ucas" | "utoc") && !stem.ends_with('/') && !stem.is_empty())?;
+        let i = folders
+            .iter()
+            .position(|(p, _, _)| lower.starts_with(p))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let set = groups[i].entry(stem.to_string()).or_insert_with(|| Set {
+            name: file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .rsplit_once('.')
+                .unwrap()
+                .0
+                .into(),
+            category: folders[i].2.clone(),
+            files: BTreeMap::new(),
+        });
+        file.hash = source.stream(&file, io::sink())?;
+        check(set.files.insert(ext.into(), file).is_none())?;
+    }
+    let mut sets = vec![];
+    for ((_, base, _), group) in folders.into_iter().zip(groups) {
+        check(!group.is_empty() && sets.len() + group.len() <= 256)?;
+        let multi = group.len() > 1;
+        for (_, mut set) in group {
+            check(set.files.contains_key("pak") && matches!(set.files.len(), 1 | 3))?;
+            set.name = if multi {
+                format!("{} - {}", base, set.name)
+            } else {
+                base.clone()
+            };
+            leaf(&set.name)?;
+            check(mods_scan::valid_folder_name(&set.name))?;
+            sets.push(set);
+        }
+    }
+    let plan = Plan {
+        source: path.into(),
+        root,
+        library,
+        title,
+        sets,
+    };
+    preflight(&plan)?;
+    Ok(plan)
+}
+
+fn preflight(plan: &Plan) -> Result<()> {
+    let game = TiGame::new(&plan.root);
+    let mut names = HashSet::new();
+    for dir in [
+        &plan.library,
+        &game.deployed_root(true),
+        &game.deployed_root(false),
+    ] {
+        safe(dir)?;
+        if !dir.try_exists()? {
+            continue;
+        }
+        for ent in fs::read_dir(dir)? {
+            let p = ent?.path();
+            safe(&p)?;
+            names.insert(p.file_name().unwrap().to_string_lossy().to_lowercase());
+            if p.is_dir() {
+                for child in fs::read_dir(&p)? {
+                    let child = child?;
+                    safe(&child.path())?;
+                    if child.file_type()?.is_dir() {
+                        names.insert(child.file_name().to_string_lossy().to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    for set in &plan.sets {
+        let dir = plan.library.join(&set.category);
+        safe(&dir)?;
+        if !set.category.is_empty() && dir.try_exists()? {
+            for child in fs::read_dir(&dir)? {
+                let p = child?.path();
+                check(
+                    !p.is_file()
+                        || !matches!(
+                            p.extension()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_lowercase()
+                                .as_str(),
+                            "pak" | "ucas" | "utoc"
+                        ),
+                )?;
+            }
+        }
+        check(
+            names.insert(set.name.to_lowercase())
+                && !plan
+                    .sets
+                    .iter()
+                    .any(|s| s.category.to_lowercase() == set.name.to_lowercase()),
+        )?;
+    }
+    Ok(())
+}
+
+fn place(src: &mut Source, library: &Path, set: &Set) -> Result<()> {
+    let parent = library.join(&set.category);
+    safe(&parent)?;
+    fs::create_dir_all(&parent)?;
+    let dir = parent.join(&set.name);
+    safe(&dir)?;
+    fs::create_dir(&dir)?;
+    let mut created = vec![];
+    let result = (|| {
+        // Write .pak last so incomplete companions never count as a valid mod.
+        for e in set.files.values().rev() {
+            let p = dir.join(e.path.rsplit('/').next().unwrap());
+            safe(&p)?;
+            let mut out = File::create_new(&p)?;
+            created.push(p);
+            check(src.stream(e, &mut out)? == e.hash)?;
+            out.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() && safe(&dir).is_ok() {
+        for p in created {
+            let _ = fs::remove_file(p);
+        }
+        let _ = fs::remove_dir(dir);
+    }
+    result
+}
+
+static PENDING: Mutex<Option<(String, Plan)>> = Mutex::new(None);
+
+fn dispatch(env: &WriteEnv, req: &Value) -> Result<Value> {
+    let mut pending = PENDING.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+    let ctx = Ctx {
+        user_data: env.user_data.clone(),
+        game: env.game.clone(),
+    };
+    let root = env
+        .game
+        .as_ref()
+        .ok_or(io::ErrorKind::NotFound)?
+        .root
+        .clone();
+    let library = mods_scan::current_library(&ctx).ok_or(io::ErrorKind::NotFound)?;
+    let fields = req.as_object().ok_or(io::ErrorKind::InvalidInput)?.len();
+    match req["action"].as_str() {
+        Some("folder" | "zip") if fields == 1 => {
+            *pending = None;
+            let folder = req["action"] == "folder";
+            let pick = env
+                .host
+                .pick(&PickOptions {
+                    title: "Silver Palace · modulus-pack.json / PAK".into(),
+                    directory: folder,
+                    filters: if folder {
+                        vec![]
+                    } else {
+                        vec![("ZIP".into(), vec!["zip".into()])]
+                    },
+                    ..Default::default()
+                })
+                .map_err(|_| io::ErrorKind::Interrupted)?;
+            let Some(path) = pick.and_then(|mut v| v.pop()) else {
+                return Ok(Value::Null);
+            };
+            let plan = review(&path, root, library)?;
+            let token = format!("{:?}", std::time::SystemTime::now());
+            let sets: Vec<_> = plan.sets.iter().map(|s| json!({"name":s.name,"category":s.category,
+                "files":s.files.values().map(|e|json!({"path":e.path,"size":e.size})).collect::<Vec<_>>()})).collect();
+            let result =
+                json!({"token":token,"name":plan.title,"sets":sets,"library":plan.library});
+            *pending = Some((token, plan));
+            Ok(result)
+        }
+        Some("install") if fields == 3 && req["approved"] == true => {
+            let (token, plan) = pending.take().ok_or(io::ErrorKind::InvalidInput)?;
+            check(
+                req["token"] == token
+                    && plan.root == root
+                    && plan.library == library
+                    && !env.game_running(),
+            )?;
+            preflight(&plan)?;
+            let mut source = Source::open(&plan.source)?;
+            let mut installed = vec![];
+            for set in &plan.sets {
+                if env.game_running() || place(&mut source, &library, set).is_err() {
+                    return Ok(json!({"installed":installed,"failed":set.name}));
+                }
+                installed.push(&set.name);
+            }
+            Ok(json!({"installed":installed}))
+        }
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+pub fn pack_import(env: &WriteEnv, req: &Value) -> Value {
+    match dispatch(env, req) {
+        Ok(value) => json!({"ok":true,"value":value}),
+        Err(e) => json!({"ok":false,"error":{"code":format!("{:?}",e.kind())}}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "pack-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn review(&self, p: &Path) -> Result<Plan> {
+            review(p, self.0.join("Game"), self.0.join("Library"))
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn strict_pack() -> Result<()> {
+        let f = Fixture::new();
+        let folder = f.0.join("test");
+        fs::create_dir_all(folder.join("mods/A"))?;
+        fs::write(folder.join("mods/A/a.pak"), "a")?;
+        let manifest = folder.join(MANIFEST);
+        let doc = json!({"version":1,"gameId":"silver-palace","name":"My Pack","mods":[{"path":"mods/A","kind":"pak","category":"Character"}]});
+        fs::write(&manifest, doc.to_string())?;
+        let p = f.review(&folder)?;
+        assert_eq!(p.sets[0].name, "A");
+        assert_eq!(p.sets[0].category, "Character");
+        for bad in [
+            "../test/mods/A",
+            "mods/./A",
+            "mods\\..\\mods\\A",
+            "C:/mods/A",
+            "//share/A",
+            "NUL.txt",
+            "mods/A:ads",
+            "mods//A",
+            "mods/A.",
+        ] {
+            let mut copy = doc.clone();
+            copy["mods"][0]["path"] = json!(bad);
+            fs::write(&manifest, copy.to_string())?;
+            assert!(f.review(&folder).is_err());
+        }
+        for bad in [
+            json!({"command":"evil"}),
+            json!({"version":2}),
+            json!({"gameId":"other"}),
+            json!({"mods":[{"path":"mods","kind":"pak"},{"path":"mods/A","kind":"pak"}]}),
+        ] {
+            let mut copy = doc.clone();
+            copy.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            fs::write(&manifest, copy.to_string())?;
+            assert!(f.review(&folder).is_err());
+        }
+        fs::write(&manifest, doc.to_string())?;
+        fs::write(folder.join("run.exe"), "bad")?;
+        assert!(f.review(&folder).is_err());
+        fs::remove_file(folder.join("run.exe"))?;
+        fs::write(folder.join("mods/A/a.pak"), "MZpayload")?;
+        assert!(f.review(&folder).is_err());
+        assert!(!p.library.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn native_review_only_then_one_shot_partial_install() -> Result<()> {
+        use crate::{host::RecordingHost, mods::GameRunning};
+        struct Stopped;
+        impl GameRunning for Stopped {
+            fn running(&self) -> bool {
+                false
+            }
+        }
+        let f = Fixture::new();
+        let folder = f.0.join("pack");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("a.pak"), "one")?;
+        fs::write(folder.join("b.pak"), "two")?;
+        let host = RecordingHost::new();
+        host.script
+            .lock()
+            .unwrap()
+            .insert("pick".into(), json!([folder]));
+        let game = crate::game::GameLayout {
+            root: f.0.join("Game"),
+            bin_dir: f.0.join("bin"),
+            exe: f.0.join("none"),
+            launcher: None,
+        };
+        let ctx = Ctx {
+            user_data: f.0.join("data"),
+            game: Some(game),
+        };
+        let env = WriteEnv::with_running(&ctx, &host, &Stopped);
+        let call = |req: Value| pack_import(&env, &req);
+        assert_eq!(call(json!({"action":"folder","path":folder}))["ok"], false);
+        let plan = call(json!({"action":"folder"}));
+        assert_eq!(plan["ok"], true, "{plan}");
+        let lib = mods_scan::current_library(&ctx).unwrap();
+        let mut request =
+            json!({"action":"install","token":plan["value"]["token"],"approved":false});
+        assert_eq!(call(request.clone())["ok"], false);
+        assert!(!lib.exists());
+        fs::write(folder.join("b.pak"), "new")?;
+        request["approved"] = json!(true);
+        let r = call(request.clone());
+        assert_eq!(r["value"]["installed"], json!(["pack - a"]));
+        assert_eq!(r["value"]["failed"], "pack - b");
+        assert_eq!(call(request)["ok"], false);
+        assert_eq!(call(json!({"action":"folder"}))["ok"], false);
+        assert_eq!(fs::read(lib.join("pack - a/a.pak"))?, b"one");
+        assert!(!lib.join("pack - b").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn zip_allowlist_and_companions() -> Result<()> {
+        let f = Fixture::new();
+        let path = f.0.join("mods.zip");
+        for extra in [
+            "../bad.pak",
+            "side.dll",
+            "b.ucas",
+            "a.utoc",
+            "A.PAK",
+            "a.txt",
+        ] {
+            let mut zip = zip::ZipWriter::new(File::create(&path)?);
+            for name in ["a.pak", extra] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+                zip.write_all(b"data")?;
+            }
+            zip.finish()?;
+            assert_eq!(f.review(&path).is_ok(), extra == "a.txt", "{extra}");
+        }
+        Ok(())
+    }
+}

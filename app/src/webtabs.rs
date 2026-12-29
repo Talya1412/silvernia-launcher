@@ -5,6 +5,7 @@ use tauri::webview::{NewWindowResponse, WebviewBuilder};
 
 pub struct WebTabEntry {
     pub wv: tauri::Webview,
+    modulus: bool,
     pub history: Vec<String>,
     pub hindex: usize,
 }
@@ -105,6 +106,29 @@ fn data_dir() -> std::path::PathBuf {
     crate::ipc::user_data_dir().join("webview2").join("webtabs")
 }
 
+// Only public Workshop landing pages may be supplied by the launcher.
+// In-page sign-in redirects stay inside the provider's own origin.
+const WORKSHOP: &str = "https://modulus.top/mods/";
+
+fn modulus_entry(url: &str) -> bool {
+    if url == WORKSHOP {
+        return true;
+    }
+    let Some(id) = url.strip_prefix(WORKSHOP).and_then(|s| s.strip_prefix("?mod=")) else {
+        return false;
+    };
+    !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+        && matches!(id.parse::<u64>(), Ok(1..=9_007_199_254_740_991))
+}
+
+fn modulus_navigation(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("modulus.top")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f64, y: f64, w: f64, h: f64, visible: bool) -> Result<(), String> {
@@ -117,7 +141,8 @@ pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f6
     if state.0.lock().unwrap().len() >= MAX_WEBTABS {
         return Err("too many webtabs".into());
     }
-    if !host_allowed(&url) {
+    let modulus = modulus_entry(&url);
+    if !modulus && !host_allowed(&url) {
         return Err("blocked host".into());
     }
     let win = app.get_window("main").ok_or("no main window")?;
@@ -129,9 +154,22 @@ pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f6
     let appc3 = app.clone();
     let idc3 = id.clone();
     let initial_url = url.clone();
-    let builder = WebviewBuilder::new(id.clone(), WebviewUrl::External(parsed))
-        .data_directory(data_dir())
+    let builder = WebviewBuilder::new(id.clone(), WebviewUrl::External(parsed));
+    let builder = if modulus {
+        // Separate WebView2 profile; no launcher scripting, OAuth popup
+        // exceptions, external redirects or silent saves from a signed-in tab.
+        builder
+            .data_directory(crate::ipc::user_data_dir().join("webview2").join("modulus"))
+            .incognito(true)
+            .on_download(|_, _| false)
+    } else {
+        builder.data_directory(data_dir())
+    };
+    let builder = builder
         .on_navigation(move |u| {
+            if modulus {
+                return modulus_navigation(u);
+            }
             if host_allowed(u.as_str()) {
                 emit(&appc, &idc, "nav", u.as_str());
                 if let Some(state) = appc.try_state::<WebTabs>() {
@@ -151,6 +189,15 @@ pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f6
             }
         })
         .on_page_load(move |_wv, payload| {
+            if modulus {
+                // Do not relay or retain private redirect URLs.
+                let kind = match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => "start",
+                    tauri::webview::PageLoadEvent::Finished => "stop",
+                };
+                emit(&appc2, &idc2, kind, "");
+                return;
+            }
             match payload.event() {
                 tauri::webview::PageLoadEvent::Started => emit(&appc2, &idc2, "start", payload.url().as_str()),
                 tauri::webview::PageLoadEvent::Finished => {
@@ -160,6 +207,9 @@ pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f6
             }
         })
         .on_new_window(move |u, _features| {
+            if modulus {
+                return NewWindowResponse::Deny;
+            }
             if host_allowed(u.as_str()) {
                 if let Some(state) = appc3.try_state::<WebTabs>() {
                     let guard = state.0.lock().unwrap();
@@ -179,7 +229,7 @@ pub async fn webtab_ensure(app: tauri::AppHandle, id: String, url: String, x: f6
         });
     let size = if visible { Size::Logical(LogicalSize::new(w.max(1.0), h.max(1.0))) } else { Size::Logical(LogicalSize::new(1.0, 1.0)) };
     let wv = win.add_child(builder, Position::Logical(LogicalPosition::new(x, y)), size).map_err(|e| e.to_string())?;
-    state.0.lock().unwrap().insert(id, WebTabEntry { wv, history: vec![initial_url], hindex: 0 });
+    state.0.lock().unwrap().insert(id, WebTabEntry { wv, modulus, history: vec![initial_url], hindex: 0 });
     Ok(())
 }
 
@@ -196,14 +246,17 @@ pub async fn webtab_bounds(app: tauri::AppHandle, id: String, x: f64, y: f64, w:
 
 #[tauri::command]
 pub async fn webtab_navigate(app: tauri::AppHandle, id: String, url: String) -> Result<(), String> {
-    if !host_allowed(&url) {
-        return Err("blocked host".into());
-    }
     let state = app.state::<WebTabs>();
     let map = state.0.lock().unwrap();
     let entry = match map.get(&id) { Some(v) => v, None => return Ok(()) };
+    let allowed = if entry.modulus { modulus_entry(&url) } else { host_allowed(&url) };
+    if !allowed {
+        return Err("blocked host".into());
+    }
+    let wv = entry.wv.clone();
+    drop(map);
     let parsed = url.parse::<url::Url>().map_err(|e| e.to_string())?;
-    entry.wv.navigate(parsed).map_err(|e| e.to_string())
+    wv.navigate(parsed).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -211,6 +264,9 @@ pub async fn webtab_go(app: tauri::AppHandle, id: String, action: String) -> Res
     let state = app.state::<WebTabs>();
     let map = state.0.lock().unwrap();
     let entry = match map.get(&id) { Some(v) => v, None => return Ok(()) };
+    if entry.modulus {
+        return Err("scripting disabled".into());
+    }
     let js = match action.as_str() {
         "back" => "history.back()",
         "forward" => "history.forward()",
@@ -233,6 +289,9 @@ pub async fn webtab_eval(app: tauri::AppHandle, id: String, script: String) -> R
     let state = app.state::<WebTabs>();
     let map = state.0.lock().unwrap();
     let entry = match map.get(&id) { Some(v) => v, None => return Err("no such webtab".into()) };
+    if entry.modulus {
+        return Err("scripting disabled".into());
+    }
     entry.wv.eval(script).map_err(|e| e.to_string())
 }
 
@@ -264,6 +323,31 @@ pub fn setup_close_cleanup(app: &tauri::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modulus_landing_pages_are_canonical_and_not_regular_tabs() {
+        for page in [WORKSHOP, "https://modulus.top/mods/?mod=11231"] {
+            assert!(modulus_entry(page));
+            assert!(!host_allowed(page));
+        }
+        for suffix in ["?mod=", "?mod=0", "?mod=-1", "?mod=01", "?mod=1#x", "?mod=1&x=2",
+                       "?mod=9007199254740992", "../api/auth/me", "?q=test"] {
+            assert!(!modulus_entry(&format!("{WORKSHOP}{suffix}")));
+        }
+    }
+
+    #[test]
+    fn modulus_navigation_never_inherits_other_tabs_or_oauth_exceptions() {
+        assert!(modulus_navigation(&"https://modulus.top/account".parse().unwrap()));
+        for bad in [
+            "http://modulus.top", "https://modulus.top:444", "https://user@modulus.top",
+            "https://modulus.top.evil.example", "https://modulus.top@evil.example",
+            "https://dl.modulus.top", "https://silverpalacetools.com", "https://github.com",
+            "javascript:void(0)", "file:///local", "tauri://localhost", "custom://modulus.top",
+        ] {
+            assert!(!modulus_navigation(&bad.parse().unwrap()), "{bad}");
+        }
+    }
 
     #[test]
     fn host_allowed_enforces_https_and_exact_or_subdomain() {

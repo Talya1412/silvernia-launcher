@@ -18,7 +18,7 @@ use crate::mods::{ModsError, ModsResult};
 use super::engine::{mods_err, scan_list_payload, WriteEnv};
 use crate::mods::plan::GameLayout2;
 
-fn resources() -> ModsResult<ev::Resources> {
+pub(super) fn resources() -> ModsResult<ev::Resources> {
     let base = crate::status::resources_dir()
         .ok_or_else(|| ModsError::Invalid("resources dir unavailable".into()))?;
     // dev layout: <exe>/resources with silver/ beneath; repo layout points

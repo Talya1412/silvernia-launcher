@@ -6,6 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "loader_health.rs"]
+mod health;
+pub use health::loader_health;
+
 pub const FE: &str = "ue4ss/Mods/AutoReload";
 pub const GE: &str = "Everlight/Configuration/Everlight.sig";
 pub const HH: &str = "Everlight/Plugins/ipc.asi";

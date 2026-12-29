@@ -1,0 +1,21 @@
+.silver-assistant {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.silver-assistant p { margin: 0; }
+.silver-assistant-status, .silver-assistant .button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.silver-assistant-risk {
+  border-inline-start: 3px solid var(--gold, #dbab61);
+  padding-inline-start: 10px;
+}
+.silver-assistant summary { cursor: pointer; }
+.silver-assistant code { display: block; margin-block: 6px; user-select: text; }
+.silver-assistant [role="status"]:empty { display: none; }
