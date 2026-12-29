@@ -231,6 +231,32 @@ fn main() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run({
+            let mut ctx = tauri::generate_context!();
+            // testing/debug builds use a distinct identifier so the harness can
+            // never collide with the user's installed production app: the
+            // single-instance mutex, event window class and default data
+            // locations are all derived from it (`com.silvernia.launcher-sim`).
+            // Without this a running production launcher makes every harness
+            // launch forward-and-exit silently.
+            #[cfg(any(debug_assertions, feature = "testing"))]
+            {
+                // distinct per-profile identifier: the write batch and the
+                // shadow test run several harness copies concurrently, and a
+                // single shared test mutex would make them forward-and-exit
+                // into each other exactly like the production collision did.
+                // Two launches of the SAME copy still collapse correctly.
+                let mut id = "com.silvernia.launcher.test".to_string();
+                if let Ok(ud) = std::env::var("AZUR_USERDATA") {
+                    use std::collections::hash_map::DefaultHasher;
+                    use std::hash::{Hash, Hasher};
+                    let mut h = DefaultHasher::new();
+                    ud.to_lowercase().hash(&mut h);
+                    id = format!("com.silvernia.launcher.test.{:x}", h.finish() % 0xffffffffu64);
+                }
+                ctx.config_mut().identifier = id;
+            }
+            ctx
+        })
         .expect("error while running tauri application");
 }

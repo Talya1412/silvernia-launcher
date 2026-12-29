@@ -432,7 +432,9 @@ pub struct OpLock {
 
 impl Drop for OpLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if !crate::mods::has_reparse_ancestor_or_target(&self.path) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -442,6 +444,16 @@ pub fn lock_acquire(dir: &Path) -> Result<OpLock, Value> {
     let lower = path.to_string_lossy().to_lowercase();
     if lock_held().contains(&lower) {
         return Err(err_envelope("locked", "正在修改游戏文件，请稍后重试。", "Tệp game đang được cập nhật. Vui lòng thử lại sau."));
+    }
+    if crate::mods::has_reparse_ancestor_or_target(&path) {
+        // Oracle lA: a symlink/junctioned game dir is invalid-path, not a
+        // permission problem — telling the user to run as admin would be wrong.
+        let a = dir.to_string_lossy().to_string();
+        return Err(err_envelope(
+            "invalid-path",
+            &format!("「{}」是符号链接或目录联接。请使用它指向的本机实际路径，或选择普通文件夹。", a),
+            &format!("“{}” là liên kết tượng trưng (symlink/junction). Hãy chọn đường dẫn thư mục thật trên máy.", a),
+        ));
     }
     let mut err_code = "";
     for attempt in 0..2 {
@@ -527,23 +539,13 @@ impl HeldExt for &'static std::sync::Mutex<std::collections::HashSet<String>> {
 // ---------- atomic write (MA) ----------
 
 pub fn ma_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    // Routed through the shared atomic writer: the previous `.sp-<nanos>.tmp`
+    // sibling walked no ancestor chain and used no create_new guard.
+    crate::writes::engine::atomic_write(path, bytes)
 }
 
 pub fn ma_write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_file_name(format!(".sp-{}.tmp", uuid_simple()));
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::writes::engine::atomic_write(path, content.as_bytes())
 }
 
 /// reindent serde 2-space pretty json to 4-space (Electron stringify style).
@@ -591,12 +593,6 @@ pub fn encode_for_write(et: Option<&crate::edittext::EditText>, text: &str) -> V
 /// io/undecodable error envelope for a failed read.
 pub fn read_err_envelope(e: &crate::edittext::EditReadError) -> Value {
     crate::writes::engine::err_envelope("io", &format!("读取文件失败：{}", e), &format!("Không đọc được tệp: {}", e))
-}
-
-fn uuid_simple() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{:x}{:x}", nanos, std::process::id())
 }
 
 // ---------- dlss5 install status (wh.status) ----------

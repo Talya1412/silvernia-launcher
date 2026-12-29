@@ -144,7 +144,11 @@ fn sevenz_exe() -> Option<PathBuf> {
         res.join("bin").join("7z.exe"),
     ]
     .into_iter()
-    .find(|cand| cand.is_file())
+    .find(|cand| {
+        std::fs::symlink_metadata(cand)
+            .map(|m| !m.file_type().is_symlink() && !super::has_reparse_ancestor_or_target(cand) && m.is_file())
+            .unwrap_or(false)
+    })
 }
 
 fn list_rar(path: &Path) -> ModsResult<Listing> {
@@ -199,6 +203,9 @@ fn list_rar(path: &Path) -> ModsResult<Listing> {
 }
 
 pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
+    if super::has_reparse_ancestor_or_target(dir) {
+        return Err(ModsError::Unsafe(format!("symlink or reparse point in folder: {}", dir.display())));
+    }
     let mut entries = vec![];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -230,8 +237,45 @@ pub fn walk_folder(dir: &Path) -> ModsResult<Listing> {
     Ok(Listing { kind: ArchiveKind::Folder, entries, encrypted: false })
 }
 
+/// Build an unpredictable temp sibling path for atomic single-entry extraction:
+/// the entry is streamed into this pid+nanos file (opened with `create_new`) and
+/// only swapped into `dest` after a post-extract reparse re-check, so a symlink
+/// planted at `dest` between the initial guard and the write cannot redirect it.
+fn unique_extract_tmp(dest: &Path) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = dest.file_name().and_then(|s| s.to_str()).unwrap_or("extract");
+    dest.with_file_name(format!(".{}.sp-ext-{}-{}.tmp", base, std::process::id(), nanos))
+}
+
+/// Atomically move an extracted temp file into `dest` after re-validating the
+/// destination ancestor chain (TOCTOU reparse re-check). `std::fs::rename`
+/// replaces an existing plain destination on Windows (MoveFileEx with
+/// MOVEFILE_REPLACE_EXISTING), so the old file survives a failed rename
+/// instead of being deleted up front. A symlink/reparse destination is refused.
+pub fn swap_extracted_tmp(tmp: &Path, dest: &Path) -> ModsResult<()> {
+    if super::has_reparse_ancestor_or_target(dest) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(ModsError::Unsafe(format!("refusing to extract into symlink/reparse destination: {}", dest.display())));
+    }
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(ModsError::Io(e.to_string()))
+        }
+    }
+}
+
 pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     let safe_rel = super::sanitize_rel(rel)?;
+    // refuse to write into or through a junction/symlink anywhere along dest's
+    // ancestor chain: a planted reparse point must not redirect the extraction.
+    if super::has_reparse_ancestor_or_target(dest) {
+        return Err(ModsError::Unsafe(format!("refusing to extract into reparse point: {}", dest.display())));
+    }
     if source.is_dir() {
         let src = source.join(&safe_rel);
         if let Some(parent) = dest.parent() {
@@ -256,14 +300,25 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                         return Err(ModsError::TooLarge(format!("zip entry {} exceeds limit", rel)));
                     }
                     use std::io::Read;
-                    let mut out_f = std::fs::File::create(dest)?;
-                    let written = std::io::copy(&mut zf.take(MAX_UNPACKED.saturating_add(1)), &mut out_f)
-                        .map_err(|e| ModsError::Io(e.to_string()))?;
+                    let tmp = unique_extract_tmp(dest);
+                    let mut out_f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&tmp)?;
+                    let written = match std::io::copy(&mut zf.take(MAX_UNPACKED.saturating_add(1)), &mut out_f) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            drop(out_f);
+                            let _ = std::fs::remove_file(&tmp);
+                            return Err(ModsError::Io(e.to_string()));
+                        }
+                    };
                     drop(out_f);
                     if written > MAX_UNPACKED {
-                        let _ = std::fs::remove_file(dest);
+                        let _ = std::fs::remove_file(&tmp);
                         return Err(ModsError::TooLarge(format!("zip entry {} decompressed past limit", rel)));
                     }
+                    swap_extracted_tmp(&tmp, dest)?;
                     return Ok(());
                 }
             }
@@ -287,7 +342,12 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                             too_large = true;
                             return Ok(false);
                         }
-                        let mut out_f = match std::fs::File::create(dest) {
+                        let tmp = unique_extract_tmp(dest);
+                        let mut out_f = match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&tmp)
+                        {
                             Ok(f) => f,
                             Err(e) => {
                                 io_err = Some(e.to_string());
@@ -299,16 +359,24 @@ pub fn extract_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
                             Ok(written) => {
                                 drop(out_f);
                                 if written > MAX_UNPACKED {
-                                    let _ = std::fs::remove_file(dest);
+                                    let _ = std::fs::remove_file(&tmp);
                                     too_large = true;
                                     return Ok(false);
                                 }
-                                found = true;
-                                return Ok(false);
+                                match swap_extracted_tmp(&tmp, dest) {
+                                    Ok(()) => {
+                                        found = true;
+                                        return Ok(false);
+                                    }
+                                    Err(e) => {
+                                        io_err = Some(e.to_string());
+                                        return Ok(false);
+                                    }
+                                }
                             }
                             Err(e) => {
                                 drop(out_f);
-                                let _ = std::fs::remove_file(dest);
+                                let _ = std::fs::remove_file(&tmp);
                                 io_err = Some(e.to_string());
                                 return Ok(false);
                             }
@@ -340,6 +408,9 @@ fn extract_rar_one(source: &Path, rel: &str, dest: &Path) -> ModsResult<()> {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!("sln-rar-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&tmp);
+    if super::has_reparse_ancestor_or_target(&tmp) {
+        return Err(ModsError::Unsafe("refusing to extract into reparse point".into()));
+    }
     std::fs::create_dir_all(&tmp)?;
     struct TmpClean(std::path::PathBuf);
     impl Drop for TmpClean {
@@ -584,6 +655,39 @@ mod tests {
         let res = extract_one(&zp, "../evil.pak", &out);
         assert!(matches!(res, Err(ModsError::Unsafe(_))), "zip traversal rel -> Unsafe, got: {:?}", res);
         assert!(!out.exists(), "no bytes written for zip traversal rel");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_extracted_tmp_replaces_existing_file() {
+        let dir = crate::testutil::unique_dir("swap-replace");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("tmp.bin");
+        let dest = dir.join("dest.bin");
+        std::fs::write(&tmp, b"new-content").unwrap();
+        std::fs::write(&dest, b"old-content").unwrap();
+        swap_extracted_tmp(&tmp, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-content", "rename must atomically replace the old file");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_extracted_tmp_failed_rename_keeps_old_file() {
+        let dir = crate::testutil::unique_dir("swap-fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("tmp.bin");
+        // dest is a non-empty directory: renaming a file over it must fail,
+        // and the pre-fix delete-before-rename must not have eaten it.
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("payload.txt"), b"precious").unwrap();
+        std::fs::write(&tmp, b"new-content").unwrap();
+        let res = swap_extracted_tmp(&tmp, &dest);
+        assert!(res.is_err(), "rename over non-empty directory must fail");
+        assert_eq!(std::fs::read(dest.join("payload.txt")).unwrap(), b"precious",
+            "old destination must survive a failed rename");
+        assert!(!tmp.exists(), "tmp is cleaned up after failure");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

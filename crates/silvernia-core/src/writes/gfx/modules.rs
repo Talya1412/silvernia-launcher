@@ -276,27 +276,22 @@ impl Sppack {
     }
 
     /// `extract` — copy one entry to dest atomically, hash-verified.
+    /// Hardened: refuses symlink/reparse ancestors, verifies the hash BEFORE
+    /// writing (the original write-then-check order left attacker-controlled
+    /// bytes in place on a hash mismatch when the unlink raced), and routes
+    /// through the shared atomic writer (unpredictable pid-nanos-seq temp
+    /// name) instead of the fixed `.sp-<uuid>.tmp` sibling.
     pub fn extract(&self, component: &str, name: &str, dest: &Path) -> PR<()> {
         let e = self.find(component, name).ok_or_else(xe_err)?;
         let bytes = self.entry_bytes(e)?;
-        if let Some(par) = dest.parent() {
-            let _ = std::fs::create_dir_all(par);
+        // verify BEFORE touching the filesystem
+        use sha2::Digest;
+        let h: String = sha2::Sha256::digest(&bytes).iter().map(|x| format!("{:02x}", x)).collect();
+        if h != e.sha256 {
+            return Err(xe_err());
         }
-        let tmp = dest.parent().unwrap_or(dest).join(format!(".sp-{}.tmp", uuid_hex()));
-        let result = (|| -> PR<()> {
-            std::fs::write(&tmp, &bytes).map_err(|e2| P::new("io", e2.to_string(), e2.to_string()))?;
-            use sha2::Digest;
-            let h: String = sha2::Sha256::digest(&bytes).iter().map(|x| format!("{:02x}", x)).collect();
-            if h != e.sha256 {
-                return Err(xe_err());
-            }
-            std::fs::rename(&tmp, dest).map_err(|e2| P::new("io", e2.to_string(), e2.to_string()))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        crate::writes::engine::atomic_write(dest, &bytes)
+            .map_err(|e2| P::new("io", e2.to_string(), e2.to_string()))
     }
 }
 
@@ -400,6 +395,20 @@ fn is_file(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_file()).unwrap_or(false)
 }
 
+/// Refuse any path whose ancestor chain contains a symlink or reparse point.
+/// A junctioned modules dir would silently redirect imports/downloads into
+/// attacker-controlled territory.
+fn reject_reparse_chain(p: &Path) -> PR<()> {
+    if crate::mods::has_reparse_ancestor_or_target(p) {
+        return Err(P::new(
+            "unsafe-path",
+            "拒绝通过符号链接或重解析点导入模块。",
+            "Refusing to import module through symlink or reparse point.",
+        ));
+    }
+    Ok(())
+}
+
 impl ModuleRegistry {
     /// `openPack` — validate a .sppack for id; None when unreadable/invalid.
     pub fn open_pack(&self, path: &Path, id: &str) -> Option<(Sppack, u64)> {
@@ -483,6 +492,7 @@ impl ModuleRegistry {
 
     /// `importFile` — validate + verify + copy into dir atomically. Returns id.
     pub fn import_file(&self, src: &Path, mut progress: impl FnMut(u64, u64)) -> PR<String> {
+        reject_reparse_chain(src)?;
         let pack = Sppack::open(src)?;
         if pack.header.product == "sp-filters" {
             return Err(P::new("unsupported", "这是滤镜包，请在「ReShade 滤镜」页导入。", "Đây là gói bộ lọc — hãy nhập ở mục Bộ lọc."));
@@ -496,9 +506,19 @@ impl ModuleRegistry {
         let id = pack.header.id.clone();
         let dst = self.dir.join(module_file_name(&id));
         let part = self.dir.join(format!(".import-{}.part", &uuid_hex()[..8]));
+        reject_reparse_chain(&dst)?;
+        reject_reparse_chain(&part)?;
         let _ = std::fs::create_dir_all(&self.dir);
         let result = (|| -> PR<()> {
-            std::fs::copy(src, &part).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
+            // create_new refuses a pre-planted symlink at the .part path; the copy
+            // then writes only into the file we just created.
+            {
+                use std::io::Write as _;
+                let mut srcf = std::fs::File::open(src).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
+                let mut dstf = std::fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
+                std::io::copy(&mut srcf, &mut dstf).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
+                dstf.flush().map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
+            }
             // verify the copy end-to-end before renaming into place
             Sppack::open(&part)?.verify_all(|_, _| {})?;
             std::fs::rename(&part, &dst).map_err(|e| P::new("io", e.to_string(), e.to_string()))?;
@@ -564,11 +584,23 @@ pub fn active_tier(reg: &ModuleRegistry, config_gpu_pack: Option<&str>, detected
 }
 
 /// `SS` — writeability probe with verbatim error.
+/// Hardened: refuses symlink/reparse ancestors before creating anything, and
+/// uses an unpredictable pid-nanos-seq probe name with create_new so a
+/// pre-planted `.write-probe` symlink can never redirect the write.
 pub fn ss_probe(dir: &Path) -> PR<()> {
-    let probe = dir.join(".write-probe");
     let ok = (|| {
+        if crate::mods::has_reparse_ancestor_or_target(dir) {
+            return None;
+        }
         std::fs::create_dir_all(dir).ok()?;
-        std::fs::write(&probe, "").ok()?;
+        static SS_PROBE_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = SS_PROBE_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = dir.join(format!(".write-probe-{}-{}-{}", std::process::id(), nanos, seq));
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).ok()?;
         std::fs::remove_file(&probe).ok()?;
         Some(())
     })();

@@ -243,31 +243,67 @@ fn cleanup_parts(dst: &Path) {
     let _ = fs::remove_file(meta_path(dst));
 }
 
+/// Canonicalize an http(s) URL the way the oracle's `new URL().href` does:
+/// trims surrounding whitespace, percent-encodes spaces and other non-ASCII
+/// input, and normalizes case/separators. Rejects what the oracle's gates
+/// reject — control chars, backslash, double quote, angle brackets, backtick —
+/// plus anything the URL parser itself refuses. `'` is fine: it is legal in a
+/// URL, the oracle's encodeURIComponent/URL pipeline passes it through, and
+/// the rundll32/argv launch path never interprets it. Length cap applies to
+/// the canonical href.
+pub fn canonical_href(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 2048 {
+        return None;
+    }
+    if t.chars().any(|c| c.is_control() || matches!(c, '\\' | '"' | '<' | '>' | '`')) {
+        return None;
+    }
+    let u = url::Url::parse(t).ok()?;
+    if u.scheme() != "https" && u.scheme() != "http" {
+        return None;
+    }
+    if u.host_str().unwrap_or("").is_empty() || !u.username().is_empty() || u.password().is_some() {
+        return None;
+    }
+    let href: String = u.into();
+    if href.len() > 2048 {
+        return None;
+    }
+    Some(href)
+}
+
 /// Resolve a redirect Location header against the current URL.
-/// Only absolute http(s) URLs, protocol-relative, and root-relative paths
-/// are accepted; everything else is blocked.
+/// Absolute, protocol-relative, and root-relative forms are accepted and
+/// re-canonicalized (spaces become %20, `'` survives); everything else is blocked.
 fn resolve_redirect_url(current: &str, location: &str) -> Result<String, String> {
     let loc = location.trim();
-    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if loc.is_empty() || loc.len() > 2048 || loc.contains('\\') {
         return Err("redirect-blocked: invalid redirect location".into());
     }
-    if loc.starts_with("https://") || loc.starts_with("http://") {
-        return Ok(loc.to_string());
-    }
-    if loc.starts_with("//") {
+    let joined = if loc.starts_with("https://") || loc.starts_with("http://") {
+        loc.to_string()
+    } else if loc.starts_with("//") {
         let scheme = current.split("://").next().unwrap_or("https");
-        return Ok(format!("{}:{}", scheme, loc));
-    }
-    if loc.starts_with('/') {
+        format!("{}:{}", scheme, loc)
+    } else if loc.starts_with('/') {
         let Some(pos) = current.find("://") else {
             return Err("redirect-blocked: invalid current URL".into());
         };
         let rest = &current[pos + 3..];
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let origin = &current[..pos + 3 + end];
-        return Ok(format!("{}{}", origin, loc));
-    }
-    Err(format!("redirect-blocked: unsupported redirect location: {}", loc))
+        format!("{}{}", origin, loc)
+    } else {
+        return Err(format!("redirect-blocked: unsupported redirect location: {}", loc));
+    };
+    canonical_href(&joined).ok_or_else(|| "redirect-blocked: invalid redirect location".to_string())
+}
+
+/// Validate an HTTP header value for outbound requests: non-empty, bounded,
+/// and free of control characters (blocks CRLF header-splitting smuggling).
+fn valid_http_header_val(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 512 && !v.chars().any(|c| c.is_control())
 }
 
 /// One HTTP attempt. Ok((bytes written this attempt, etag)) or Err.
@@ -286,13 +322,19 @@ fn attempt(
         let mut req = agent.get(&cur_url);
         if cur_host == initial_host {
             for (k, v) in &opts.extra_headers {
-                req = req.header(k, v);
+                if !k.is_empty()
+                    && k.len() <= 128
+                    && !k.chars().any(|c| c.is_control() || c.is_whitespace())
+                    && valid_http_header_val(v)
+                {
+                    req = req.header(k, v);
+                }
             }
         }
         if have > 0 {
             req = req.header("Range", &format!("bytes={}-", have));
             if let Some(tag) = etag {
-                if !tag.is_empty() {
+                if valid_http_header_val(tag) {
                     req = req.header("If-Range", tag);
                 }
             }
@@ -422,6 +464,15 @@ pub fn download(opts: &DownloadOpts) -> Result<u64, String> {
     host_allowed(&opts.url)?;
     if opts.dst.as_os_str().is_empty() {
         return Err("empty destination".into());
+    }
+    // Walk the FULL ancestor chain — a junctioned grandparent whose target
+    // already contains the child directory would bypass a first-existing-ancestor
+    // check, silently redirecting the download into attacker-controlled space.
+    if crate::mods::has_reparse_ancestor_or_target(&opts.dst) {
+        return Err(format!(
+            "refusing to write through symlink/reparse point download destination: {}",
+            opts.dst.display()
+        ));
     }
     if let Some(parent) = opts.dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -638,6 +689,14 @@ mod tests {
         assert!(!part_path(&dst).exists(), "no .part remains");
         assert!(!meta_path(&dst).exists(), "no .partmeta remains");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_rejects_credentials() {
+        for s in ["https://user@host.com/", "https://:pass@host.com/"] {
+            assert!(canonical_href(s).is_none());
+        }
+        assert!(canonical_href("https://host.com/a@b").is_some());
     }
 
     #[test]

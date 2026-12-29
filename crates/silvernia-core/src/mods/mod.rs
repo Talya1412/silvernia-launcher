@@ -262,21 +262,107 @@ pub fn canonical_parent_check(base: &std::path::Path, rel: &std::path::Path) -> 
     Ok(joined)
 }
 
-// windows junctions are reparse points but not symlinks: test the attribute
+// Reparse-point detection follows the oracle's `lstat.isSymbolicLink()`
+// semantics: symlinks and directory junctions (both are NTFS name surrogates,
+// which Rust's `is_symlink` reports on Windows) — but NOT other reparse-point
+// flavours like OneDrive/cloud placeholders, dedup or WOF-backed files, which
+// a raw FILE_ATTRIBUTE_REPARSE_POINT (0x400) test would misclassify.
 pub fn is_reparse_point(p: &std::path::Path) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+// ---------- trusted roots ----------
+// Electron imposed no reparse-chain restriction on launcher-owned locations
+// (user_data incl. AZUR_USERDATA, %LOCALAPPDATA%, %APPDATA%, %TEMP%, Documents,
+// the sfx cache), and users legitimately relocate AppData/Temp/Documents with
+// junctions. The ancestor walk therefore stops AT a trusted root: the root and
+// its own ancestors are never tested, everything below it is.
+
+fn root_key(p: &std::path::Path) -> String {
+    let mut s = p.to_string_lossy().replace('\\', "/");
+    // strip extended-length prefixes so \\?\C:\x and C:\x compare equal
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s.to_lowercase()
+}
+
+fn trusted_roots() -> &'static std::sync::Mutex<Vec<String>> {
+    static ROOTS: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let mut v = Vec::new();
+        // system locations are ordinary env reads in every build; the
+        // harness override variables must go through testenv so they compile
+        // out of release (a release binary can never be redirected, and the
+        // no-testenv gate rejects the strings).
+        for var in ["LOCALAPPDATA", "APPDATA", "TEMP", "TMP"] {
+            if let Ok(val) = std::env::var(var) {
+                if !val.trim().is_empty() {
+                    v.push(root_key(std::path::Path::new(&val)));
+                }
+            }
         }
-        false
+        // cfg-gated rather than testenv::var-in-release: the string literals
+        // inside a static array survive LLVM dead-string elimination, which
+        // the release no-testenv gate rejects. In release the override vars
+        // simply do not exist as trusted roots (register_trusted_root covers
+        // the real user_data dir).
+        #[cfg(any(test, debug_assertions, feature = "testing"))]
+        for var in ["AZUR_USERDATA", "SILVERNIA_DOCUMENTS_DIR", "SP_DOCUMENTS_DIR"] {
+            if let Some(val) = crate::testenv::var(var) {
+                v.push(root_key(std::path::Path::new(&val)));
+            }
+        }
+        if let Some(docs) = crate::presets::documents_dir() {
+            v.push(root_key(&docs));
+        }
+        v.sort();
+        v.dedup();
+        std::sync::Mutex::new(v)
+    })
+}
+
+/// Register an extra trusted root — primarily the resolved user_data dir,
+/// which the app knows at startup and tests control per-case.
+pub fn register_trusted_root(p: &std::path::Path) {
+    if let Ok(mut v) = trusted_roots().lock() {
+        let k = root_key(p);
+        if !k.is_empty() && !v.contains(&k) {
+            v.push(k);
+        }
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+fn is_trusted_root(p: &std::path::Path) -> bool {
+    let k = root_key(p);
+    trusted_roots().lock().map(|v| v.iter().any(|r| *r == k)).unwrap_or(false)
+}
+
+/// True when `p` itself or any ancestor in its chain is a symlink or Windows
+/// junction. Walks the entire ancestor chain without stopping at the first
+/// existing directory (which would miss a junctioned grandparent whose target
+/// already contains the child directory), but stops AT a trusted root — the
+/// root and its ancestors are launcher/user territory the oracle never tested.
+pub fn has_reparse_ancestor_or_target(p: &std::path::Path) -> bool {
+    let mut cur = Some(p);
+    while let Some(c) = cur {
+        if c.as_os_str().is_empty() {
+            break;
+        }
+        if is_trusted_root(c) {
+            break;
+        }
+        if is_reparse_point(c) {
+            return true;
+        }
+        cur = c.parent();
     }
+    false
 }
 
 #[cfg(test)]

@@ -180,11 +180,16 @@ pub struct IpcState {
 }
 
 pub fn user_data_dir() -> std::path::PathBuf {
-    if let Some(p) = silvernia_core::testenv::var("AZUR_USERDATA") {
-        return normalize_path(p);
-    }
-    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(base).join("SilverPalaceToolbox")
+    let dir = if let Some(p) = silvernia_core::testenv::var("AZUR_USERDATA") {
+        normalize_path(p)
+    } else {
+        let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+        std::path::PathBuf::from(base).join("SilverPalaceToolbox")
+    };
+    // user_data is launcher-owned: reparse-chain walks stop here (the oracle
+    // imposed nothing on it, and users relocate profile parents by junction).
+    silvernia_core::mods::register_trusted_root(&dir);
+    dir
 }
 
 #[cfg(target_os = "windows")]
@@ -445,14 +450,13 @@ fn open_external(raw: &str, host: &dyn silvernia_core::host::Host) -> Value {
     if raw.len() > 2000 {
         return invalid_input(text_preview::bounded(raw, 40));
     }
-    let parsed = match url::Url::parse(raw) {
-        Ok(u) => u,
-        Err(_) => return invalid_input(raw),
+    // Canonicalize through the oracle's new URL().href semantics: control
+    // chars, backslash, quotes, angles and backtick reject; spaces become %20
+    // and `'` passes through to the argv launch path where it is harmless.
+    let Some(canonical) = silvernia_core::net::canonical_href(raw) else {
+        return invalid_input(text_preview::bounded(raw, 40));
     };
-    if parsed.scheme() != "https" && parsed.scheme() != "http" {
-        return invalid_input(raw);
-    }
-    match host.open_url(raw) {
+    match host.open_url(&canonical) {
         Ok(()) => json!({"ok":true,"value":{"ok":true}}),
         Err(e) => io_fail(e.to_string()),
     }
@@ -518,7 +522,10 @@ fn open_link_key(key: &str, host: &dyn silvernia_core::host::Host) -> Value {
 }
 
 fn open_web_url(url: &str, host: &dyn silvernia_core::host::Host) -> Value {
-    let parsed = match url::Url::parse(url) {
+    let Some(canonical) = silvernia_core::net::canonical_href(url) else {
+        return invalid_input(text_preview::bounded(url, 40));
+    };
+    let parsed = match url::Url::parse(&canonical) {
         Ok(u) => u,
         Err(_) => return invalid_input(url),
     };
@@ -531,7 +538,7 @@ fn open_web_url(url: &str, host: &dyn silvernia_core::host::Host) -> Value {
     if !allowed {
         return invalid_input(url);
     }
-    match host.open_url(url) {
+    match host.open_url(&canonical) {
         Ok(()) => json!({"ok":true,"value":true}),
         Err(e) => io_fail(e.to_string()),
     }

@@ -107,16 +107,9 @@ pub fn is_real_dir(p: &Path) -> bool {
     }
 }
 
-#[cfg(target_os = "windows")]
-pub fn is_reparse(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    match std::fs::symlink_metadata(p) {
-        Ok(m) => m.file_attributes() & 0x400 != 0,
-        Err(_) => false,
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
+// Oracle isSymbolicLink semantics — symlinks and junctions are NTFS name
+// surrogates (Rust `is_symlink` reports both); cloud/dedup/WOF reparse points
+// are not refused.
 pub fn is_reparse(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }

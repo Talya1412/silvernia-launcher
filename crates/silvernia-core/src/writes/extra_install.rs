@@ -442,6 +442,12 @@ fn walk_xfiles(root: &Path) -> Vec<XFile> {
     out
 }
 
+/// Remove a directory entry without ever traversing a junction/symlink —
+/// shared implementation in mods::tx (iterative post-order walk).
+fn safe_remove_dir_entry(p: &Path) {
+    let _ = crate::mods::tx::safe_remove_entry(p);
+}
+
 /// `_wsInstallExtraFromPath(gameDir, srcPath, displayTitle, autoEnable, workshopModId)`.
 /// Returns `{item, updated, queued}`; enable/deploy goes through the existing
 /// extra_set_enabled in engine.rs; game-running enable goes to the queue.
@@ -543,15 +549,15 @@ pub fn install_extra_from_path(
         let stage_dir = extra_root.join(format!(".{}.stage-{}", id, pid));
         let old_dir = extra_root.join(format!(".{}.old-{}", id, pid));
         // best-effort cleanup of leftovers from a previously crashed install
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        let _ = std::fs::remove_dir_all(&old_dir);
+        safe_remove_dir_entry(&stage_dir);
+        safe_remove_dir_entry(&old_dir);
         std::fs::create_dir_all(&stage_dir).map_err(|e| ModsError::Io(e.to_string()))?;
         // if anything below errors out, the stage dir is removed and the
         // existing store_dir is never touched.
         struct StageCleanup(PathBuf);
         impl Drop for StageCleanup {
             fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
+                safe_remove_dir_entry(&self.0);
             }
         }
         let _stage_guard = StageCleanup(stage_dir.clone());
@@ -591,7 +597,7 @@ pub fn install_extra_from_path(
             return Err(ModsError::Io(format!("store swap in: {}", e)));
         }
         if had_old {
-            let _ = std::fs::remove_dir_all(&old_dir);
+            safe_remove_dir_entry(&old_dir);
         }
         // re-read list because extra_set_enabled may have written it
         let mut list2 = crate::writes::engine::read_json_or(&list_file, json!([]));
@@ -630,7 +636,7 @@ pub fn install_extra_from_path(
         }
         Ok(json!({"item": final_item, "updated": updated, "queued": queued}))
     })();
-    let _ = std::fs::remove_dir_all(&tmp);
+    safe_remove_dir_entry(&tmp);
     result
 }
 

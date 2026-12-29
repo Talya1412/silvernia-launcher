@@ -467,18 +467,11 @@ fn is_complete_mod_pak(pak_path: &Path) -> bool {
 }
 
 fn is_reparse_point(p: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        fs::symlink_metadata(p)
-            .map(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
-    }
+    // Oracle isSymbolicLink semantics: symlinks and junctions (NTFS name
+    // surrogates — Rust `is_symlink` reports both on Windows), but not cloud
+    // placeholders, dedup or WOF-backed files, which a raw 0x400 attribute
+    // test would misclassify.
+    fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
 fn collect_paks(dir: &Path, out: &mut Vec<PathBuf>) {

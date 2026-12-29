@@ -11,11 +11,51 @@ use std::path::{Path, PathBuf};
 // ---------- small helpers ----------
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
+    // Walk the ancestor chain (stopping at trusted roots) — a junctioned
+    // grandparent directory would otherwise be silently traversed by
+    // create_dir_all, redirecting the write.
+    if crate::mods::has_reparse_ancestor_or_target(path) {
+        return Err(std::io::Error::other("refusing to write through symlink or reparse point"));
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, data)?;
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    if let Ok(md) = std::fs::symlink_metadata(path) {
+        if md.file_type().is_symlink() {
+            return Err(std::io::Error::other("refusing to overwrite symlink"));
+        }
+    }
+    static TMP_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!("{}.{}.{}.{}.tmp", fname, std::process::id(), nanos, seq));
+    if let Ok(md) = std::fs::symlink_metadata(&tmp) {
+        if md.file_type().is_symlink() {
+            return Err(std::io::Error::other("refusing to write temp symlink"));
+        }
+    }
+    {
+        use std::io::Write as _;
+        // create_new refuses a pre-planted symlink at the tmp path and closes
+        // the micro-TOCTOU window between the symlink_metadata check above and
+        // the write below.
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if let Err(e) = f.write_all(data) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    // Final TOCTOU re-check before the rename: an ancestor junction planted
+    // after the initial walk must still refuse the write.
+    if crate::mods::has_reparse_ancestor_or_target(path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(std::io::Error::other("refusing to write through symlink or reparse point"));
+    }
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -1274,6 +1314,84 @@ fn bin_dir_of(game: &crate::game::GameLayout) -> PathBuf {
     game.bin_dir.clone()
 }
 
+/// Validate an image name passed to `taskkill /IM`: no wildcards, no path
+/// separators, no quotes/control chars, `.exe` suffix required, and no system
+/// process names — a poisoned extra-mod registry must never kill explorer or
+/// critical OS processes. Spaces are fine: "My Tool.exe" is a legal image name
+/// that the pre-hardening build killed without issue.
+fn safe_taskkill_image_name(name: &str) -> Option<&str> {
+    let s = name.trim();
+    if s.is_empty()
+        || s.starts_with('-')
+        || s.starts_with('/')
+        || s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return None;
+    }
+    let low = s.to_ascii_lowercase();
+    if !low.ends_with(".exe") {
+        return None;
+    }
+    if matches!(
+        low.as_str(),
+        "explorer.exe"
+            | "csrss.exe"
+            | "winlogon.exe"
+            | "lsass.exe"
+            | "smss.exe"
+            | "services.exe"
+            | "svchost.exe"
+            | "dwm.exe"
+            | "wininit.exe"
+            | "system.exe"
+    ) {
+        return None;
+    }
+    Some(s)
+}
+
+/// Check that `path` is confined within `root`: rejects control chars, UNC
+/// prefixes, `..` components, and (via canonicalization when the path exists)
+/// any path that resolves outside the root.
+fn path_within_root(path: &Path, root: &Path) -> bool {
+    let ps = path.to_string_lossy();
+    if ps.is_empty() || ps.chars().any(|c| c.is_control()) || ps.starts_with("\\\\") || ps.starts_with("//") {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).trim_end_matches('\\').to_string();
+        s
+    };
+    let r = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let p = if path.exists() {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else if let Some(par) = path.parent() {
+        if par.exists() {
+            std::fs::canonicalize(par)
+                .ok()
+                .and_then(|cp| path.file_name().map(|f| cp.join(f)))
+                .unwrap_or_else(|| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let rn = norm(&r);
+    let pn = norm(&p);
+    !rn.is_empty() && (pn == rn || pn.starts_with(&format!("{}\\", rn)))
+}
+
+/// True when `s` is a single path segment (no `/` `\` `:`) that also passes
+/// the sanitize_rel rules — used for registry ids and ini filenames.
+fn safe_single_segment(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['/', '\\', ':']) && crate::mods::sanitize_rel(s).is_ok()
+}
+
 /// `_wsExtraSetEnabled`. Errors surface as ModsError::Invalid with the Electron message.
 pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable: bool) -> ModsResult<Value> {
     if env.game_running() {
@@ -1312,21 +1430,25 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
         for dp in dps {
             let path = dp.get("path").and_then(|v| v.as_str()).map(PathBuf::from);
             if let Some(tool_exe) = dp.get("toolExe").and_then(|v| v.as_str()) {
-                let _ = env.host.spawn(&crate::host::SpawnRequest {
-                    exe: "taskkill.exe".into(),
-                    args: vec!["/IM".into(), tool_exe.into(), "/T".into()],
-                    elevated: false,
-                    wait: true,
-                });
-                let _ = env.host.spawn(&crate::host::SpawnRequest {
-                    exe: "taskkill.exe".into(),
-                    args: vec!["/F".into(), "/IM".into(), tool_exe.into(), "/T".into()],
-                    elevated: false,
-                    wait: true,
-                });
+                if let Some(safe_img) = safe_taskkill_image_name(tool_exe) {
+                    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+                    let taskkill = format!("{}\\System32\\taskkill.exe", sys);
+                    let _ = env.host.spawn(&crate::host::SpawnRequest {
+                        exe: taskkill.clone(),
+                        args: vec!["/IM".into(), safe_img.into(), "/T".into()],
+                        elevated: false,
+                        wait: true,
+                    });
+                    let _ = env.host.spawn(&crate::host::SpawnRequest {
+                        exe: taskkill,
+                        args: vec!["/F".into(), "/IM".into(), safe_img.into(), "/T".into()],
+                        elevated: false,
+                        wait: true,
+                    });
+                }
             } else if let Some(patch) = dp.get("iniPatch").and_then(|v| v.as_array()) {
                 if let Some(p) = &path {
-                    if p.exists() {
+                    if p.exists() && path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
                         let et = read_edittext_io(p)?.ok_or_else(|| ModsError::Io(format!("read {}: vanished", p.display())))?;
                         let mut cur = et.text.clone();
                         for pe in patch {
@@ -1347,33 +1469,40 @@ pub fn extra_set_enabled(env: &WriteEnv, layout: &GameLayout2, id: &str, enable:
                 }
             } else if let Some(bak) = dp.get("win64Bak").and_then(|v| v.as_str()) {
                 let bakp = PathBuf::from(bak);
-                if bakp.exists() {
+                let bak_ok = (path_within_root(&bakp, &env.user_data) || path_within_root(&bakp, &layout.root))
+                    && !crate::mods::has_reparse_ancestor_or_target(&bakp);
+                let path_ok = path.as_ref().map(|p| {
+                    path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p)
+                }).unwrap_or(false);
+                if bakp.exists() && bak_ok {
                     if let Some(p) = &path {
-                        let sha = sha256_file(&bakp).ok_or_else(|| ModsError::Io("hash failed".into()))?;
-                        ops.push(FsOp::CopyVerified { from: bakp.clone(), to: p.clone(), sha256: sha });
-                        ops.push(FsOp::RemoveFile { path: bakp });
+                        if path_ok {
+                            let sha = sha256_file(&bakp).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                            ops.push(FsOp::CopyVerified { from: bakp.clone(), to: p.clone(), sha256: sha });
+                            ops.push(FsOp::RemoveFile { path: bakp });
+                        }
                     }
                 } else if let Some(p) = &path {
-                    if p.exists() {
+                    if p.exists() && path_ok {
                         ops.push(FsOp::RemoveFile { path: p.clone() });
                     }
                 }
             } else if let Some(ue5) = dp.get("ue5IniName").and_then(|v| v.as_str()) {
-                if !other_ini.contains(ue5) {
-                    let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", ue5));
-                    if bak.exists() {
-                        if let Some(p) = &path {
-                            let sha = sha256_file(&bak).ok_or_else(|| ModsError::Io("hash failed".into()))?;
-                            ops.push(FsOp::CopyVerified { from: bak, to: p.clone(), sha256: sha });
-                        }
-                    } else if let Some(p) = &path {
-                        if p.exists() {
-                            ops.push(FsOp::RemoveFile { path: p.clone() });
+                if !other_ini.contains(ue5) && safe_single_segment(ue5) {
+                    if let Some(p) = &path {
+                        if path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
+                            let bak = extra_bak_dir(&env.user_data).join(format!("{}.orig", ue5));
+                            if bak.exists() && !crate::mods::has_reparse_ancestor_or_target(&bak) {
+                                let sha = sha256_file(&bak).ok_or_else(|| ModsError::Io("hash failed".into()))?;
+                                ops.push(FsOp::CopyVerified { from: bak, to: p.clone(), sha256: sha });
+                            } else if p.exists() {
+                                ops.push(FsOp::RemoveFile { path: p.clone() });
+                            }
                         }
                     }
                 }
             } else if let Some(p) = &path {
-                if p.exists() {
+                if p.exists() && path_within_root(p, &layout.root) && !crate::mods::has_reparse_ancestor_or_target(p) {
                     ops.push(FsOp::RemoveFile { path: p.clone() });
                 }
             }
@@ -1564,15 +1693,27 @@ pub fn everlight_cfg(env: &WriteEnv, layout: &GameLayout2, patch: Option<&Value>
 /// store-dir removal for extra deletes goes to the recycle bin through the
 /// host trash implementation (never a silent permanent delete).
 fn trash_store_dir(env: &WriteEnv, id: &str) {
-    let dir = extra_mods_dir(&env.user_data).join(id);
-    if !dir.exists() {
+    if !safe_single_segment(id) {
+        return;
+    }
+    let root = extra_mods_dir(&env.user_data);
+    if crate::mods::has_reparse_ancestor_or_target(&root) {
+        return;
+    }
+    let dir = root.join(id);
+    let Ok(md) = std::fs::symlink_metadata(&dir) else {
+        return;
+    };
+    // Never follow junctions/symlinks into host.trash or remove_dir_all.
+    if md.file_type().is_symlink() || crate::mods::is_reparse_point(&dir) {
+        let _ = std::fs::remove_dir(&dir).or_else(|_| std::fs::remove_file(&dir));
         return;
     }
     // route through the Host seam: RecordingHost records the trash in
     // tests/harness runs (and never touches the real Recycle Bin), RealHost
     // performs the identical SHFileOperationW in production.
     if env.host.trash(&dir).is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::mods::tx::safe_remove_entry(&dir);
     }
 }
 
@@ -1765,9 +1906,24 @@ pub fn probe_writable(dir: &std::path::Path) -> bool {
     if !dir.is_dir() {
         return true; // nothing deployed there; the parent chain is checked by the write itself
     }
-    let probe = dir.join(format!(".sp-access-{}", std::process::id()));
-    match std::fs::write(&probe, b"") {
-        Ok(()) => {
+    // A junctioned/symlinked deployed dir must never be probed: the probe write
+    // would land in the junction target outside the game tree. Treat it as
+    // non-writable (the caller surfaces needs-admin and refuses to write).
+    if crate::mods::has_reparse_ancestor_or_target(dir) {
+        return false;
+    }
+    // Unpredictable probe name (pid-nanos-seq): the previous fixed
+    // `.sp-access-{pid}` name was pre-plantable as a symlink redirecting the
+    // probe write. create_new refuses to follow a pre-planted file.
+    static PROBE_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = PROBE_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".sp-access-{}-{}-{}", std::process::id(), nanos, seq));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
             let _ = std::fs::remove_file(&probe);
             true
         }
@@ -1917,21 +2073,19 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
     if action == "preview" {
         let res = (|| -> ModsResult<()> {
             let (_f, lib_dir) = ti.find_item(name)?;
+            // Full-chain walk: a junctioned GRANDPARENT of the mod dir must
+            // also refuse the write (not just the mod dir itself).
+            if crate::mods::has_reparse_ancestor_or_target(&lib_dir) {
+                return Err(ModsError::Unsafe("unsafe library directory".into()));
+            }
             let data: Vec<u8> = if let Some(arr) = args.get("data").and_then(|v| v.as_array()) {
                 arr.iter().filter_map(|x| x.as_u64().map(|b| b as u8)).collect()
             } else if let Some(b64) = args.get("data").and_then(|v| v.as_str()) {
                 use base64::Engine as _;
                 base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| ModsError::Invalid(e.to_string()))?
             } else if let Some(path) = args.get("path").and_then(|v| v.as_str()) {
-                let pp = std::path::Path::new(path);
-                if !pp.is_file() {
-                    return Err(ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()));
-                }
-                let sz = std::fs::metadata(pp).map(|m| m.len()).unwrap_or(0);
-                if sz > 8 * 1024 * 1024 {
-                    return Err(ModsError::Invalid("Ảnh vượt quá 8 MB. Hãy chọn ảnh nhỏ hơn.".into()));
-                }
-                std::fs::read(pp)?
+                let pp = validate_preview_source_path(path)?;
+                std::fs::read(&pp)?
             } else {
                 return Err(ModsError::Invalid("Hãy kéo thả hoặc dán một hình ảnh.".into()));
             };
@@ -1940,9 +2094,12 @@ pub fn toolbox_mods_write(env: &WriteEnv, args: &Value) -> Value {
             }
             let ext = sniff_image_ext(&data).ok_or_else(|| ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()))?;
             let final_name = format!("preview_SP{}", ext);
-            let tmp = lib_dir.join(format!(".{}.{}.tmp", final_name, std::process::id()));
-            std::fs::write(&tmp, &data)?;
-            std::fs::rename(&tmp, lib_dir.join(&final_name))?;
+            // Routed through the shared atomic writer: the previous
+            // `.{final_name}.{pid}.tmp` sibling was predictable and pre-plantable
+            // as a symlink target. atomic_write uses an unpredictable
+            // pid-nanos-seq temp name and create_new, and walks the full
+            // ancestor chain.
+            atomic_write(&lib_dir.join(&final_name), &data)?;
             if let Ok(rd) = std::fs::read_dir(&lib_dir) {
                 for ent in rd.flatten() {
                     let n = ent.file_name().to_string_lossy().to_string();
@@ -2283,6 +2440,36 @@ fn looks_like_silver_library(p: &std::path::Path) -> bool {
         }
     }
     saw
+}
+
+/// Validate a user-supplied preview image source path before reading it:
+/// no empty/control-char paths, no UNC (\\ or //) prefixes that would leak
+/// NTLM creds over SMB, the target must exist as a plain regular file (never
+/// a symlink/junction/reparse point) and stay within the 8 MiB cap.
+fn validate_preview_source_path(path: &str) -> ModsResult<PathBuf> {
+    if path.is_empty() || path.chars().any(|c| (c as u32) < 0x20) {
+        return Err(ModsError::Unsafe("unsafe preview source path".into()));
+    }
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err(ModsError::Unsafe("unsafe preview source path".into()));
+    }
+    let pp = PathBuf::from(path);
+    let meta = match std::fs::symlink_metadata(&pp) {
+        Ok(m) => m,
+        Err(_) => {
+            return Err(ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()));
+        }
+    };
+    if meta.file_type().is_symlink() || crate::mods::is_reparse_point(&pp) {
+        return Err(ModsError::Unsafe("unsafe preview source path".into()));
+    }
+    if !meta.is_file() {
+        return Err(ModsError::Invalid("Tệp này không phải ảnh PNG, JPG, WebP, GIF hay BMP.".into()));
+    }
+    if meta.len() > 8 * 1024 * 1024 {
+        return Err(ModsError::Invalid("Ảnh vượt quá 8 MB. Hãy chọn ảnh nhỏ hơn.".into()));
+    }
+    Ok(pp)
 }
 
 fn sniff_image_ext(data: &[u8]) -> Option<&'static str> {

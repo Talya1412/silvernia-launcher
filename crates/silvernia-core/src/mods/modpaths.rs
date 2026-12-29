@@ -37,15 +37,9 @@ fn order_file(user_data: &Path, game_root: &Path, library: &Path) -> PathBuf {
 }
 
 pub fn write_json_atomic(path: &Path, v: &Value) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // ZA in Electron writes compact JSON via tmp+rename
-    let tmp = {
-        let mut s = path.as_os_str().to_os_string();
-        s.push(".tmp");
-        PathBuf::from(s)
-    };
+    // ZA in Electron writes compact JSON. Routed through the shared atomic
+    // writer: the previous `fp + ".tmp"` sibling was fixed and pre-plantable as
+    // a symlink target, and walked no ancestor chain.
     // Electron writes these files with JSON.stringify(x, null, 4) — 4-space indent.
     let ser = {
         let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");
@@ -57,9 +51,7 @@ pub fn write_json_atomic(path: &Path, v: &Value) {
     // ZA evidence: the written files end with a trailing CRLF after the closing brace.
     let mut out = ser.into_bytes();
     out.extend_from_slice(b"\r\n");
-    if std::fs::write(&tmp, out).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    let _ = crate::writes::engine::atomic_write(path, &out);
 }
 
 fn read_json(path: &Path) -> Option<Value> {

@@ -9,14 +9,9 @@ fn eligible(file: bool, link: bool, len: u64) -> bool {
 }
 
 fn regular(meta: &fs::Metadata) -> bool {
-    let mut link = meta.file_type().is_symlink();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        link |= meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-    }
-    eligible(meta.is_file(), link, meta.len())
+    // is_symlink covers junctions too (NTFS name surrogates); cloud
+    // placeholders and other reparse flavours are ordinary files here.
+    eligible(meta.is_file(), meta.file_type().is_symlink(), meta.len())
 }
 
 fn text(v: &Value, cap: usize) -> String {

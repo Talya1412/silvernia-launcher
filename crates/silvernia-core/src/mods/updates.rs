@@ -41,10 +41,12 @@ impl Fetcher for UreqFetcher {
 pub const ALLOWED_HOSTS: [&str; 4] = ["modulus.top", "gamebanana.com", "nexusmods.com", "dl.modulus.top"];
 
 pub fn host_allowed(url: &str) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    // Canonicalize first (oracle new URL().href): spaces percent-encode and
+    // `'` passes; control chars, backslash, quotes, angles and backtick reject.
+    let Some(canonical) = crate::net::canonical_href(url) else {
         return false;
-    }
-    let lower = url.to_lowercase();
+    };
+    let lower = canonical.to_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("https://") {
         r
     } else if let Some(r) = lower.strip_prefix("http://") {
@@ -52,20 +54,26 @@ pub fn host_allowed(url: &str) -> bool {
     } else {
         return false;
     };
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    // backslash is a path separator for many URL parsers: it must terminate the
+    // authority or `evil.com\modulus.top` would smuggle a fake host boundary.
+    let auth_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     // userinfo (`user@host`) makes the real host the part after `@` — reject
     // outright so `modulus.top@evil.com` cannot pass as an allowed host.
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let host = authority.split(':').next().unwrap_or("");
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || host.contains("..")
-        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
+    // Validate a port suffix strictly: `host:` with an empty or non-numeric port
+    // must not silently degrade to the bare host and pass the allowlist.
+    let host = if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
         return false;
     }
     ALLOWED_HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{}", h)))
@@ -465,6 +473,21 @@ mod tests {
         // legitimate hosts still pass
         assert!(host_allowed("https://modulus.top/api/1"), "apex allowed");
         assert!(host_allowed("https://files.gamebanana.com/x/y.zip"), "subdomain allowed");
+
+        // strict port validation: empty or non-numeric port must not degrade to bare host
+        assert!(host_allowed("https://modulus.top:443/api/1"), "explicit numeric port still passes");
+        assert!(host_allowed("https://files.gamebanana.com:8443/x"), "subdomain with numeric port passes");
+        assert!(!host_allowed("https://modulus.top:abc/api/1"), "non-numeric port rejected");
+        // WHATWG canonicalization drops an empty port (`new URL` accepts and
+        // normalizes it), so the canonical form is the plain allowed host
+        assert!(host_allowed("https://modulus.top:/api/1"), "empty port canonicalizes to bare host");
+        assert!(!host_allowed("https://modulus.top:443a/api/1"), "trailing-alpha port rejected");
+        // quote/angle/backtick injection in the raw url rejected
+        assert!(!host_allowed("https://modulus.top/\"x"), "quote in path rejected");
+        assert!(!host_allowed("https://modulus.top/<x"), "angle bracket rejected");
+        // oversize url rejected
+        let long = format!("https://modulus.top/{}", "x".repeat(2048));
+        assert!(!host_allowed(&long), "oversize url rejected");
 
         // safe_download_filename: normal tail preserved
         assert_eq!(

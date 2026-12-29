@@ -40,19 +40,53 @@ const SFX_MAX_ENTRIES: usize = 20_000;
 const SFX_MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 
-#[cfg(windows)]
-fn is_reparse_point(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    fs::symlink_metadata(p)
-        .map(|m| m.file_attributes() & 0x400 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
+// Oracle `isSymbolicLink` semantics: symlinks and junctions are NTFS name
+// surrogates (Rust's `is_symlink` reports both on Windows) — cloud/dedup/WOF
+// reparse points are NOT refused. The sfx stub is a standalone minimal binary
+// that does not link silvernia-core, so it keeps its own copy.
 fn is_reparse_point(p: &Path) -> bool {
     p.symlink_metadata()
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
+}
+
+fn localappdata_key() -> Option<String> {
+    let val = std::env::var("LOCALAPPDATA").ok()?;
+    if val.trim().is_empty() {
+        return None;
+    }
+    let mut s = val.replace('\\', "/");
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    Some(s.to_lowercase())
+}
+
+/// Refuse to write through a symlink/junction anywhere along `p`'s ancestor
+/// chain (inclusive): a planted reparse point in any parent — even several
+/// levels up, or one whose target already contains the intermediate dirs —
+/// must not redirect extraction outside the intended cache directory. The walk
+/// stops AT %LOCALAPPDATA%: users legitimately relocate it with a junction,
+/// and everything the stub writes lives beneath it.
+fn reject_reparse_chain(p: &Path) -> Result<(), String> {
+    let trusted = localappdata_key();
+    let mut cur = Some(p);
+    while let Some(c) = cur {
+        if let Some(t) = trusted.as_ref() {
+            let mut s = c.to_string_lossy().replace('\\', "/");
+            while s.len() > 1 && s.ends_with('/') {
+                s.pop();
+            }
+            if s.to_lowercase() == *t {
+                break;
+            }
+        }
+        if is_reparse_point(c) {
+            return Err(format!("reparse point rejected in path: {}", p.display()));
+        }
+        cur = c.parent();
+    }
+    Ok(())
 }
 
 fn unpack_entry_guarded<R: Read>(
@@ -90,6 +124,7 @@ fn unpack_entry_guarded<R: Read>(
         return Ok(());
     }
     let dest = out_dir.join(&rel);
+    reject_reparse_chain(&dest)?;
     if et.is_dir() {
         fs::create_dir_all(&dest).map_err(|e| format!("tar mkdir failed: {}", e))?;
         return Ok(());
@@ -459,6 +494,18 @@ fn main() {
             show_error(&format!("Failed to extract Silvernia Launcher: {}", e));
             std::process::exit(1);
         }
+    }
+
+    // Refuse to launch through a symlink/junction anywhere along the cache or
+    // executable ancestor chain: a planted reparse point must not redirect the
+    // extraction cache or substitute the launched binary.
+    if reject_reparse_chain(&cache_root).is_err()
+        || reject_reparse_chain(&cache_dir).is_err()
+        || reject_reparse_chain(&ready_flag).is_err()
+        || reject_reparse_chain(&target_exe).is_err()
+    {
+        show_error("Refusing to launch through a symlink or junction cache directory.");
+        std::process::exit(1);
     }
 
     let pass_args: Vec<String> = std::env::args().skip(1).collect();

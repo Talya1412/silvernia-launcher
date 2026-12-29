@@ -342,13 +342,39 @@ impl Host for RecordingHost {
 /// Real host: performs actual shell operations. Used in production builds.
 pub struct RealHost;
 
-fn validate_open_url(url: &str) -> HostResult<()> {
-    if url.is_empty() || url.chars().any(|c| c.is_control()) {
+/// Canonicalize a browser-bound URL (oracle `new URL().href` semantics) or
+/// fail: control chars, backslash, `"`, `<`, `>`, backtick and non-http(s)
+/// schemes are rejected; spaces canonicalize to %20 and `'` passes through.
+fn validate_open_url(url: &str) -> HostResult<String> {
+    if url.trim().is_empty() {
         return Err(HostError::Failed("invalid url".into()));
     }
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("https://") && !lower.starts_with("http://") {
-        return Err(HostError::Failed("unsupported url scheme".into()));
+    crate::net::canonical_href(url).ok_or_else(|| HostError::Failed("invalid url".into()))
+}
+
+/// Validate a path destined for explorer.exe: reject empty/control chars, UNC
+/// paths (\\server\share triggers outbound SMB/NTLM authentication or launches
+/// remote shares), flag injection on non-select paths, and comma/quote injection
+/// that can split the `/select,<path>` argument.
+fn validate_open_target_path(kind: &OpenTargetKind, path: &str) -> HostResult<()> {
+    if path.is_empty() || path.chars().any(|c| c.is_control()) {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // Reject UNC paths (\\server\share, //server/share) so explorer.exe never
+    // triggers outbound SMB/NTLM authentication or launches remote shares.
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // non-select paths are passed bare to explorer.exe: a leading '/' would be
+    // parsed as an explorer flag (flag injection), so reject it there.
+    if *kind != OpenTargetKind::ShowInFolder && path.starts_with('/') {
+        return Err(HostError::Failed("invalid path".into()));
+    }
+    // ShowInFolder uses `/select,"<path>"`: the quotes protect commas and
+    // spaces from explorer's argument splitting; `"` itself cannot occur in a
+    // Windows path, so a quote means the caller is injecting — keep rejecting it.
+    if *kind == OpenTargetKind::ShowInFolder && path.contains('"') {
+        return Err(HostError::Failed("invalid path".into()));
     }
     Ok(())
 }
@@ -382,20 +408,37 @@ impl Host for RealHost {
     }
     fn open_target(&self, target: &OpenTarget) -> HostResult<()> {
         let path = target.path.to_string_lossy().to_string();
-        let args = match target.kind {
-            OpenTargetKind::ShowInFolder => vec![format!("/select,{}", path)],
-            _ => vec![path],
-        };
-        std::process::Command::new("explorer.exe")
-            .args(&args)
-            .spawn()
-            .map_err(|e| HostError::Failed(e.to_string()))?;
+        validate_open_target_path(&target.kind, &path)?;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        match target.kind {
+            OpenTargetKind::ShowInFolder => {
+                // raw_arg: `.args()` would strip the quotes explorer.exe needs
+                // around a comma/space-bearing path (Windows paths cannot
+                // contain `"`, which validation rejects, so this can't inject).
+                #[cfg(target_os = "windows")]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.raw_arg(format!("/select,\"{}\"", path));
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    cmd.arg(format!("/select,{}", path));
+                }
+            }
+            _ => {
+                cmd.arg(path);
+            }
+        }
+        cmd.spawn().map_err(|e| HostError::Failed(e.to_string()))?;
         Ok(())
     }
     fn open_url(&self, url: &str) -> HostResult<()> {
-        validate_open_url(url)?;
+        // rundll32 url.dll,FileProtocolHandler receives the URL as a plain
+        // argv entry (no shell interpolation), so `'` is harmless; the
+        // canonical href carries %20 for spaces.
+        let canonical = validate_open_url(url)?;
         std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
+            .args(["url.dll,FileProtocolHandler", &canonical])
             .spawn()
             .map_err(|e| HostError::Failed(e.to_string()))?;
         Ok(())
@@ -594,6 +637,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn open_target_path_accepts_comma_space_vietnamese_rejects_quote_unc() {
+        // commas and spaces are legal, common in mod names, and must pass
+        for good in [
+            r"C:\Games\Silver Palace\Của tôi, test mod",
+            r"D:\mods\pack, v2 final\x.pak",
+        ] {
+            assert!(validate_open_target_path(&OpenTargetKind::ShowInFolder, good).is_ok(), "accepted: {:?}", good);
+        }
+        // quotes cannot occur in real Windows paths -> injection
+        assert!(validate_open_target_path(&OpenTargetKind::ShowInFolder, "C:\\a\\\",calc.exe").is_err());
+        // UNC still rejected for every kind
+        assert!(validate_open_target_path(&OpenTargetKind::ShowInFolder, r"\\evil\share\x").is_err());
+        // control chars rejected
+        assert!(validate_open_target_path(&OpenTargetKind::ShowInFolder, "C:\\a\nb").is_err());
+    }
     #[test]
     fn ps_single_quoted_escapes_ascii_and_unicode_quotes_and_rejects_controls() {
         assert_eq!(ps_single_quoted("C:\\Games\\Silver").unwrap(), "'C:\\Games\\Silver'");

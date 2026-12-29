@@ -222,24 +222,26 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
 
     let mut archive_path = PathBuf::from(dl["filePath"].as_str().unwrap());
     let cleanup = |archive: &Path, dl: &Value| {
-        let _ = std::fs::remove_file(archive);
+        if !crate::mods::has_reparse_ancestor_or_target(archive) {
+            let _ = std::fs::remove_file(archive);
+        }
         if let Some(fp) = dl.get("filePath").and_then(|v| v.as_str()) {
-            if Path::new(fp) != archive {
-                let _ = std::fs::remove_file(fp);
+            let fpp = Path::new(fp);
+            if fpp != archive && !crate::mods::has_reparse_ancestor_or_target(fpp) {
+                let _ = std::fs::remove_file(fpp);
             }
         }
         if let Some(cp) = dl.get("coverPath").and_then(|v| v.as_str()) {
-            let _ = std::fs::remove_file(cp);
+            let cpp = Path::new(cp);
+            if !crate::mods::has_reparse_ancestor_or_target(cpp) {
+                let _ = std::fs::remove_file(cpp);
+            }
         }
     };
 
     // rename download to the previous live name so the replace keeps the name
     if let Some(pl) = prev_live {
-        let ext = archive_path.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default();
-        let wanted = archive_path.with_file_name(format!("{}{}", pl.name, ext));
-        if wanted.to_string_lossy().to_lowercase() != archive_path.to_string_lossy().to_lowercase()
-            && std::fs::rename(&archive_path, &wanted).is_ok()
-        {
+        if let Some(wanted) = safe_rename_download_for_replace(&archive_path, &pl.name) {
             archive_path = wanted;
         }
     }
@@ -284,11 +286,15 @@ pub fn ws_install_one(env: &WriteEnv, mod_rec: &Value, auto_enable: bool) -> Val
                 .map(|x| x.to_string_lossy().eq_ignore_ascii_case("pak"))
                 .unwrap_or(false);
             let (src, raw_dir) = if is_raw_pak {
-                let rd = std::env::temp_dir().join(format!("sp-rawpak-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000_000));
+                static RAWPAK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let seq = RAWPAK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let rd = std::env::temp_dir().join(format!("sp-rawpak-{}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), seq));
                 let sub = rd.join(archive_path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default());
-                let _ = std::fs::create_dir_all(&sub);
                 let dst = sub.join(archive_path.file_name().unwrap());
-                let _ = std::fs::copy(&archive_path, &dst);
+                if !crate::mods::has_reparse_ancestor_or_target(&archive_path) && !crate::mods::has_reparse_ancestor_or_target(&dst) {
+                    let _ = std::fs::create_dir_all(&sub);
+                    let _ = std::fs::copy(&archive_path, &dst);
+                }
                 (sub, Some(rd))
             } else {
                 (archive_path.clone(), None)
@@ -628,6 +634,36 @@ pub fn auto_download(env: &WriteEnv, args: &Value) -> Value {
         }
     }
     base(downloaded, skipped, failed, json!(errors), total, last_inst, false)
+}
+
+fn safe_rename_download_for_replace(archive_path: &Path, prev_name: &str) -> Option<PathBuf> {
+    if prev_name.is_empty()
+        || prev_name.contains('/')
+        || prev_name.contains('\\')
+        || prev_name.contains('\0')
+        || prev_name.contains("..")
+        || crate::mods::sanitize_rel(prev_name).is_err()
+    {
+        return None;
+    }
+    let ext = archive_path
+        .extension()
+        .map(|x| format!(".{}", x.to_string_lossy()))
+        .unwrap_or_default();
+    let wanted = archive_path.with_file_name(format!("{}{}", prev_name, ext));
+    if wanted.to_string_lossy().to_lowercase() == archive_path.to_string_lossy().to_lowercase() {
+        return None;
+    }
+    if crate::mods::has_reparse_ancestor_or_target(archive_path)
+        || crate::mods::has_reparse_ancestor_or_target(&wanted)
+    {
+        return None;
+    }
+    if std::fs::rename(archive_path, &wanted).is_ok() {
+        Some(wanted)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

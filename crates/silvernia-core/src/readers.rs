@@ -406,9 +406,15 @@ fn log_ts() -> String {
 }
 
 pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
-    let log = ctx.silver_dir().join("logs").join("toolbox.log");
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let silver = ctx.silver_dir();
+    let logs_dir = silver.join("logs");
+    let log = logs_dir.join("toolbox.log");
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&logs_dir);
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
+        return;
     }
     let mut lines = vec![];
     // electron's useGame emits the game-location line once per startup (shadow-
@@ -447,6 +453,9 @@ pub fn write_startup_events(ctx: &Ctx, toolbox_dir: &Path, packaged: bool) {
 ", ts, l));
     }
     use std::io::Write;
+    if crate::mods::has_reparse_ancestor_or_target(&log) {
+        return;
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
         let _ = f.write_all(out.as_bytes());
     }
@@ -590,7 +599,16 @@ fn is_elevated() -> bool {
 }
 
 fn write_probe(dir: &Path) -> &'static str {
-    let probe = dir.join(format!(".toolbox-access-{}.tmp", std::process::id()));
+    // Oracle HS has no reparse pre-check: probe for real. A junctioned game
+    // dir is refused with the invalid-path symlink message at operation time
+    // (lock_acquire), never as a misleading "run as admin" here.
+    static PROBE_CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = PROBE_CTR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".toolbox-access-{}-{}-{}.tmp", std::process::id(), nanos, seq));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);

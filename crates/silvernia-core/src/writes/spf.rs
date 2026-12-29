@@ -171,14 +171,14 @@ pub fn spf_install(env: &WriteEnv, args: &Value) -> Value {
         }
         if !asi_src.is_file() {
             if let Some(c) = &cleanup {
-                let _ = std::fs::remove_dir_all(c);
+                let _ = crate::mods::tx::safe_remove_entry(c);
             }
             return Err(ModsError::Invalid("Tệp nén không chứa SPF.asi.".into()));
         }
         // 2) register the asi through the extra pipeline (auto-enable)
         crate::writes::extra_install::install_extra_from_path(env, &asi_src, "SPF", true, None)?;
         if let Some(c) = &cleanup {
-            let _ = std::fs::remove_dir_all(c);
+            let _ = crate::mods::tx::safe_remove_entry(c);
         }
         let _ = extra_mods_dir; // silence unused in some cfgs
         Ok(())

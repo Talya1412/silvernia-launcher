@@ -8,10 +8,22 @@ fn read_enc_file(fp: &std::path::Path) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    if let Some(enc) = raw.strip_prefix("enc:") {
-        return crate::dpapi::decrypt_base64(enc).map(|s| s.trim().to_string()).unwrap_or_default();
+    let token = if let Some(enc) = raw.strip_prefix("enc:") {
+        crate::dpapi::decrypt_base64(enc).map(|s| s.trim().to_string()).unwrap_or_default()
+    } else {
+        raw.to_string()
+    };
+    // The token is interpolated into an `Authorization: Bearer` header verbatim by
+    // both gh_star paths. A token carrying CR/LF or other control/whitespace chars
+    // (corrupted or attacker-planted github-token.txt) would smuggle extra headers,
+    // so reject anything that is not clean printable token material.
+    if token.is_empty()
+        || token.len() > 512
+        || token.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return String::new();
     }
-    raw.to_string()
+    token
 }
 
 /// gh probes go through the Host seam like every other spawn — recorded in

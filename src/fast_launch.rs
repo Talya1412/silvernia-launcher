@@ -108,6 +108,10 @@ struct StartBtnCache {
     ry: f64,
 }
 
+fn has_reparse_in_chain(p: &Path) -> bool {
+    silvernia_core::mods::has_reparse_ancestor_or_target(p)
+}
+
 fn btn_cache_path() -> std::path::PathBuf {
     app_data_dir().join("start_btn_cache.json")
 }
@@ -143,7 +147,7 @@ fn save_btn_cache(hwnd: HWND, cx: i32, cy: i32) {
         let _ = fs::create_dir_all(p);
     }
     if let Ok(body) = serde_json::to_string(&c) {
-        let _ = fs::write(path, body);
+        let _ = crate::config::safe_write_file(&path, body.as_bytes());
     }
 }
 
@@ -246,7 +250,7 @@ pub(crate) fn apply_boot_tuning(game_dir: &Path, log: &mut dyn FnMut(&str)) {
             ],
         );
         if next != orig {
-            match fs::write(&engine_ini, &next) {
+            match crate::config::safe_write_file(&engine_ini, next.as_bytes()) {
                 Ok(_) => log("Boot tuning: re-applied UE5.4 FastBoot CVars to Engine.ini"),
                 Err(e) => log(&format!("WARN: Failed writing Engine.ini: {}", e)),
             }
@@ -273,7 +277,7 @@ pub(crate) fn apply_boot_tuning(game_dir: &Path, log: &mut dyn FnMut(&str)) {
                 ],
             );
             if next != orig {
-                match fs::write(&reshade_ini, &next) {
+                match crate::config::safe_write_file(&reshade_ini, next.as_bytes()) {
                     Ok(_) => log(&format!(
                         "Boot tuning: ReShade SkipLoadingDisabledEffects=1, NoReloadOnInit={}, PresetTransitionDuration=0",
                         no_reload
@@ -294,7 +298,7 @@ pub(crate) fn apply_boot_tuning(game_dir: &Path, log: &mut dyn FnMut(&str)) {
                 .clamp(8, 24);
             let (next, changed) = update_ue4ss_scanner_threads(&orig, target_threads);
             if changed {
-                match fs::write(&ue4ss_ini, &next) {
+                match crate::config::safe_write_file(&ue4ss_ini, next.as_bytes()) {
                     Ok(_) => log(&format!(
                         "Boot tuning: UE4SS SigScannerNumThreads={}",
                         target_threads
@@ -380,7 +384,7 @@ pub(crate) fn persist_or_restore_gfx_configs_at(
             }
             if restored_any
                 && next != raw
-                && fs::write(&rs_path, &next).is_ok()
+                && crate::config::safe_write_file(&rs_path, next.as_bytes()).is_ok()
             {
                 log("Boot tuning: restored wiped ReShade [RenoDX.DLSS5/MFGUnlock] settings");
             }
@@ -396,7 +400,7 @@ pub(crate) fn persist_or_restore_gfx_configs_at(
             }
         }
     } else if let Some(prev_mfg) = saved.mfg_ada_ini.as_deref() {
-        if fs::write(&mfg_path, prev_mfg).is_ok() {
+        if crate::config::safe_write_file(&mfg_path, prev_mfg.as_bytes()).is_ok() {
             log("Boot tuning: restored missing MFGAdaUnlock.ini from persist cache");
         }
     }
@@ -406,7 +410,7 @@ pub(crate) fn persist_or_restore_gfx_configs_at(
             let _ = fs::create_dir_all(p);
         }
         if let Ok(json) = serde_json::to_string_pretty(&saved) {
-            let _ = fs::write(store_path, json);
+            let _ = crate::config::safe_write_file(store_path, json.as_bytes());
         }
     }
 }
@@ -1043,15 +1047,20 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
     }
 
     let log_dir = app_data_dir();
-    let _ = fs::create_dir_all(&log_dir);
+    if !crate::config::is_reparse_point_cfg(&log_dir) {
+        let _ = fs::create_dir_all(&log_dir);
+    }
     let log_path = log_dir.join("FastLaunch.log");
-    let _ = fs::write(
+    let _ = crate::config::safe_write_file(
         &log_path,
-        format!("=== Native Rust FastLaunch v3 ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")),
+        format!("=== Native Rust FastLaunch v3 ({}) ===\r\n", Local::now().format("%Y-%m-%d %H:%M:%S")).as_bytes(),
     );
 
     let start = Instant::now();
     let mut log = |msg: &str| {
+        if has_reparse_in_chain(&log_path) {
+            return;
+        }
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
             let _ = writeln!(f, "[{:.2}s] {}", start.elapsed().as_secs_f64(), msg);
         }
@@ -1094,12 +1103,14 @@ pub fn run_fast_launch_worker(game_dir: &Path, launcher_exe: &Path) -> Result<()
 
     // Clean stale UE backup logs while official Launcher is initializing (zero critical-path delay)
     let ue_logs = game_dir.join("SilverPalace").join("Saved").join("Logs");
-    if let Ok(rd) = fs::read_dir(&ue_logs) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
-                if n.contains("-backup-") && n.ends_with(".log") {
-                    let _ = fs::remove_file(p);
+    if !has_reparse_in_chain(&ue_logs) {
+        if let Ok(rd) = fs::read_dir(&ue_logs) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                    if n.contains("-backup-") && n.ends_with(".log") {
+                        let _ = fs::remove_file(p);
+                    }
                 }
             }
         }

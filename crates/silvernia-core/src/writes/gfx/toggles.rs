@@ -350,7 +350,7 @@ pub fn set_low_latency(env: &WriteEnv, on: bool) -> Value {
 pub fn consolidate_in_game_overlays(bin_dir: &Path) {
     for junk in ["silvernia-hub.addon64", "sp-filters.addon64", "fg-stats.addon64", "ReShade2.ini"] {
         let jp = bin_dir.join(junk);
-        if jp.exists() {
+        if jp.exists() && !crate::mods::has_reparse_ancestor_or_target(&jp) {
             let _ = std::fs::remove_file(&jp);
         }
     }

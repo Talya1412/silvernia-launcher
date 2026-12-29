@@ -51,8 +51,24 @@ fn wd_url<'a, T: Wd<'a>>(v: T) -> String {
     wd_url_str(&s)
 }
 
-fn wd_url_str(s: &str) -> String {
-    if s.starts_with("https://") { s.to_string() } else { String::new() }
+pub(crate) fn wd_url_str(s: &str) -> String {
+    // Oracle `new URL().href` semantics: trim, parse, require https with a
+    // non-empty host and no userinfo, and return the CANONICAL href — spaces
+    // in catalogue image URLs become %20 and `'` survives (encodeURIComponent
+    // leaves it unescaped too). Anything suspicious sanitizes to empty.
+    let Some(href) = crate::net::canonical_href(s) else {
+        return String::new();
+    };
+    if !href.starts_with("https://") {
+        return String::new();
+    }
+    let Ok(u) = url::Url::parse(&href) else {
+        return String::new();
+    };
+    if !u.username().is_empty() || u.password().is_some() {
+        return String::new();
+    }
+    href
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
@@ -1124,5 +1140,37 @@ mod tests {
         let v = json!("<p>line1</p><p>line2<br>line3</p>");
         assert_eq!(wd_text(&v), "line1\nline2\nline3");
         assert_eq!(wd_plain_html(&json!("a<b>\nc")), "a&lt;b&gt;<br>c");
+    }
+
+    #[test]
+    fn wd_url_str_rejects_smuggling_userinfo_controls_and_oversize() {
+        // valid https url passes verbatim
+        assert_eq!(wd_url_str("https://gamebanana.com/mods/1"), "https://gamebanana.com/mods/1");
+        // non-https rejected
+        assert_eq!(wd_url_str("http://gamebanana.com/x"), "");
+        // empty authority rejected
+        assert_eq!(wd_url_str("https://"), "");
+        // WHATWG host parsing (both `new URL` and the url crate) rewrites
+        // triple-slash into a host — canonical output matches the oracle
+        assert_eq!(wd_url_str("https:///path"), "https://path/");
+        // userinfo smuggling rejected
+        assert_eq!(wd_url_str("https://good.com@evil.com/x"), "");
+        // backslash smuggling rejected
+        assert_eq!(wd_url_str("https://evil.com\\good.com/x"), "");
+        // leading/trailing whitespace incl. control is trimmed like the oracle href
+        assert_eq!(wd_url_str("https://a.com/x
+"), "https://a.com/x");
+        // spaces in catalogue image URLs canonicalize to %20 (new URL().href)
+        assert_eq!(wd_url_str("https://a.com/x y"), "https://a.com/x%20y");
+        // interior control chars that trimming cannot reach are still rejected
+        assert_eq!(wd_url_str("https://a.com/x
+y"), "");
+        // apostrophe survives (encodeURIComponent leaves it unescaped)
+        assert_eq!(wd_url_str("https://a.com/it's fine"), "https://a.com/it's%20fine");
+        // quote injection rejected
+        assert_eq!(wd_url_str("https://a.com/\"x"), "");
+        // oversize rejected (2049 chars)
+        let long = format!("https://a.com/{}", "x".repeat(2048));
+        assert_eq!(wd_url_str(&long), "");
     }
 }

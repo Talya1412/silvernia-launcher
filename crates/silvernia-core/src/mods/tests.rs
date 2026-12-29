@@ -1540,3 +1540,84 @@ fn deployed_root_normal_and_hot() {
     assert!(fallback.ends_with("SilverPalaceMods"), "fallback root: {}", fallback.display());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- junction / trusted-root policy (oracle lA semantics) ----------
+
+#[cfg(windows)]
+fn mklink_junction(link: &std::path::Path, target: &std::path::Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink spawn");
+    assert!(status.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&status.stderr));
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_is_reparse_point_but_regular_dir_is_not() {
+    let dir = crate::testutil::unique_dir("junc-detect");
+    let target = dir.join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let link = dir.join("link");
+    mklink_junction(&link, &target);
+    assert!(super::is_reparse_point(&link), "junction must read as reparse under is_symlink semantics");
+    assert!(!super::is_reparse_point(&target), "regular dir must not be flagged");
+    // junction removal: remove_dir only, never recursive
+    std::fs::remove_dir(&link).unwrap();
+    assert!(target.exists(), "remove_dir on junction must not touch the target");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn ancestor_walk_flags_junction_inside_game_tree() {
+    let dir = crate::testutil::unique_dir("junc-game");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let game = dir.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    let junc = game.join("evil");
+    mklink_junction(&junc, &outside);
+    // a path BELOW the junction is detected through the chain
+    let below = junc.join("mod.pak");
+    assert!(super::has_reparse_ancestor_or_target(&below), "chain through junction must be flagged");
+    assert!(super::has_reparse_ancestor_or_target(&junc), "junction itself must be flagged");
+    // sibling paths unaffected
+    let clean = game.join("clean/mod.pak");
+    assert!(!super::has_reparse_ancestor_or_target(&clean), "clean sibling must pass");
+    std::fs::remove_dir(&junc).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn trusted_root_stops_the_walk() {
+    let dir = crate::testutil::unique_dir("junc-trusted");
+    let real = dir.join("realparent");
+    std::fs::create_dir_all(&real).unwrap();
+    let jparent = dir.join("jparent");
+    mklink_junction(&jparent, &real);
+    // user_data lives BELOW the junctioned parent; register it as trusted root
+    let ud = jparent.join("ud");
+    std::fs::create_dir_all(&ud).unwrap();
+    super::register_trusted_root(&ud);
+    // paths below the trusted root are not flagged even though an ancestor
+    // (jparent) is a junction — the root and its ancestors are never tested
+    let logfile = ud.join("logs/app.log");
+    assert!(!super::has_reparse_ancestor_or_target(&logfile),
+        "below trusted root must pass even with junctioned ancestors");
+    // the trusted root itself passes
+    assert!(!super::has_reparse_ancestor_or_target(&ud), "trusted root itself must pass");
+    // a junction INSIDE user_data is still caught
+    let inner_target = dir.join("inner_target");
+    std::fs::create_dir_all(&inner_target).unwrap();
+    let inner_junc = ud.join("planted");
+    mklink_junction(&inner_junc, &inner_target);
+    assert!(super::has_reparse_ancestor_or_target(&inner_junc.join("x")),
+        "junction below the trusted root must still be flagged");
+    std::fs::remove_dir(&inner_junc).unwrap();
+    std::fs::remove_dir(&jparent).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

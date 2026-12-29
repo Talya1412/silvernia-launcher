@@ -115,6 +115,9 @@ fn local_offset_seconds() -> i64 {
 /// so this module stays independent of the mod engine wiring.
 pub fn create(ctx: &Ctx, label: &str, enabled_mods: Vec<String>) -> Result<Value, String> {
     let root = backup_root(ctx);
+    if crate::mods::has_reparse_ancestor_or_target(&root) {
+        return Err("Refusing to create backup inside symlink or reparse point.".into());
+    }
     let id = make_id(&root);
     let dir = root.join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -217,6 +220,9 @@ where
         return super::err_vi("Hãy thoát hẳn Silver Palace trước khi khôi phục cấu hình.");
     }
     let dir = backup_root(ctx).join(id);
+    if crate::mods::has_reparse_ancestor_or_target(&dir) {
+        return super::err_vi("Mã bản sao lưu không hợp lệ.");
+    }
     let mf = read_json(&dir.join("manifest.json"), Value::Null);
     if mf.get("files").and_then(|v| v.as_array()).is_none() {
         return super::err_vi("Không đọc được manifest bản sao lưu.");
@@ -231,6 +237,9 @@ where
             Err(_) => return super::err_vi(&format!("Đường dẫn tệp sao lưu không hợp lệ: {}", rel)),
         };
         let fp = dir.join(&safe_rel);
+        if crate::mods::has_reparse_ancestor_or_target(&fp) {
+            return super::err_vi(&format!("Đường dẫn tệp sao lưu không hợp lệ: {}", rel));
+        }
         let buf = match std::fs::read(&fp) {
             Ok(b) => b,
             Err(_) => return super::err_vi(&format!("Thiếu tệp trong bản sao lưu: {}", rel)),
@@ -303,7 +312,13 @@ pub fn backup_delete(ctx: &Ctx, args: &Value) -> Value {
     if !id_ok(id) {
         return super::err_vi("Mã bản sao lưu không hợp lệ.");
     }
-    let _ = std::fs::remove_dir_all(backup_root(ctx).join(id));
+    let target = backup_root(ctx).join(id);
+    // Never follow junctions/symlinks here: a crafted snapshot directory pointing
+    // outside the backup root would turn delete into an arbitrary directory wipe.
+    if crate::mods::has_reparse_ancestor_or_target(&target) {
+        return super::err_vi("Mã bản sao lưu không hợp lệ.");
+    }
+    let _ = crate::mods::tx::safe_remove_entry(&target);
     json!({ "ok": true, "items": list(ctx) })
 }
 

@@ -26,9 +26,11 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 }
 
 fn userdata_dir() -> PathBuf {
-    dirs::config_dir()
+    let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("SilverPalaceToolbox")
+        .join("SilverPalaceToolbox");
+    silvernia_core::mods::register_trusted_root(&dir);
+    dir
 }
 
 fn silver_cfg_path() -> PathBuf {
@@ -56,8 +58,19 @@ fn read_json_safe(p: &Path) -> Option<Value> {
     serde_json::from_str(&raw).ok()
 }
 
+/// True when `p` itself or any ancestor in its chain is a symlink or Windows
+/// junction — shared helper in silvernia-core (stops at trusted roots).
+fn has_reparse_in_chain(p: &Path) -> bool {
+    silvernia_core::mods::has_reparse_ancestor_or_target(p)
+}
+
 fn append_repair_log(kind: &str, actions: &[String]) {
     let p = repair_log_path();
+    // Walk the FULL ancestor chain — a junctioned grandparent whose target
+    // already contains the logs dir would bypass a first-existing-ancestor check.
+    if has_reparse_in_chain(&p) {
+        return;
+    }
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -110,26 +123,30 @@ fn save_rolling_backup(cfg_val: &Value) -> Result<PathBuf, String> {
     fs::create_dir_all(&bd).map_err(|e| e.to_string())?;
     let ts = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%S").to_string();
     let bp = bd.join(format!("config-{}.json", ts));
-    if !bp.exists() {
-        let _ = fs::write(&bp, &body);
-    }
-    if let Ok(rd) = fs::read_dir(&bd) {
-        let mut names: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|s| s.starts_with("config-") && s.ends_with(".json"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        names.sort();
-        while names.len() > 5 {
-            if let Some(old) = names.first().cloned() {
-                let _ = fs::remove_file(old);
+    if !has_reparse_in_chain(&bd) {
+        if !bp.exists() {
+            let _ = fs::write(&bp, &body);
+        }
+        if let Ok(rd) = fs::read_dir(&bd) {
+            let mut names: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.starts_with("config-") && s.ends_with(".json"))
+                        .unwrap_or(false)
+                })
+                .collect();
+            names.sort();
+            while names.len() > 5 {
+                if let Some(old) = names.first().cloned() {
+                    if !has_reparse_in_chain(&old) {
+                        let _ = fs::remove_file(old);
+                    }
+                }
+                names.remove(0);
             }
-            names.remove(0);
         }
     }
     Ok(lg)
@@ -230,10 +247,13 @@ struct ModScan {
 }
 
 fn walk_mod_dir(dir: &Path, depth: usize, out: &mut ModScan) {
-    // never descend into a symlink/junction: it could loop the scan back into the
-    // tree or escape to an external target outside the mod directory.
+    // never descend into a symlink/junction (or any dir under a junctioned ancestor):
+    // it could loop the scan back into the tree or escape to an external target.
+    if depth == 0 && has_reparse_in_chain(dir) {
+        return;
+    }
     let Ok(md) = fs::symlink_metadata(dir) else { return };
-    if depth > 3 || md.file_type().is_symlink() || !md.is_dir() {
+    if depth > 3 || silvernia_core::mods::is_reparse_point(dir) || !md.is_dir() {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -241,10 +261,10 @@ fn walk_mod_dir(dir: &Path, depth: usize, out: &mut ModScan) {
     let mut files: Vec<(String, PathBuf, u64, SystemTime)> = Vec::new();
     for ent in rd.flatten() {
         let Ok(ft) = ent.file_type() else { continue };
-        if ft.is_symlink() {
+        let p = ent.path();
+        if silvernia_core::mods::is_reparse_point(&p) {
             continue;
         }
-        let p = ent.path();
         if ft.is_dir() {
             walk_mod_dir(&p, depth + 1, out);
         } else if ft.is_file() {
@@ -422,7 +442,7 @@ fn run_doctor_or_repair(apply_fix: bool, dry_run: bool, only: Option<&BTreeSet<S
             });
         } else if broken_asi.is_file() {
             let mut fixed = false;
-            if can_fix("proxy_dlls") && !running {
+            if can_fix("proxy_dlls") && !running && !has_reparse_in_chain(&broken_asi) {
                 let dst = bin.join("Everlight").join("Plugins").join(format!("sp_sidekeys.asi.disabled-{}", ts));
                 if fs::rename(&broken_asi, dst).is_ok() {
                     actions.push("Disabled broken sp_sidekeys.asi".into());
@@ -634,7 +654,9 @@ fn run_doctor_or_repair(apply_fix: bool, dry_run: bool, only: Option<&BTreeSet<S
         let mut tmp_fixed = false;
         if !scan.tmps.is_empty() && can_fix("mod_tmp") && !running {
             for p in &scan.tmps {
-                let _ = fs::remove_file(p);
+                if !has_reparse_in_chain(p) {
+                    let _ = fs::remove_file(p);
+                }
             }
             actions.push(format!("Removed {} stale mod temp file(s)", scan.tmps.len()));
             tmp_fixed = true;
@@ -688,7 +710,8 @@ fn run_doctor_or_repair(apply_fix: bool, dry_run: bool, only: Option<&BTreeSet<S
         }
     }
     let mut stale_sp = Vec::new();
-    if let Ok(rd) = fs::read_dir(ud.join("silver")) {
+    let silver_dir = ud.join("silver");
+    if let Some(rd) = (!has_reparse_in_chain(&silver_dir)).then(|| fs::read_dir(&silver_dir).ok()).flatten() {
         let now = SystemTime::now();
         for e in rd.flatten() {
             let nm = e.file_name().to_string_lossy().to_string();
@@ -709,12 +732,16 @@ fn run_doctor_or_repair(apply_fix: bool, dry_run: bool, only: Option<&BTreeSet<S
                 }
             }
             for jp in &bad_jsons {
-                if let Some(nm) = jp.file_name() {
-                    let _ = fs::rename(jp, jp.with_file_name(format!("{}.corrupt-{}", nm.to_string_lossy(), ts)));
+                if !has_reparse_in_chain(jp) {
+                    if let Some(nm) = jp.file_name() {
+                        let _ = fs::rename(jp, jp.with_file_name(format!("{}.corrupt-{}", nm.to_string_lossy(), ts)));
+                    }
                 }
             }
             for tp in &stale_sp {
-                let _ = fs::remove_file(tp);
+                if !has_reparse_in_chain(tp) {
+                    let _ = fs::remove_file(tp);
+                }
             }
             actions.push(format!("Quarantined {} corrupt JSON(s), removed {} stale .sp-*.tmp", bad_jsons.len(), stale_sp.len()));
             fixed = true;
@@ -788,6 +815,12 @@ fn build_status() -> Value {
     let bridge_live = bridge.as_ref().and_then(|b| {
         let port = b.get("port").and_then(|x| x.as_u64())?;
         let token = b.get("token").and_then(|x| x.as_str())?;
+        if !(1..=65535).contains(&port) {
+            return None;
+        }
+        if !valid_bridge_token(token) {
+            return None;
+        }
         let url = format!("http://127.0.0.1:{}/v1/health", port);
         let cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(800))).build();
         let ag = ureq::Agent::new_with_config(cfg);
@@ -948,11 +981,38 @@ fn graphics_set(args: &[String]) -> Result<Value, String> {
     Ok(json!({ "ok": true, "changed": changed, "graphics": build_graphics_get() }))
 }
 
+fn valid_bridge_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 512
+        && !token.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_bridge_route(route: &str) -> bool {
+    route.starts_with('/')
+        && route.len() <= 512
+        && !route.contains('\\')
+        && !route.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn call_bridge(method: &str, route: &str, body: Option<Value>) -> Result<Value, String> {
     let st = read_json_safe(&bridge_state_path())
         .ok_or("Agent Bridge is offline (is Silvernia Launcher running with Agent Bridge enabled?).")?;
     let port = st.get("port").and_then(|x| x.as_u64()).ok_or("Invalid bridge port.")?;
     let token = st.get("token").and_then(|x| x.as_str()).ok_or("Invalid bridge token.")?;
+    // Validate before use: the token is read from agent-bridge.json (writable by any
+    // local process) and is interpolated into an Authorization header — a token with
+    // embedded CR/LF would smuggle extra headers. The route is formatted raw into the
+    // URL; anything not starting with '/' or containing whitespace/control/backslash
+    // could break out of the loopback path or inject a query/authority.
+    if !(1..=65535).contains(&port) {
+        return Err("Invalid bridge port.".into());
+    }
+    if !valid_bridge_token(token) {
+        return Err("Invalid bridge token.".into());
+    }
+    if !valid_bridge_route(route) {
+        return Err("Invalid bridge route.".into());
+    }
     let url = format!("http://127.0.0.1:{}{}", port, route);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(12)))

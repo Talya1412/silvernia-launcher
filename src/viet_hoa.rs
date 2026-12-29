@@ -11,6 +11,33 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn is_symlink_or_reparse(p: &Path) -> bool {
+    silvernia_core::mods::is_reparse_point(p)
+}
+
+/// Refuse to write into or through a junction/symlink anywhere along `p`'s
+/// ancestor chain (inclusive): a planted reparse point must not redirect copies.
+fn reject_reparse_chain(p: &Path) -> Result<(), String> {
+    if silvernia_core::mods::has_reparse_ancestor_or_target(p) {
+        return Err(format!("Refusing to access reparse point: {}", p.display()));
+    }
+    Ok(())
+}
+
+/// Copy a ViMod payload file refusing symlink/reparse sources and any
+/// junctioned destination or destination ancestor.
+fn safe_copy_vimod_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if is_symlink_or_reparse(src) {
+        return Err(format!("Refusing to copy symlink/reparse source: {}", src.display()));
+    }
+    reject_reparse_chain(dst)?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(src, dst).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Launch a Windows executable via `ShellExecuteExW` so binaries requiring UAC
 /// elevation (e.g., `silverpalace-vi-tools.exe` or setup installers) trigger
 /// the standard UAC prompt instead of failing with `ERROR_ELEVATION_REQUIRED`
@@ -329,10 +356,8 @@ pub fn apply_vi_config(
     obj.insert("game_font".into(), gf_val.clone());
     obj.insert("game_font_installed".into(), gf_val);
 
-    let tmp_cfg = cfg_p.with_extension("json.tmp");
     let serialized = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    fs::write(&tmp_cfg, serialized).map_err(|e| e.to_string())?;
-    fs::rename(&tmp_cfg, &cfg_p).map_err(|e| e.to_string())?;
+    crate::config::safe_write_file(&cfg_p, serialized.as_bytes())?;
 
     let Some(vt_exe) = find_vitools_exe() else {
         return Err("Đã lưu cấu hình nhưng chưa cài gói dữ liệu SilverPalaceTools. Hãy bấm «Tải bộ cài mới» trước để tạo gói ViMod.".into());
@@ -360,16 +385,26 @@ pub fn apply_vi_config(
         return Err("Không tìm thấy gói pakchunk99999-ViMod sau khi dựng lại.".into());
     };
     let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
+    reject_reparse_chain(&win64)?;
     fs::create_dir_all(&win64).map_err(|e| e.to_string())?;
-    fs::copy(built_dir.join(VIMOD_PAK_NAME), win64.join(VIMOD_PAK_NAME))
+    for dst in [win64.join(VIMOD_PAK_NAME), win64.join(VIMOD_DLL_NAME)] {
+        if let Ok(md) = fs::symlink_metadata(&dst) {
+            if md.file_type().is_symlink() || crate::config::is_reparse_point_cfg(&dst) {
+                return Err(format!("Refusing to overwrite symlink: {}", dst.display()));
+            }
+        }
+    }
+    safe_copy_vimod_file(&built_dir.join(VIMOD_PAK_NAME), &win64.join(VIMOD_PAK_NAME))
         .map_err(|e| format!("Không chép được ViMod PAK vào game: {}", e))?;
-    fs::copy(built_dir.join(VIMOD_DLL_NAME), win64.join(VIMOD_DLL_NAME))
+    safe_copy_vimod_file(&built_dir.join(VIMOD_DLL_NAME), &win64.join(VIMOD_DLL_NAME))
         .map_err(|e| format!("Không chép được xinput1_4.dll vào game: {}", e))?;
 
     let stash = manager_vimod_stash_dir();
-    let _ = fs::create_dir_all(&stash);
-    let _ = fs::copy(built_dir.join(VIMOD_PAK_NAME), stash.join(VIMOD_PAK_NAME));
-    let _ = fs::copy(built_dir.join(VIMOD_DLL_NAME), stash.join(VIMOD_DLL_NAME));
+    if reject_reparse_chain(&stash).is_ok() {
+        let _ = fs::create_dir_all(&stash);
+        let _ = safe_copy_vimod_file(&built_dir.join(VIMOD_PAK_NAME), &stash.join(VIMOD_PAK_NAME));
+        let _ = safe_copy_vimod_file(&built_dir.join(VIMOD_DLL_NAME), &stash.join(VIMOD_DLL_NAME));
+    }
 
     let uid_desc = if uid_replace && !clean_uid_text.is_empty() {
         format!("Đổi UID → «{}»", clean_uid_text)
@@ -537,10 +572,11 @@ pub fn enable_or_install_vimod(game_dir: &Path) -> Result<String, String> {
         return download_and_run_vitools_setup();
     };
     let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
+    reject_reparse_chain(&win64)?;
     fs::create_dir_all(&win64).map_err(|e| e.to_string())?;
-    fs::copy(src_dir.join(VIMOD_PAK_NAME), win64.join(VIMOD_PAK_NAME))
+    safe_copy_vimod_file(&src_dir.join(VIMOD_PAK_NAME), &win64.join(VIMOD_PAK_NAME))
         .map_err(|e| format!("Failed copying ViMod PAK: {}", e))?;
-    fs::copy(src_dir.join(VIMOD_DLL_NAME), win64.join(VIMOD_DLL_NAME))
+    safe_copy_vimod_file(&src_dir.join(VIMOD_DLL_NAME), &win64.join(VIMOD_DLL_NAME))
         .map_err(|e| format!("Failed copying ViMod loader DLL: {}", e))?;
     Ok("Vietnamese translation (ViMod) enabled in game.".into())
 }
@@ -550,17 +586,19 @@ pub fn disable_vimod(game_dir: &Path) -> Result<String, String> {
         return Err("Silver Palace is currently running. Please close the game first.".into());
     }
     let win64 = game_dir.join("SilverPalace").join("Binaries").join("Win64");
+    reject_reparse_chain(&win64)?;
     let pak = win64.join(VIMOD_PAK_NAME);
     let dll = win64.join(VIMOD_DLL_NAME);
     let stash = manager_vimod_stash_dir();
+    reject_reparse_chain(&stash)?;
     fs::create_dir_all(&stash).map_err(|e| e.to_string())?;
 
     if pak.is_file() {
-        let _ = fs::copy(&pak, stash.join(VIMOD_PAK_NAME));
+        let _ = safe_copy_vimod_file(&pak, &stash.join(VIMOD_PAK_NAME));
         fs::remove_file(&pak).map_err(|e| e.to_string())?;
     }
     if dll.is_file() {
-        let _ = fs::copy(&dll, stash.join(VIMOD_DLL_NAME));
+        let _ = safe_copy_vimod_file(&dll, &stash.join(VIMOD_DLL_NAME));
         fs::remove_file(&dll).map_err(|e| e.to_string())?;
     }
     let log = win64.join("vimod_loader.log");
