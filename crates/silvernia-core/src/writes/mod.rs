@@ -17,6 +17,7 @@ pub mod launch;
 pub mod loader;
 pub mod wsinstall;
 pub mod spf;
+pub mod modfolders;
 pub mod gfx;
 
 use serde_json::{json, Value};

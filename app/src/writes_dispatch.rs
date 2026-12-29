@@ -1393,6 +1393,21 @@ pub fn try_write(state: &IpcState, channel: &str, args: &[Value]) -> Option<Valu
             silvernia_core::writes::gfx::shell_small::proxy_dll_set(&env, &mode)
         }
         "silver:spf-status" => silvernia_core::writes::spf::spf_status(&env),
+        "silver:mod-folders" => silvernia_core::writes::modfolders::mod_folders(&env),
+        "silver:vi-preferences" => match silvernia_core::vietnam::preferences(None) {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+        "silver:vi-preferences-save" => {
+            if env.game_running() {
+                json!({"ok": false, "error": "game running"})
+            } else {
+                match silvernia_core::vietnam::preferences(Some(&a0)) {
+                    Ok(v) => v,
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            }
+        }
         "silver:spf-install" => silvernia_core::writes::spf::spf_install(&env, &a0),
         "silver:spf-toggle" => silvernia_core::writes::spf::spf_toggle(&env, &a0),
         "silver:spf-remove" => silvernia_core::writes::spf::spf_remove(&env),

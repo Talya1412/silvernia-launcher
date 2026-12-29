@@ -417,3 +417,377 @@
 
 /* launch text must stay dark on the gold gradient */
 .silver-mode .silver-view .home-screen .sp-launch .sp-launch-text{color:#2a190b!important;text-shadow:none!important}
+
+/* ---- 8. Polish: motion system, toast dock, accessibility -------------------- */
+/* Motion modes: dataset on <html> set before first render by the vfx boot
+   (localStorage silvernia.motion.v1: full | reduced | off).
+   full — all motion; reduced — opacity fades only; off — nothing.
+   System prefers-reduced-motion ALWAYS wins regardless of the stored mode. */
+
+/* off: kill every animation/transition in the silver view (ambient included) */
+:root[data-motion="off"] .silver-mode .silver-view *,
+:root[data-motion="off"] .silver-mode .silver-view *::before,
+:root[data-motion="off"] .silver-mode .silver-view *::after {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-motion="off"] .silver-mode .silver-view .scenery,
+:root[data-motion="off"] .silver-mode .silver-view .ember-field {
+  animation: none !important;
+}
+/* reduced: no positional/ambient motion, opacity fades stay */
+:root[data-motion="reduced"] .silver-mode .silver-view .scenery,
+:root[data-motion="reduced"] .silver-mode .silver-view .ember-field {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* page entry — full: 220ms ease-out opacity + translateY(6px) */
+  :root[data-motion="full"] .silver-mode .silver-view .content > * {
+    animation: ember-page-in 220ms ease-out both;
+  }
+  /* reduced: fade only, same timing */
+  :root[data-motion="reduced"] .silver-mode .silver-view .content > * {
+    animation: ember-page-fade 220ms ease-out both;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view .home-screen .h-brand {
+    animation: ember-page-in 220ms ease-out both;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view .home-screen .home-left {
+    animation: ember-page-in 220ms ease-out 55ms both;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view .home-screen .home-right {
+    animation: ember-page-in 220ms ease-out 105ms both;
+  }
+  :root[data-motion="reduced"] .silver-mode .silver-view .home-screen :is(.h-brand, .home-left, .home-right) {
+    animation: ember-page-fade 220ms ease-out both;
+  }
+
+  /* gold light sweep once across the launch plate on hover/focus */
+  :root[data-motion="full"] .silver-mode .silver-view .sp-launch-glass {
+    position: absolute;
+    display: block;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view .sp-launch-glass::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 34%;
+    left: 0;
+    transform: translateX(-120%) skewX(-18deg);
+    background: linear-gradient(90deg, transparent, rgba(255, 248, 224, 0.85), transparent);
+    pointer-events: none;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view .sp-launch:is(:hover, :focus-visible) .sp-launch-glass::after {
+    animation: ember-launch-sweep 620ms ease-out 1 both;
+  }
+
+  /* 150ms hover/focus lift on workshop + hot-cover images and nav icons */
+  :root[data-motion="full"] .silver-mode .silver-view :is(.spw-open img, .wsx-hot-cover img, .nav-item .nav-icon) {
+    transition: transform 150ms ease-out;
+  }
+  :root[data-motion="full"] .silver-mode .silver-view :is(.spw-open, .wsx-hot-cover):is(:hover, :focus-visible) img,
+  :root[data-motion="full"] .silver-mode .silver-view .nav-item:is(:hover, :focus-visible) .nav-icon {
+    transform: translateY(-2px) scale(1.02);
+  }
+
+  /* switch easing — sliding circle eases out */
+  :root[data-motion="full"] .silver-mode .silver-view .h-sw .gem::after,
+  :root[data-motion="full"] .silver-mode .silver-view .h-live-track::after {
+    transition: transform 150ms cubic-bezier(0.22, 0.9, 0.32, 1), background 150ms ease-out;
+  }
+}
+
+@keyframes ember-page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ember-page-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ember-launch-sweep {
+  from { transform: translateX(-120%) skewX(-18deg); }
+  to { transform: translateX(420%) skewX(-18deg); }
+}
+
+/* workshop toast dock: was overlapping the play button + game path — pin it
+   to the top-right below the titlebar, compact, clear of quick settings */
+.silver-mode .content-stage:has(.home-screen) .wsx-toast-dock {
+  top: 64px;
+  bottom: auto;
+  left: auto;
+  right: 20px;
+  width: min(360px, 45%);
+}
+.silver-mode .content-stage:has(.home-screen) .wsx-toast-dock .wsx-toast {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+}
+
+/* workshop toast dock: never on subpages or zen home — it obscures wizards
+   and settings there. The Home notification stays accessible. */
+.silver-mode .content-stage:not(:has(.home-screen)) .wsx-toast-dock,
+.silver-mode .content-stage:has(.home-screen.is-zen) .wsx-toast-dock {
+  display: none;
+}
+
+/* motion selector in the home credits row — compact, subtle, labelled */
+.silver-mode .silver-view .h-motion {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.silver-mode .silver-view .h-motion select {
+  appearance: none;
+  background: rgba(24, 14, 8, 0.55);
+  color: var(--text-2);
+  border: 1px solid rgba(244, 199, 140, 0.28);
+  border-radius: 6px;
+  font: inherit;
+  padding: 2px 18px 2px 8px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+  background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+.silver-mode .silver-view .h-motion select:focus-visible {
+  outline: 2px solid rgba(244, 199, 140, 0.65);
+  outline-offset: 1px;
+}
+
+/* VI launch typography: Bạch Ngân Chi Thành is longer than 白银之城 —
+   relax tracking so the titlebar brand fits, keep hero contrast */
+.silver-mode .titlebar .brand-sub {
+  letter-spacing: 0.08em !important;
+  font-size: 9px !important;
+}
+
+/* ViTools preferences panel (FramePage viCfg section) */
+.silver-mode .silver-view .vi-prefs-ember {
+  border: 1px solid rgba(244, 199, 140, 0.22);
+  border-radius: 8px;
+  background: rgba(24, 14, 8, 0.4);
+  padding: 10px 12px;
+  margin: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.silver-mode .silver-view .vi-prefs-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.silver-mode .silver-view .vi-prefs-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.silver-mode .silver-view .vi-prefs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 4px 12px;
+}
+.silver-mode .silver-view .vi-prefs-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.silver-mode .silver-view .vi-prefs-item input {
+  accent-color: #c79042;
+}
+.silver-mode .silver-view .vi-prefs-err {
+  margin: 0;
+  font-size: 12px;
+  color: #ff9d7a;
+}
+.silver-mode .silver-view .vi-prefs-ok {
+  margin: 0;
+  font-size: 12px;
+  color: #a8e0a8;
+}
+.silver-mode .silver-view .vi-prefs-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- 9. Notebook, workshop retry, 7d filter ------------------------------- */
+.silver-mode .silver-view .ember-notebook-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.silver-mode .silver-view .ember-notebook-bar input[type="search"] {
+  flex: 1 1 200px;
+  min-width: 160px;
+  background: rgba(24, 14, 8, 0.55);
+  border: 1px solid rgba(244, 199, 140, 0.28);
+  border-radius: 6px;
+  color: var(--text-1);
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+.silver-mode .silver-view .ember-notebook-status {
+  display: inline-flex;
+  gap: 4px;
+}
+.silver-mode .silver-view .ember-notebook-chips {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.silver-mode .silver-view .ember-chip {
+  border: 1px solid rgba(244, 199, 140, 0.3);
+  background: rgba(24, 14, 8, 0.45);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.silver-mode .silver-view .ember-chip.on {
+  background: rgba(199, 144, 66, 0.3);
+  border-color: rgba(244, 199, 140, 0.65);
+  color: var(--text-1);
+}
+.silver-mode .silver-view .ember-note-row {
+  border-top: 1px solid rgba(244, 199, 140, 0.14);
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.silver-mode .silver-view .ember-note-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.silver-mode .silver-view .ember-note-editor {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.silver-mode .silver-view .ember-note-editor input {
+  background: rgba(24, 14, 8, 0.5);
+  border: 1px solid rgba(244, 199, 140, 0.22);
+  border-radius: 6px;
+  color: var(--text-1);
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.silver-mode .silver-view .ember-note-editor .ember-note-tags {
+  flex: 1 1 180px;
+}
+.silver-mode .silver-view .ember-note-editor .ember-note-text {
+  flex: 2 1 240px;
+}
+.silver-mode .silver-view .ember-note-editor.compact input {
+  font-size: 11.5px;
+  padding: 3px 7px;
+}
+
+/* workshop image retry strip */
+.silver-mode .silver-view .wd-retry-strip,
+.wd-retry-strip {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+}
+.wd-retry {
+  border: 1px solid rgba(244, 199, 140, 0.4);
+  background: rgba(24, 14, 8, 0.55);
+  color: var(--text-2, #d8c8b8);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wd-retry:hover { border-color: rgba(244, 199, 140, 0.8); }
+.ws-7d-toggle {
+  border: 1px solid rgba(244, 199, 140, 0.3);
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  margin-left: 6px;
+}
+.ws-7d-toggle.on {
+  background: rgba(199, 144, 66, 0.35);
+  border-color: rgba(244, 199, 140, 0.7);
+}
+
+/* reduced motion: fades only — strip transform/positional transitions inherited
+   from the base bundle; opacity and color fades may stay */
+:root[data-motion="reduced"] .silver-mode .silver-view * {
+  transition-property: opacity, color, background-color, border-color, box-shadow, fill, stroke !important;
+}
+
+/* workshop retry strip: cap height, scroll overflow */
+.silver-mode .silver-view .wd-retry-strip {
+  max-height: 96px;
+  overflow-y: auto;
+  flex-wrap: wrap;
+}
+
+/* narrow layouts (<=1100px — user's 1024x648 window): shrink hero type and
+   spacing, drop the duplicate Silvernia word in the credits row, no overflow */
+@media (max-width: 1100px) {
+  .silver-mode .content-stage:has(.home-screen) .wsx-toast-dock {
+    top: 54px;
+  }
+  .silver-mode .silver-view .home-screen .h-title {
+    font-size: 26px !important;
+    letter-spacing: 0.01em !important;
+    line-height: 1.15 !important;
+  }
+  .silver-mode .silver-view .home-screen .h-brand {
+    margin-bottom: 6px;
+  }
+  .silver-mode .silver-view .home-screen .home-left {
+    max-width: 400px;
+  }
+  .silver-mode .silver-view .home-screen .h-credits {
+    gap: 6px;
+    font-size: 10px;
+  }
+  /* the credits row repeats "Silvernia Launcher" — the titlebar brand already
+     says it; hide the duplicate word, keep the motion selector + build info */
+  .silver-mode .silver-view .home-screen .h-credits > b:first-child {
+    display: none;
+  }
+  .silver-mode .silver-view .home-screen {
+    overflow-x: hidden;
+  }
+  .silver-mode .silver-view .home-screen .home-right {
+    width: 240px;
+    min-width: 200px;
+  }
+}
+
+/* neutral mod-folder report (non-warning) — subtle inline note */
+.silver-mode .silver-view .ember-modfolders {
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 6px 10px;
+  border: 1px solid rgba(190, 150, 90, 0.18);
+  border-radius: 8px;
+  background: rgba(30, 20, 12, 0.35);
+}

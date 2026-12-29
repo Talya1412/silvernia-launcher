@@ -35,6 +35,31 @@ function fixture(eol = '\n') {
     F.disabledLine,
     F.playAnchor,
     F.queueBanner,
+    F.hbTitle,
+    F.lpLabel,
+    F.tbFn,
+    F.tbSub,
+    F.toastLine,
+    F.mainJsx,
+    F.vfxBootEnd,
+    F.liveState,
+    F.toggleOpen,
+    F.framePageFn,
+    F.tienIchRow,
+    F.pakFn,
+    F.pakRowClose,
+    F.wsStageStart,
+    F.wsStageEnd,
+    F.wsSortState,
+    F.wsFilter,
+    F.wsDeps,
+    F.wsReset,
+    F.wsSeg,
+    F.sparkHandler,
+    F.workshopFiltered,
+    F.burstHandler,
+    F.sceneryFn,
+    F.homePageFn,
   ].join('\n');
   return eol === '\n' ? joined : joined.replace(/\n/g, eol);
 }
@@ -243,4 +268,55 @@ test('sessionState idle/foreign/ready/stale transitions', async () => {
   assert.equal(sessionState(done, 'root', { library: 'fp1', items: [
     { name: 'a', enabled: true }, { name: 'b', enabled: true }, { name: 'c', enabled: true },
   ] }), 'ready');
+});
+
+test('within7Days: valid past ISO inside window, rejects future/missing/invalid', async () => {
+  const { within7Days } = await import('./workshop.mjs');
+  const now = Date.parse('2026-04-10T12:00:00Z');
+  assert.equal(within7Days('2026-04-04T12:00:00Z', now), true);
+  assert.equal(within7Days('2026-04-10T11:59:59Z', now), true);
+  assert.equal(within7Days('2026-04-03T11:59:00Z', now), false); // older than 7d
+  assert.equal(within7Days('2026-04-11T00:00:00Z', now), false); // future
+  assert.equal(within7Days('', now), false);
+  assert.equal(within7Days(undefined, now), false);
+  assert.equal(within7Days('not-a-date', now), false);
+  assert.equal(within7Days(null, now), false);
+});
+
+test('parseTags: comma split, trim, dedup case-insensitively, cap 8x24', async () => {
+  const { parseTags } = await import('./notebook.mjs');
+  assert.deepEqual(parseTags('a, b ,a'), ['a', 'b']);
+  assert.deepEqual(parseTags('A, a'), ['A']);
+  assert.deepEqual(parseTags(' , ,'), []);
+  const long = parseTags('x'.repeat(30));
+  assert.equal(long[0].length, 24);
+  const many = parseTags(Array.from({ length: 12 }, (_, i) => 't' + i).join(','));
+  assert.equal(many.length, 8);
+});
+
+test('notes serialize/parse roundtrip via Map, bad shape throws', async () => {
+  const { serializeNotes, parseNotes } = await import('./notebook.mjs');
+  const map = new Map([
+    ['mod-a', { tags: ['ui', 'safe'], note: 'F1 toggle' }],
+    ['mod-b', { tags: [], note: '' }],
+  ]);
+  const back = parseNotes(serializeNotes(map));
+  assert.deepEqual(back.get('mod-a'), { tags: ['ui', 'safe'], note: 'F1 toggle' });
+  assert.deepEqual(back.get('mod-b'), { tags: [], note: '' });
+  assert.throws(() => parseNotes('{"not":"array"}'));
+  assert.throws(() => parseNotes('{bad json'));
+  // overlong note is clamped, non-string tags dropped
+  const messy = parseNotes(JSON.stringify([{ name: 'x', tags: ['ok', 5, null], note: 'y'.repeat(200) }]));
+  assert.deepEqual(messy.get('x').tags, ['ok']);
+  assert.equal(messy.get('x').note.length, 160);
+});
+
+test('validSession rejects non-unique or non-subset active/candidates', async () => {
+  const { validSession } = await import('./mod-tools.mjs');
+  const base = { root: 'r', library: 'l', original: ['a', 'b', 'c'], candidates: ['a', 'b'], active: ['a'], step: 1, phase: 'splitting' };
+  assert.equal(validSession(base), true);
+  assert.equal(validSession({ ...base, active: ['a', 'a'] }), false); // duplicate
+  assert.equal(validSession({ ...base, candidates: ['a', 'z'] }), false); // not subset of original
+  assert.equal(validSession({ ...base, active: ['c'] }), false); // not subset of candidates
+  assert.equal(validSession({ ...base, original: ['a', 'a', 'c'] }), false); // duplicate original
 });

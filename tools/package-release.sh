@@ -14,7 +14,7 @@ B=${B:-$ROOT/../silvernia-build}
 APP_DIR=${APP_DIR:-$B/extract611b}
 DIST=${OUTDIR:-$B/dist}
 RELDIR=$DIST/release-folder
-VER=${VER:-2.0.0-preview.2}
+VER=${VER:-2.0.0-preview.3}
 TRIPLE=x86_64-pc-windows-gnu
 
 export PATH="$HOME/.cargo/bin:$PATH"

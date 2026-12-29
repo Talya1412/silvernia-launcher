@@ -300,6 +300,123 @@ pub fn read_vi_config(game_dir: Option<&Path>) -> ViModConfig {
     out
 }
 
+/// Strict read of the ViTools config: missing file yields an empty object,
+/// but an existing file that cannot be read or parsed is an error — it is
+/// never silently replaced, which would destroy user settings and secrets.
+pub fn read_vitools_config_strict(cfg_p: &Path) -> Result<serde_json::Value, String> {
+    reject_reparse_chain(cfg_p)?;
+    match fs::read_to_string(cfg_p) {
+        Ok(s) => serde_json::from_str(&s)
+            .map_err(|_| "Tệp cấu hình SilverPalaceViTools/config.json không hợp lệ — không ghi đè.".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(format!("Không đọc được cấu hình SilverPalaceViTools: {e}")),
+    }
+}
+
+/// Merge a new font choice into the existing game_font object: unknown keys
+/// are kept, a custom serif that differs from the previous default is kept,
+/// weight is kept (or defaults to 0), default/size_pct are updated.
+pub fn merge_game_font(
+    existing: Option<&serde_json::Value>,
+    font_choice: &serde_json::Value,
+    size_pct: u32,
+) -> Result<serde_json::Value, String> {
+    let mut gf_val = existing.cloned().unwrap_or_else(|| serde_json::json!({}));
+    if !gf_val.is_object() {
+        return Err("Mục game_font trong cấu hình không hợp lệ — không ghi đè.".into());
+    }
+    let old_default = gf_val.get("default").cloned();
+    let gf = gf_val.as_object_mut().unwrap();
+    let serif_matches_old_default = match (gf.get("serif"), &old_default) {
+        (None, _) => true,
+        (Some(serif), Some(old)) => serif == old,
+        (Some(_), None) => false,
+    };
+    if serif_matches_old_default {
+        gf.insert("serif".into(), font_choice.clone());
+    }
+    gf.insert("default".into(), font_choice.clone());
+    gf.insert("size_pct".into(), serde_json::json!(size_pct));
+    gf.entry("weight".to_string()).or_insert(serde_json::json!(0));
+    Ok(gf_val)
+}
+
+#[cfg(test)]
+mod vi_config_tests {
+    use super::*;
+
+    fn stock() -> serde_json::Value {
+        serde_json::json!({ "kind": "stock" })
+    }
+
+    #[test]
+    fn strict_read_refuses_malformed_but_allows_missing() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_nanos()).unwrap_or(0);
+        let d = std::env::temp_dir().join(format!("sln-vh-{}-{}", std::process::id(), nanos));
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("config.json");
+        // missing -> empty object
+        assert_eq!(read_vitools_config_strict(&p).unwrap(), serde_json::json!({}));
+        // malformed -> error, never empty fallback
+        fs::write(&p, "{not json").unwrap();
+        assert!(read_vitools_config_strict(&p).is_err());
+        // valid non-object -> parses but is not an object; apply rejects later.
+        // here we only require that valid JSON is returned as parsed
+        fs::write(&p, "{\"a\":1}").unwrap();
+        assert_eq!(read_vitools_config_strict(&p).unwrap(), serde_json::json!({"a": 1}));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn merge_font_fresh_sets_all() {
+        let choice = serde_json::json!({ "kind": "bundled", "id": "be-vietnam-pro" });
+        let out = merge_game_font(None, &choice, 110).unwrap();
+        assert_eq!(out.get("default").unwrap(), &choice);
+        assert_eq!(out.get("serif").unwrap(), &choice);
+        assert_eq!(out.get("size_pct").unwrap(), &serde_json::json!(110));
+        assert_eq!(out.get("weight").unwrap(), &serde_json::json!(0));
+    }
+
+    #[test]
+    fn merge_font_preserves_unknown_and_weight() {
+        let existing = serde_json::json!({
+            "default": { "kind": "stock" },
+            "serif": { "kind": "stock" },
+            "weight": 2,
+            "custom_key": { "nested": true }
+        });
+        let out = merge_game_font(Some(&existing), &stock(), 100).unwrap();
+        assert_eq!(out.get("weight").unwrap(), &serde_json::json!(2));
+        assert_eq!(out.pointer("/custom_key/nested").unwrap(), &serde_json::json!(true));
+    }
+
+    #[test]
+    fn merge_font_custom_serif_survives() {
+        let custom_serif = serde_json::json!({ "kind": "file", "path": "C:/fonts/serif.ttf" });
+        let existing = serde_json::json!({
+            "default": { "kind": "stock" },
+            "serif": custom_serif
+        });
+        let out = merge_game_font(Some(&existing), &stock(), 100).unwrap();
+        // serif differs from the old default -> kept
+        assert_eq!(out.get("serif").unwrap(), &custom_serif);
+        // but if serif equals the old default it follows the new default
+        let existing2 = serde_json::json!({
+            "default": { "kind": "stock" },
+            "serif": { "kind": "stock" }
+        });
+        let newchoice = serde_json::json!({ "kind": "bundled", "id": "x" });
+        let out2 = merge_game_font(Some(&existing2), &newchoice, 100).unwrap();
+        assert_eq!(out2.get("serif").unwrap(), &newchoice);
+    }
+
+    #[test]
+    fn merge_font_non_object_rejected() {
+        let existing = serde_json::json!([1, 2]);
+        assert!(merge_game_font(Some(&existing), &stock(), 100).is_err());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn apply_vi_config(
     game_dir: &Path,
@@ -319,10 +436,7 @@ pub fn apply_vi_config(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    let mut root: serde_json::Value = fs::read_to_string(&cfg_p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut root = read_vitools_config_strict(&cfg_p)?;
     let Some(obj) = root.as_object_mut() else {
         return Err("Tệp cấu hình SilverPalaceViTools/config.json không hợp lệ.".into());
     };
@@ -340,21 +454,15 @@ pub fn apply_vi_config(
         "file" if !font_path.trim().is_empty() => serde_json::json!({ "kind": "file", "path": font_path.trim() }),
         _ => serde_json::json!({ "kind": "stock" }),
     };
-    let gf_val = serde_json::json!({
-        "default": font_choice,
-        "serif": font_choice,
-        "size_pct": eff_size,
-        "weight": 0
-    });
+    let gf_val = merge_game_font(obj.get("game_font"), &font_choice, eff_size)?;
 
     obj.insert("game_dir".into(), serde_json::json!(game_dir.to_string_lossy()));
     obj.insert("uid_in_game".into(), serde_json::json!(eff_uid_hide));
     obj.insert("uid_replace".into(), serde_json::json!(uid_replace));
     obj.insert("uid_text".into(), serde_json::json!(clean_uid_text));
-    obj.insert("uid_hide_installed".into(), serde_json::json!(eff_uid_hide));
-    obj.insert("uid_footer_installed".into(), serde_json::json!(eff_footer));
     obj.insert("game_font".into(), gf_val.clone());
-    obj.insert("game_font_installed".into(), gf_val);
+    // NOTE: the *_installed markers are only written after the build and copy
+    // succeed — a failed run must leave the previous markers untouched.
 
     let serialized = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     crate::config::safe_write_file(&cfg_p, serialized.as_bytes())?;
@@ -404,6 +512,18 @@ pub fn apply_vi_config(
         let _ = fs::create_dir_all(&stash);
         let _ = safe_copy_vimod_file(&built_dir.join(VIMOD_PAK_NAME), &stash.join(VIMOD_PAK_NAME));
         let _ = safe_copy_vimod_file(&built_dir.join(VIMOD_DLL_NAME), &stash.join(VIMOD_DLL_NAME));
+    }
+
+    // Build + copy succeeded — now it is safe to record the installed markers.
+    // Before this point any failure left the previous markers untouched.
+    if cfg_p.is_file() {
+        let mut cur = read_vitools_config_strict(&cfg_p)?;
+        let o = cur.as_object_mut().ok_or("Cấu hình ViTools không hợp lệ")?;
+        o.insert("uid_hide_installed".into(), serde_json::json!(eff_uid_hide));
+        o.insert("uid_footer_installed".into(), serde_json::json!(eff_footer));
+        o.insert("game_font_installed".into(), gf_val.clone());
+        let out = serde_json::to_string_pretty(&cur).map_err(|e| e.to_string())?;
+        crate::config::safe_write_file(&cfg_p, out.as_bytes())?;
     }
 
     let uid_desc = if uid_replace && !clean_uid_text.is_empty() {

@@ -1,3 +1,4 @@
+import { onceEol } from './anchors.mjs';
 // Section 6 — Mods "tools" tab: SPF management + crash-bisect, injected into
 // the packed renderer by exact-once anchors. The pure bisect logic lives here
 // as a plain exported function; its source is injected verbatim into the
@@ -83,10 +84,17 @@ export function sessionState(s, root, mods) {
 }
 
 export function validSession(s) {
-  return !!s && typeof s === 'object' && typeof s.root === 'string' && typeof s.library === 'string' &&
-    Array.isArray(s.original) && s.original.length > 0 && s.original.every((n) => typeof n === 'string' && n.length > 0) &&
-    Array.isArray(s.candidates) && Array.isArray(s.active) &&
-    typeof s.step === 'number' && ['splitting', 'verifying', 'done'].includes(s.phase);
+  if (!s || typeof s !== 'object' || typeof s.root !== 'string' || typeof s.library !== 'string' ||
+    !Array.isArray(s.original) || s.original.length === 0 || !s.original.every((n) => typeof n === 'string' && n.length > 0) ||
+    !Array.isArray(s.candidates) || !Array.isArray(s.active) ||
+    typeof s.step !== 'number' || !['splitting', 'verifying', 'done'].includes(s.phase)) return false;
+  // active must be a unique subset of candidates, candidates a unique subset
+  // of original — a corrupted session is never acted on.
+  const uniq = (arr) => arr.every((n) => typeof n === 'string') && new Set(arr).size === arr.length;
+  if (!uniq(s.original) || !uniq(s.candidates) || !uniq(s.active)) return false;
+  if (!s.candidates.every((n) => s.original.includes(n))) return false;
+  if (!s.active.every((n) => s.candidates.includes(n))) return false;
+  return true;
 }
 
 // ---------------- bundle text fragments ----------------
@@ -285,11 +293,15 @@ function SpModTools$ember({ mods, change, root, disabled, running, session, pers
     }
   }
   async function bisectDisableSuspect() {
-    if (bisectBusy || !validSess || validSess.result !== "suspect" || !validSess.candidates[0] || running || queued || disabled) return;
+    if (bisectBusy || !validSess || validSess.result !== "suspect" || !validSess.candidates[0] || running || queued || disabled || state !== "ready") return;
     setBisectBusy(true);
     try {
-      const result = await change({ action: "toggle", name: validSess.candidates[0], enabled: false });
-      if (!result) throw new Error("toggle");
+      const target = validSess.candidates[0];
+      const result = await change({ action: "toggle", name: target, enabled: false });
+      // verify the toggle actually landed before clearing the session —
+      // a queued or partial result keeps the snapshot intact.
+      const item = result && result.items && result.items.find((m) => m.name === target);
+      if (!result || result.queued || !item || item.enabled !== false) throw new Error("toggle");
       persistSession(null);
     } catch (e) {
       setBisectErr(String((e && e.message) || e));
@@ -395,7 +407,7 @@ function SpModTools$ember({ mods, change, root, disabled, running, session, pers
             : jx.jsx("p", { children: t2("无法确定单一 Mod —— 可能存在组合冲突，也不一定与 Mod 无关。", "Không xác định được một mod duy nhất — có thể xung đột tổ hợp, cũng không hẳn là do mod.") }),
           jx.jsx("p", { className: "dim", children: t2("原始启用清单已恢复。", "Danh sách bật ban đầu đã được khôi phục.") }),
           jx.jsxs("div", { className: "button-row", children: [
-            validSess.result === "suspect" ? jx.jsx(Btn$1, { size: "sm", variant: "crimson", disabled: bisectBusy || running || queued || disabled, onClick: () => void bisectDisableSuspect(), children: t2("关闭嫌疑 Mod", "Tắt mod nghi phạm") }) : null,
+            validSess.result === "suspect" ? jx.jsx(Btn$1, { size: "sm", variant: "crimson", disabled: bisectBusy || running || queued || disabled || state !== "ready", onClick: () => void bisectDisableSuspect(), children: t2("关闭嫌疑 Mod", "Tắt mod nghi phạm") }) : null,
             jx.jsx(Btn$1, { size: "sm", variant: "ghost", disabled: bisectBusy, onClick: () => { try { persistSession(null); } catch {} }, children: t2("清除结果", "Xóa kết quả") })
           ] })
         ] }) : null,
@@ -404,10 +416,11 @@ function SpModTools$ember({ mods, change, root, disabled, running, session, pers
         !validSess && !corrupt ? jx.jsx(Btn$1, {
           size: "sm",
           variant: "gold",
-          disabled: bisectBusy || disabled || running || queued,
+          disabled: bisectBusy || disabled || running || queued || enabledManaged().length < 2,
           onClick: () => void bisectBegin(),
           children: t2("开始二分排查", "Bắt đầu")
         }) : null,
+        !validSess && !corrupt && !(disabled || running) && enabledManaged().length < 2 ? jx.jsx("p", { className: "dim", children: t2("至少需要启用两个受管 Mod 才能二分。", "Cần ít nhất 2 mod đang bật để phân tách.") }) : null,
         !validSess && !corrupt && (disabled || running) ? jx.jsx("p", { className: "dim", children: t2("需要已选择游戏目录且游戏未运行。", "Cần chọn thư mục game và game không chạy.") }) : null
       ]
     }, "bisect")
@@ -458,15 +471,6 @@ const QUEUE_BANNER_ANCHOR = '/* @__PURE__ */ jsxRuntimeExports.jsx(ModQueueBanne
 const QUEUE_BANNER_REPLACEMENT = `inRound && tab !== 3 ? /* @__PURE__ */ jsxRuntimeExports.jsx(Btn$1, { size: "sm", variant: "gold", onClick: () => switchTab(3), children: t2("二分排查进行中 — 打开工具页", "Đang phân tách — mở tab Công cụ") }) : null,
         /* @__PURE__ */ jsxRuntimeExports.jsx(ModQueueBanner, { onApplied: () => void change({ action: "list" }) }),`;
 
-function onceEol(s, a, b) {
-  const eol = s.includes('\r\n') ? '\r\n' : '\n';
-  const norm = (x) => x.replace(/\r\n/g, '\n');
-  const aa0 = norm(a), bb0 = norm(b);
-  const aa = eol === '\n' ? aa0 : aa0.replace(/\n/g, eol);
-  const bb = eol === '\n' ? bb0 : bb0.replace(/\n/g, eol);
-  if (s.split(aa).length !== 2) throw Error('Renderer anchor drift: ' + aa.slice(0, 80));
-  return s.replace(aa, () => bb);
-}
 
 export function modTools(source) {
   // component definitions land immediately before Workspace, where every
